@@ -29,7 +29,22 @@ std::wstring widen(const std::string& utf8) {
     w.resize(MultiByteToWideChar(CP_UTF8, 0, utf8.data(), int(utf8.size()), w.data(), int(w.size())));
     return w;
 }
-constexpr int kHotkeyId = 1, kHotkeyBridgeWin = 2, kHotkeyBridge = 3;
+constexpr int kHotkeyId = 1, kHotkeyBridgeWin = 2, kHotkeyBridge = 3, kHotkeyAppExpose = 4;
+
+// Lower-case full path of the process that owns `h` ("" when it cannot be read, e.g. an elevated process).
+std::wstring exePathOfWindow(HWND h) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    std::wstring path;
+    if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+        wchar_t buf[MAX_PATH * 2];
+        DWORD n = DWORD(std::size(buf));
+        if (QueryFullProcessImageNameW(p, 0, buf, &n)) path.assign(buf, n);
+        CloseHandle(p);
+    }
+    for (auto& c : path) c = wchar_t(towlower(c));
+    return path;
+}
 constexpr UINT_PTR kTimerBenchOpen = 1, kTimerBenchClose = 2, kTimerRefresh = 3, kTimerScrubEnd = 4, kTimerSwipeLock = 5;
 constexpr double kScrubTravel = 600.0;  // wheel units for a full scrub (5 mouse-wheel notches)
 constexpr int kSwipeThreshold = 240;    // horizontal wheel units for one desktop step
@@ -47,11 +62,21 @@ int App::run(HINSTANCE inst, const Options& opt) {
     if (!overlay_) return 1;
     startCompositor();
 
-    // Ctrl+Alt+Space always works (fallback when Win+Tab takeover is off or unavailable).
+    // The configured hotkey (default Ctrl+Alt+Space) always works (fallback when Win+Tab takeover is off or unavailable).
     // Bench runs leave every hotkey and the hook to the user's own instance.
     if (opt_.benchCycles == 0) {
-        if (!RegisterHotKey(overlay_, kHotkeyId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE))
-            log::lastError("RegisterHotKey(Ctrl+Alt+Space)");
+        Hotkey hk;
+        if (!parseHotkey(cfg_.hotkey, hk)) parseHotkey("Ctrl+Alt+Space", hk);  // a loaded config was validated; defaults otherwise
+        if (!RegisterHotKey(overlay_, kHotkeyId, hk.mods | MOD_NOREPEAT, hk.vk))
+            log::write("ERROR RegisterHotKey(%s) failed: GetLastError=%lu (1409: another app already uses this chord)", cfg_.hotkey.c_str(), GetLastError());
+        else
+            log::write("hotkey %s registered", cfg_.hotkey.c_str());
+        Hotkey ax;
+        if (!parseHotkey(cfg_.appExposeHotkey, ax)) parseHotkey("Ctrl+Shift+Alt+Down", ax);
+        if (!RegisterHotKey(overlay_, kHotkeyAppExpose, ax.mods | MOD_NOREPEAT, ax.vk))
+            log::write("ERROR RegisterHotKey(%s, App Expose) failed: GetLastError=%lu", cfg_.appExposeHotkey.c_str(), GetLastError());
+        else
+            log::write("app expose hotkey %s registered", cfg_.appExposeHotkey.c_str());
         if (cfg_.takeoverWinTab && !opt_.noTakeover) {
             // The hook turns Win+Tab into Ctrl+Alt+F24 (plus Win while the user holds it); both are ours.
             const bool bridge = RegisterHotKey(overlay_, kHotkeyBridgeWin, MOD_WIN | MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, KeyboardHook::kBridgeKey) &&
@@ -181,10 +206,39 @@ int App::stripTileAt(double x, double y) const {
     return -1;
 }
 
+void App::updateCardClose(double x, double y) {
+    const int fi = focusIndex();
+    const Rect r = fi >= 0 && fi < int(slots_.size()) ? cardCloseButton(slots_[fi], windows_[fi].dpiScale) : Rect{};
+    const bool over = !r.empty() && r.contains(x, y);
+    if (r == cardClose_ && over == cardCloseOver_) return;
+    cardClose_ = r;
+    cardCloseOver_ = over;
+    comp_.cardClose(r, fi >= 0 ? windows_[fi].dpiScale : 1.f, over);
+}
+
+void App::openAppExpose() {
+    // The app of the foreground window. Nothing usable (desktop, taskbar, an elevated app): the normal overview.
+    const HWND fg = GetForegroundWindow();
+    appFilter_ = fg && fg != overlay_ ? exePathOfWindow(fg) : std::wstring{};
+    std::vector<WindowInfo> probe = wm_.enumerate(rules_);
+    applyAppFilter(probe);
+    if (probe.empty()) appFilter_.clear();  // the foreground window is not one the overview shows (e.g. the desktop)
+    char path[MAX_PATH * 3];
+    path[WideCharToMultiByte(CP_UTF8, 0, appFilter_.c_str(), int(appFilter_.size()), path, sizeof path - 1, nullptr, nullptr)] = 0;
+    log::write("open: app expose (%s, %zu windows)", appFilter_.empty() ? "no app: all windows" : path, appFilter_.empty() ? size_t(0) : probe.size());
+    open();
+}
+
+void App::applyAppFilter(std::vector<WindowInfo>& windows) const {
+    if (appFilter_.empty()) return;
+    std::erase_if(windows, [&](const WindowInfo& w) { return exePathOfWindow(w.hwnd) != appFilter_; });
+}
+
 void App::refreshWindows() {
     KillTimer(overlay_, kTimerRefresh);
     if (state_ != State::Open && state_ != State::Opening) return;
     auto fresh = wm_.enumerate(rules_);
+    applyAppFilter(fresh);
     std::erase_if(fresh, [&](const WindowInfo& w) { return dismissed_.contains(w.hwnd); });
     auto sameSet = [&] {
         if (fresh.size() != windows_.size()) return false;
@@ -208,10 +262,19 @@ EdgePoc::Rules App::overlayRules() const {
     for (const auto& e : cfg_.edgePocExtraApps) r.data.apps.try_emplace(lowerExe(widen(e))).first->second.enabled.emplace(true);
     for (const auto& e : cfg_.edgePocExcludeApps) r.data.apps[lowerExe(widen(e))].enabled = false;
     // The user's own choices (tray menu) win over the config file.
-    for (const auto& [exe, s] : userApps_.apps) r.data.apps[exe] = s;
+    // Field by field: turning an app off in the tray must not drop its "side" / "height" from the config file.
+    for (const auto& [exe, s] : userApps_.apps) {
+        AppSettings& t = r.data.apps[exe];
+        if (s.enabled) t.enabled = s.enabled;
+        if (s.heightLogical) t.heightLogical = s.heightLogical;
+        if (s.side) t.side = s.side;
+        if (s.nativeButtons) t.nativeButtons = s.nativeButtons;
+        if (s.dotsWidth) t.dotsWidth = s.dotsWidth;
+    }
     for (const auto& w : userApps_.windows) r.data.windows.push_back(w);
     r.data.mode = userApps_.mode;
     if (userApps_.animations) r.data.animations = userApps_.animations;
+    if (userApps_.side) r.data.side = userApps_.side;
     return r;
 }
 
@@ -309,6 +372,7 @@ float dpiScaleOf(HMONITOR mon) {
 StripContent App::stripContent() {
     StripContent s;
     stripLayout_ = {};
+    if (!appFilter_.empty()) return s;  // App Expose: the app's windows only, no desktop strip (macOS)
     if (!desktopState_ || desktopState_->desktops.empty()) return s;
     HMONITOR primary = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO mi{sizeof mi};
@@ -463,6 +527,7 @@ void App::open() {
     if (state_ == State::Open || state_ == State::Opening) return;
     if (state_ == State::Idle) previous_ = GetForegroundWindow();
     windows_ = wm_.enumerate(rules_);
+    applyAppFilter(windows_);
     log::write("open: %zu windows", windows_.size());
     for (auto& w : windows_) {
         char title[256 * 3];
@@ -471,6 +536,8 @@ void App::open() {
     }
     dismissed_.clear();
     trafficHot_ = -1;
+    cardClose_ = {};
+    cardCloseOver_ = false;
     lastSlots_.clear();           // a fresh open lays out from scratch
     stripHot_ = -1;
     auto strip = stripContent();  // first: plan() leaves room for the strip
@@ -489,6 +556,9 @@ void App::close(HWND selected, const char* reason, bool fromGesture) {
     if (state_ == State::Idle || state_ == State::Closing) return;
     log::write("close: %s, selected %p", reason, static_cast<void*>(selected));
     state_ = State::Closing;
+    cardClose_ = {};
+    cardCloseOver_ = false;
+    comp_.cardClose({}, 1.f, false);
     pendingDesktop_ = -1;
     removeId_ = returnId_ = {};
     scrubbing_ = false;
@@ -657,7 +727,10 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == kHotkeyId || wp == kHotkeyBridge || wp == kHotkeyBridgeWin) {
             const char* why = wp == kHotkeyId ? "hotkey" : "win+tab";
             if (state_ == State::Open || state_ == State::Opening) close(previous_, why);
-            else { log::write("open: %s", why); open(); }
+            else { log::write("open: %s", why); appFilter_.clear(); open(); }
+        } else if (wp == kHotkeyAppExpose) {
+            if (state_ == State::Open || state_ == State::Opening) close(previous_, "app expose");
+            else openAppExpose();
         }
         return 0;
     case WM_KEYDOWN: {
@@ -689,16 +762,23 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
             stripHot_ = hot;
             comp_.setStrip(stripContent());
         }
+        if (!cardClose_.empty() && cardClose_.contains(pt.x, pt.y)) {  // on the card's close button: keep the card hovered
+            setTrafficHot(-1);
+            updateCardClose(pt.x, pt.y);
+            return 0;
+        }
         if (const int fi = focusIndex(); fi >= 0) {
             const TrafficLights tl = trafficFor(fi);
             if (!tl.empty() && tl.zone.contains(pt.x, pt.y)) {  // on the buttons: keep the card hovered
                 setTrafficHot(tl.hitTest(pt.x, pt.y));
+                updateCardClose(pt.x, pt.y);
                 return 0;
             }
         }
         setTrafficHot(-1);
         const int i = cardAt(pt.x, pt.y);
         setFocus(i >= 0 ? windows_[i].hwnd : nullptr);
+        updateCardClose(pt.x, pt.y);
         return 0;
     }
     case WM_MOUSEWHEEL:
@@ -730,6 +810,11 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
             if (stripLayout_.tiles[i].contains(x, y)) { requestDesktop(int(i)); return 0; }
         if (stripLayout_.plus.contains(x, y)) { desktops_.create(); return 0; }
         if (stripLayout_.band.contains(x, y)) return 0;  // empty strip area: stay open
+        if (const int fi = focusIndex(); fi >= 0 && !cardClose_.empty() && cardClose_.contains(x, y)) {
+            trafficAction(fi, int(TrafficButton::Close));  // same as the red dot: the app may still ask to save
+            updateCardClose(-1, -1);
+            return 0;
+        }
         if (const int fi = focusIndex(); fi >= 0) {
             const TrafficLights tl = trafficFor(fi);
             if (!tl.empty() && tl.zone.contains(x, y)) {
@@ -801,7 +886,7 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         hook_.stop();  // give Win+Tab back to Windows first
         tray_.remove();
         comp_.stop();  // thumbnails must be unregistered while their destination window still exists
-        for (int id : {kHotkeyId, kHotkeyBridgeWin, kHotkeyBridge}) UnregisterHotKey(overlay_, id);
+        for (int id : {kHotkeyId, kHotkeyBridgeWin, kHotkeyBridge, kHotkeyAppExpose}) UnregisterHotKey(overlay_, id);
         PostQuitMessage(0);
         return 0;
     }

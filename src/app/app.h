@@ -76,6 +76,10 @@ private:
     void requestDesktop(int index);
     void removeDesktop(int index);  // switches to it first when it is not current (the shell removes only the current one)
     int stripTileAt(double x, double y) const;  // tile (or its close button) under the point, or -1
+    // App Expose: the overview with only the windows of the app (exe path) of the foreground window.
+    void openAppExpose();
+    void applyAppFilter(std::vector<WindowInfo>& windows) const;
+    void updateCardClose(double x, double y);  // shows the close button of the focused card at (x, y)
     std::vector<CardTarget> plan();  // layout of windows_ into slots_, in overlay coordinates
     void startCompositor();
     void trimWorkingSet();
@@ -95,6 +99,9 @@ private:
     HWND focus_ = nullptr;          // hovered or keyboard-selected card
     POINT lastMouse_{-1, -1};
     int trafficHot_ = -1;           // hovered traffic-light button of the focused card
+    std::wstring appFilter_;        // App Expose: lower-case exe path whose windows are shown; empty = all (normal overview)
+    Rect cardClose_;                // close button shown on the focused card (overlay coordinates), empty = none
+    bool cardCloseOver_ = false;
     std::set<HWND> dismissed_;      // minimized from the overview: hidden until the next open
     StripLayout stripLayout_;       // overlay coordinates
     bool scrubbing_ = false;

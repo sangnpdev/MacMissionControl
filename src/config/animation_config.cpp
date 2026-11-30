@@ -114,6 +114,49 @@ private:
 
 }  // namespace
 
+bool parseHotkey(std::string_view text, Hotkey& out) {
+    // Virtual-key codes from WinUser.h, duplicated so this module stays free of <windows.h>.
+    constexpr unsigned kAlt = 1, kCtrl = 2, kShift = 4, kWin = 8;
+    constexpr unsigned kSpace = 0x20, kLeft = 0x25, kUp = 0x26, kRight = 0x27, kDown = 0x28, kF1 = 0x70;
+    Hotkey h;
+    bool haveKey = false;
+    while (!text.empty()) {
+        const size_t plus = text.find('+');
+        std::string part(text.substr(0, plus));
+        text = plus == std::string_view::npos ? std::string_view{} : text.substr(plus + 1);
+        if (plus != std::string_view::npos && text.empty()) return false;  // trailing '+'
+        for (char& ch : part) ch = char(ch >= 'a' && ch <= 'z' ? ch - 32 : ch);
+        unsigned mod = 0, vk = 0;
+        if (part == "CTRL" || part == "CONTROL") mod = kCtrl;
+        else if (part == "ALT") mod = kAlt;
+        else if (part == "SHIFT") mod = kShift;
+        else if (part == "WIN") mod = kWin;
+        else if (part == "SPACE") vk = kSpace;
+        else if (part == "LEFT") vk = kLeft;
+        else if (part == "UP") vk = kUp;
+        else if (part == "RIGHT") vk = kRight;
+        else if (part == "DOWN") vk = kDown;
+        else if (part.size() == 1 && ((part[0] >= 'A' && part[0] <= 'Z') || (part[0] >= '0' && part[0] <= '9'))) vk = unsigned(part[0]);
+        else if (part.size() >= 2 && part.size() <= 3 && part[0] == 'F' && part[1] >= '1' && part[1] <= '9' &&
+                 (part.size() == 2 || (part[2] >= '0' && part[2] <= '9'))) {
+            const int n = std::stoi(part.substr(1));
+            if (n < 1 || n > 24) return false;
+            vk = kF1 + unsigned(n - 1);
+        } else return false;
+        if (mod) {
+            if (h.mods & mod) return false;  // repeated modifier
+            h.mods |= mod;
+        } else {
+            if (haveKey) return false;  // two keys
+            h.vk = vk;
+            haveKey = true;
+        }
+    }
+    if (!haveKey || h.mods == 0) return false;
+    out = h;
+    return true;
+}
+
 std::vector<std::string> validate(const AnimationConfig& c) {
     std::vector<std::string> errs;
     checkSpring(errs, "entrance.spring", c.entranceSpring);
@@ -178,7 +221,7 @@ std::vector<std::string> loadAnimationConfig(std::string_view jsonText, Animatio
         r.number(*v, "trafficLights", "spacing", c.trafficSpacing);
     }
     if (auto* g = root.find("globalTrafficLights"); r.object(g, "globalTrafficLights", {"experimentalOverlay"})) {
-        if (auto* v = g->find("experimentalOverlay"); r.object(v, "globalTrafficLights.experimentalOverlay", {"enabled", "titleContains", "extraApps", "excludeApps", "mode", "apps", "windows", "animations"})) {
+        if (auto* v = g->find("experimentalOverlay"); r.object(v, "globalTrafficLights.experimentalOverlay", {"enabled", "titleContains", "extraApps", "excludeApps", "mode", "apps", "windows", "animations", "side"})) {
             r.boolean(*v, "globalTrafficLights.experimentalOverlay", "enabled", c.edgePocEnabled);
             r.text(*v, "globalTrafficLights.experimentalOverlay", "titleContains", c.edgePocTitle);
             r.textList(*v, "globalTrafficLights.experimentalOverlay", "extraApps", c.edgePocExtraApps);
@@ -186,7 +229,7 @@ std::vector<std::string> loadAnimationConfig(std::string_view jsonText, Animatio
             json::Value reg;  // only the registry keys go to the registry parser
             reg.type = json::Value::Type::Object;
             for (auto& [k, val] : v->object)
-                if (k == "mode" || k == "apps" || k == "windows" || k == "animations") reg.object.emplace_back(k, val);
+                if (k == "mode" || k == "apps" || k == "windows" || k == "animations" || k == "side") reg.object.emplace_back(k, val);
             parseRegistry(reg, "globalTrafficLights.experimentalOverlay", c.edgePocRegistry, errs);
         }
     }
@@ -204,8 +247,16 @@ std::vector<std::string> loadAnimationConfig(std::string_view jsonText, Animatio
         r.boolean(*v, "blur", "enabled", c.blurEnabled);
         r.number(*v, "blur", "intensity", c.blurIntensity);
     }
-    if (auto* v = root.find("integration"); r.object(v, "integration", {"takeoverWinTab"}))
+    if (auto* v = root.find("integration"); r.object(v, "integration", {"takeoverWinTab", "hotkey", "appExposeHotkey"})) {
         r.boolean(*v, "integration", "takeoverWinTab", c.takeoverWinTab);
+        r.text(*v, "integration", "hotkey", c.hotkey);
+        r.text(*v, "integration", "appExposeHotkey", c.appExposeHotkey);
+        if (Hotkey hk; !parseHotkey(c.hotkey, hk))
+            errs.push_back("integration.hotkey \"" + c.hotkey + "\" is not a valid chord (example: \"Ctrl+Alt+Space\")");
+        if (Hotkey hk; !parseHotkey(c.appExposeHotkey, hk))
+            errs.push_back("integration.appExposeHotkey \"" + c.appExposeHotkey + "\" is not a valid chord (example: \"Ctrl+Shift+Alt+Down\")");
+        if (c.appExposeHotkey == c.hotkey) errs.push_back("integration.appExposeHotkey must differ from integration.hotkey");
+    }
 
     if (errs.empty()) errs = validate(c);
     if (errs.empty()) out = c;

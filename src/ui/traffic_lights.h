@@ -26,6 +26,15 @@ struct TrafficLights {
 // for three circles (then the card has no buttons).
 TrafficLights layoutTrafficLights(const Rect& card, double gap, double rowHeight, double dpiScale, const TrafficLightsStyle& s);
 
+// The style scaled down so the three circles and their side margins fit `widthLogical` (76 = the standard look, 12 px
+// circles 20 apart with 12 px margins). Keeps the macOS proportions; hit targets shrink with the spacing so they never
+// overlap. Wider than 76: the standard style.
+TrafficLightsStyle styleForWidth(double widthLogical);
+
+// Close button on the top-left corner of the hovered overview card: a 22 px circle (logical) whose center sits a quarter of
+// its size inside the card's corner, so it stays on screen for a card at the edge. Empty for an empty card.
+Rect cardCloseButton(const Rect& card, double dpiScale);
+
 // Circles centered in `area` (used by the Edge PoC to sit inside the native caption-button strip).
 // zone = area. Empty when `area` is too small for the three hit targets.
 TrafficLights layoutTrafficLightsIn(const Rect& area, double dpiScale, const TrafficLightsStyle& s);

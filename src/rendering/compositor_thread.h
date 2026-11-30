@@ -64,6 +64,7 @@ public:
     void setStrip(StripContent strip);
     void focus(HWND card);  // hover / keyboard selection; null clears
     void trafficHot(int button);  // hovered traffic-light button of the focused card, -1 none
+    void cardClose(const Rect& r, float dpiScale, bool over);  // close button of the hovered card; empty rect = hidden
     // Gesture: p = 0 overview, 1 windows back in place; velocity in p per second.
     void scrub(double p, double velocity);
     void cancelScrub();     // spring back to the overview
@@ -71,7 +72,7 @@ public:
     std::vector<FrameSample> takeSamples();
 
 private:
-    enum class Cmd { Prepare, Enter, Exit, Relayout, Strip, Focus, TrafficHot, Scrub, CancelScrub };
+    enum class Cmd { Prepare, Enter, Exit, Relayout, Strip, Focus, TrafficHot, CardClose, Scrub, CancelScrub };
     struct Command {
         Cmd cmd;
         double postedAt = 0;
@@ -83,6 +84,7 @@ private:
         bool flag = false;    // Exit: from gesture
         double p = 0, v = 0;  // Scrub
         int hot = -1;         // TrafficHot
+        Rect rect;            // CardClose (p: dpi scale, flag: mouse on the button)
     };
     struct Card {
         CardTarget target;

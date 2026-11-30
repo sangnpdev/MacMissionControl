@@ -20,6 +20,9 @@ struct StripProfile {
     double leftFromRight = 0.0;  // frame right edge to the left edge of the strip
     double rightGap = 0.0;       // frame right edge to the right edge of the strip
     const char* why = "";
+    // The app draws its whole frame and drops WS_CAPTION (WPS Office): matched without a caption, but only with a system
+    // menu and never while the window covers its monitor (full screen / reading modes hide the title bar).
+    bool captionless = false;
 };
 
 // `extraExes` (lower-case file names) opts in apps that use a Windows-drawn frame. It never applies to

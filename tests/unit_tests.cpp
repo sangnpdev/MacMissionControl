@@ -565,6 +565,27 @@ TEST(profile_fixed_strips_for_apps_that_report_nothing) {
     CHECK(stripProfileFor(f, {}, {}).fixedStrip && stripProfileFor(f, {}, {}).leftFromRight == 106);
     f.exeName = L"warp.exe"; f.className = L"Window Class";
     CHECK(stripProfileFor(f, {}, {}).heightLogical == 35);
+    f.exeName = L"ms-teams.exe"; f.className = L"TeamsWebView";   // measured: the DWM bounds run into the avatar
+    CHECK(stripProfileFor(f, {}, {}).fixedStrip && stripProfileFor(f, {}, {}).leftFromRight == 132 && stripProfileFor(f, {}, {}).heightLogical == 46);
+}
+
+TEST(profile_captionless_app_wps) {
+    TitleBarFacts f;
+    f.className = L"OpusApp"; f.exeName = L"wps.exe"; f.hasCaption = false; f.hasSysMenu = true;  // own frame, no WS_CAPTION
+    const auto p = stripProfileFor(f, {}, {});
+    CHECK(p.coverable && p.fixedStrip && p.captionless && p.leftFromRight == 120 && p.rightGap == 0 && p.heightLogical == 40);
+    Probe none;
+    const auto a = assess(f, none);
+    CHECK(a.verdict == Verdict::Supported && a.useFixed && a.captionless);
+    f.coversMonitor = true;                                   // full screen: its title bar is gone
+    CHECK(!stripProfileFor(f, {}, {}).coverable && !assess(f, none).covers());
+    f.coversMonitor = false; f.hasSysMenu = false;            // no system menu: not the document window
+    CHECK(!assess(f, none).covers());
+    f.hasSysMenu = true; f.className = L"OtherClass";         // other WPS windows (dialogs, popups): untouched
+    CHECK(!assess(f, none).covers());
+    f.className = L"Chrome_WidgetWin_1"; f.exeName = L"zalo.exe"; f.hasCaption = false;  // the exemption is per profile
+    CHECK(!assess(f, none).covers());
+    CHECK(isListedApp(L"WPS.exe"));
 }
 
 // ---------- Window tiling ----------
@@ -653,6 +674,94 @@ TEST(registry_animations_switch_round_trips) {
     CHECK(toJson(d).find("\"animations\": false") != std::string::npos);
     RegistryData d2;
     CHECK(!d2.animations);  // unset = animations on
+}
+
+TEST(registry_per_app_side_and_native_buttons) {
+    RegistryData d;
+    std::vector<std::string> errs;
+    auto v = json::parse(R"({"side": "left", "apps": {"Explorer.exe": {"side": "right"}, "code.exe": {"nativeButtons": false, "height": 35}}})");
+    CHECK(v.value.has_value());
+    parseRegistry(*v.value, "apps", d, errs);
+    CHECK(errs.empty());
+    const Policy pe = resolvePolicy(d, L"explorer.exe", L"CabinetWClass", L"Home");
+    CHECK(pe.side == std::optional<ButtonSide>(ButtonSide::Right) && !pe.nativeButtons);          // app setting beats the global "left"
+    const Policy pc = resolvePolicy(d, L"Code.exe", L"Chrome_WidgetWin_1", L"x");
+    CHECK(pc.nativeButtons && !*pc.nativeButtons && pc.heightLogical && *pc.heightLogical == 35 && !pc.side);
+    CHECK(!resolvePolicy(d, L"notepad.exe", L"Notepad", L"").side);  // unset: the global side decides
+
+    RegistryData back;  // what the tray writes to apps.json keeps the new keys
+    auto j = json::parse(toJson(d));
+    CHECK(j.value.has_value());
+    parseRegistry(*j.value, "apps", back, errs);
+    CHECK(errs.empty() && back.apps.at(L"explorer.exe").side == std::optional<ButtonSide>(ButtonSide::Right));
+    CHECK(back.apps.at(L"code.exe").nativeButtons == std::optional<bool>(false));
+
+    setAppOn(d, L"explorer.exe", true, true);  // "turn back on": must not forget the side
+    CHECK(d.apps.count(L"explorer.exe") == 1);
+
+    for (const char* bad : {R"({"apps": {"a.exe": {"side": "bottom"}}})", R"({"apps": {"a.exe": {"nativeButtons": "no"}}})"}) {
+        RegistryData b;
+        std::vector<std::string> e;
+        parseRegistry(*json::parse(bad).value, "apps", b, e);
+        CHECK(e.size() == 1 && b.apps.empty());
+    }
+}
+
+TEST(card_close_button_on_the_top_left_corner) {
+    const Rect card{100, 200, 400, 300};
+    const Rect b = cardCloseButton(card, 1.25);
+    CHECK(b.w == std::round(22 * 1.25) && b.h == b.w);
+    CHECK(b.contains(card.x + 1, card.y + 1));                  // covers the corner
+    CHECK_NEAR(b.cx() - card.x, b.w * 0.25, 1e-9);              // center inside the card
+    CHECK(b.x > card.x - b.w / 2 && b.y > card.y - b.h / 2);    // never more than half outside
+    CHECK(cardCloseButton({}, 1.0).empty());
+}
+
+TEST(traffic_lights_scaled_to_a_narrow_corner) {
+    const TrafficLightsStyle full = styleForWidth(76);
+    CHECK(full.diameter == 12 && full.spacing == 20 && full.inset == 12);
+    CHECK(styleForWidth(120).diameter == 12);                       // wider: never larger than the standard
+    const TrafficLightsStyle s = styleForWidth(33);
+    CHECK_NEAR(s.diameter / s.spacing, 12.0 / 20.0, 1e-9);           // macOS proportions
+    CHECK_NEAR(2 * s.inset + 2 * s.spacing + s.diameter, 33, 1e-9);  // exactly the given width
+    CHECK(s.minHit <= s.spacing);                                     // hit targets do not overlap
+    const TrafficLights tl = layoutTrafficLightsIn({0, 0, 33 * 1.25, 40}, 1.25, s);  // what the overlay does at 120 DPI
+    CHECK(!tl.empty());
+    CHECK(tl.circle[0].x >= 0 && tl.circle[2].right() <= 33 * 1.25 + 1e-9);
+    CHECK(tl.hit[0].right() <= tl.hit[1].x + 1e-9 && tl.hit[1].right() <= tl.hit[2].x + 1e-9);  // touching at most
+
+    RegistryData d;
+    std::vector<std::string> errs;
+    parseRegistry(*json::parse(R"({"apps": {"chrome.exe": {"side": "left", "dotsWidth": 33}}})").value, "apps", d, errs);
+    CHECK(errs.empty() && resolvePolicy(d, L"chrome.exe", L"Chrome_WidgetWin_1", L"").dotsWidth == std::optional<double>(33));
+    CHECK(toJson(d).find("\"dotsWidth\": 33") != std::string::npos);
+    RegistryData wide;
+    parseRegistry(*json::parse(R"({"apps": {"browser.exe": {"dotsWidth": 102}}})").value, "apps", wide, errs);
+    CHECK(errs.empty() && wide.apps.at(L"browser.exe").dotsWidth == std::optional<double>(102));  // wider than the dots: cover
+    RegistryData bad;
+    parseRegistry(*json::parse(R"({"apps": {"chrome.exe": {"dotsWidth": 10}}})").value, "apps", bad, errs);
+    CHECK(errs.size() == 1 && bad.apps.empty());
+    parseRegistry(*json::parse(R"({"apps": {"chrome.exe": {"dotsWidth": 200}}})").value, "apps", bad, errs);
+    CHECK(errs.size() == 2 && bad.apps.empty());
+}
+
+TEST(registry_side_round_trips_and_rejects_bad_values) {
+    for (const char* side : {"left", "right", "top"}) {
+        RegistryData d;
+        std::vector<std::string> errs;
+        auto v = json::parse(std::string("{\"side\": \"") + side + "\"}");
+        CHECK(v.value.has_value());
+        parseRegistry(*v.value, "apps", d, errs);
+        CHECK(errs.empty() && d.side && *d.side == (side[0] == 'l' ? ButtonSide::Left : side[0] == 't' ? ButtonSide::Top : ButtonSide::Right));
+        CHECK(toJson(d).find(std::string("\"side\": \"") + side + "\"") != std::string::npos);
+    }
+    RegistryData bad;
+    std::vector<std::string> errs;
+    auto v = json::parse("{\"side\": \"bottom\"}");
+    parseRegistry(*v.value, "apps", bad, errs);
+    CHECK(errs.size() == 1 && !bad.side);  // invalid value: error, setting stays unset (= right)
+    RegistryData unset;
+    CHECK(toJson(unset).find("\"side\"") == std::string::npos);
 }
 
 // ---------- Window filter ----------
@@ -891,6 +1000,29 @@ TEST(config_partial_override_and_errors) {
     CHECK(loadAnimationConfig("[1]", c).size() == 1);
     CHECK(loadAnimationConfig("{", c).size() == 1);
     CHECK(loadAnimationConfig(R"({"$schemaVersion": 2})", c).size() == 1);
+}
+
+TEST(hotkey_parsing) {
+    Hotkey h;
+    CHECK(parseHotkey("Ctrl+Alt+Space", h) && h.mods == (2u | 1u) && h.vk == 0x20);
+    CHECK(parseHotkey("shift+win+alt+m", h) && h.mods == (4u | 8u | 1u) && h.vk == 'M');  // any order, any case
+    CHECK(parseHotkey("Ctrl+Alt+F12", h) && h.vk == 0x7B);
+    CHECK(parseHotkey("Ctrl+Alt+F24", h) && h.vk == 0x87);
+    CHECK(parseHotkey("Win+Ctrl+Up", h) && h.vk == 0x26);
+    CHECK(parseHotkey("Ctrl+7", h) && h.vk == '7');
+    for (const char* bad : {"", "Space", "Ctrl+Alt", "Ctrl+Ctrl+M", "Ctrl+M+N", "Ctrl++M", "Ctrl+M+", "+M", "Ctrl+F25", "Ctrl+F0", "Ctrl+Enter", "Ctrl+MM"})
+        CHECK(!parseHotkey(bad, h));
+
+    AnimationConfig c;
+    CHECK(c.hotkey == "Ctrl+Alt+Space");
+    CHECK(loadAnimationConfig(R"({"integration": {"hotkey": "Ctrl+Shift+Alt+M"}})", c).empty() && c.hotkey == "Ctrl+Shift+Alt+M");
+    CHECK(loadAnimationConfig(R"({"integration": {"hotkey": "Ctrl+Banana"}})", c).size() == 1 && c.hotkey == "Ctrl+Shift+Alt+M");  // rejected, unchanged
+
+    AnimationConfig e;
+    CHECK(e.appExposeHotkey == "Ctrl+Shift+Alt+Down" && parseHotkey(e.appExposeHotkey, h) && h.vk == 0x28);
+    CHECK(loadAnimationConfig(R"({"integration": {"appExposeHotkey": "Win+Alt+E"}})", e).empty() && e.appExposeHotkey == "Win+Alt+E");
+    CHECK(loadAnimationConfig(R"({"integration": {"appExposeHotkey": "Down"}})", e).size() == 1);  // no modifier
+    CHECK(loadAnimationConfig(R"({"integration": {"hotkey": "Ctrl+Alt+E", "appExposeHotkey": "Ctrl+Alt+E"}})", e).size() == 1);  // same chord twice
 }
 
 // ---------- Phase 4 layout ----------

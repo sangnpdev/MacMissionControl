@@ -50,9 +50,23 @@ struct AnimationConfig {
     bool blurEnabled = false;
     double blurIntensity = 0.0;      // 0..1
     // System integration (Phase 5). Win+Tab opens this overview instead of Task View; turning it
-    // off (or quitting the app) gives Win+Tab back to Windows. Ctrl+Alt+Space always works.
+    // off (or quitting the app) gives Win+Tab back to Windows. The hotkey below always works.
     bool takeoverWinTab = true;
+    // The always-on overview hotkey ("integration.hotkey", see parseHotkey). Registered with RegisterHotKey, so unlike
+    // the Win+Tab hook it also answers synthetic input, e.g. a touchpad gesture set to a custom shortcut in Windows.
+    std::string hotkey = "Ctrl+Alt+Space";
+    // App Expose ("integration.appExposeHotkey"): the overview with only the windows of the foreground app (macOS:
+    // three-finger swipe down). Also a RegisterHotKey, so a touchpad gesture set to this custom shortcut works.
+    std::string appExposeHotkey = "Ctrl+Shift+Alt+Down";
 };
+
+// A RegisterHotKey chord: `mods` uses the MOD_ALT (1) / MOD_CONTROL (2) / MOD_SHIFT (4) / MOD_WIN (8) bits, `vk` a virtual key.
+struct Hotkey {
+    unsigned mods = 0, vk = 0;
+};
+// "Ctrl+Alt+Space", "Ctrl+Shift+Alt+M", "Win+Alt+F12": modifiers Ctrl, Alt, Shift, Win (any order, case-insensitive) and
+// exactly one key: A-Z, 0-9, F1-F24, Space, Up, Down, Left, Right. At least one modifier. False when malformed.
+bool parseHotkey(std::string_view text, Hotkey& out);
 
 // Returns human-readable errors; empty means valid.
 std::vector<std::string> validate(const AnimationConfig& c);
