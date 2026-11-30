@@ -67,6 +67,7 @@ void SceneRenderer::reset() {
     focus_.Reset(); focus3_.Reset(); focusRaster_ = {};
     traffic_.Reset(); traffic3_.Reset(); trafficRaster_ = {}; trafficHot_ = -2;
     stripVisual_.Reset(); stripVisual3_.Reset(); stripRing_.Reset(); stripClose_.Reset(); stripClose3_.Reset(); strip_ = {};
+    cardClose_.Reset(); cardClose3_.Reset(); cardCloseSize_ = 0;
     backdropLayer_.Reset(); focusLayer_.Reset(); labelLayer_.Reset(); trafficLayer_.Reset(); stripLayer_.Reset(); root_.Reset();
     target_.Reset(); device_.Reset();
     wic_.Reset(); dwrite_.Reset(); d2d_.Reset(); d2dFactory_.Reset(); d3d_.Reset();
@@ -543,6 +544,39 @@ void SceneRenderer::placeStripClose() {
     if (!show) return;
     stripClose_->SetOffsetX(float(strip_.closes[strip_.hot].x));
     stripClose_->SetOffsetY(float(strip_.closes[strip_.hot].y));
+}
+
+void SceneRenderer::setCardClose(const Rect& r, float d, bool over) {
+    if (!device_ || !trafficLayer_) return;
+    if (r.empty()) { if (cardClose3_) setOpacity(cardClose3_.Get(), 0.0); return; }
+    const UINT cs = UINT(std::ceil(r.w));
+    if (!cardClose_ || cs != cardCloseSize_) {
+        if (cardClose_) trafficLayer_->RemoveVisual(cardClose_.Get());
+        cardClose_.Reset(); cardClose3_.Reset(); cardCloseSize_ = 0;
+        ComPtr<ID2D1DeviceContext> cdc;
+        auto surface = beginSurface(cs, cs, cdc);
+        if (!surface) return;
+        // Same look as the desktop strip's remove button: dark disc with a light cross.
+        ComPtr<ID2D1SolidColorBrush> disc, edge, cross;
+        cdc->CreateSolidColorBrush(D2D1::ColorF(0.12f, 0.12f, 0.12f, 0.92f), &disc);
+        cdc->CreateSolidColorBrush(white(0.35f), &edge);
+        cdc->CreateSolidColorBrush(white(0.95f), &cross);
+        const float c = cs / 2.f, rad = c - 0.5f, arm = cs * 0.2f, pen = std::max(1.5f, 1.6f * d);
+        cdc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(c, c), rad, rad), disc.Get());
+        cdc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(c, c), rad - 0.5f, rad - 0.5f), edge.Get(), 1.f);
+        cdc->DrawLine(D2D1::Point2F(c - arm, c - arm), D2D1::Point2F(c + arm, c + arm), cross.Get(), pen);
+        cdc->DrawLine(D2D1::Point2F(c - arm, c + arm), D2D1::Point2F(c + arm, c - arm), cross.Get(), pen);
+        cdc->PopAxisAlignedClip();
+        if (!endSurface(surface.Get())) return;
+        cardClose_ = visual(trafficLayer_.Get());
+        if (!cardClose_) return;
+        cardClose_->SetContent(surface.Get());
+        cardClose_.As(&cardClose3_);
+        cardCloseSize_ = cs;
+    }
+    cardClose_->SetOffsetX(float(r.x));
+    cardClose_->SetOffsetY(float(r.y));
+    setOpacity(cardClose3_.Get(), over ? 1.0 : 0.82);
 }
 
 double SceneRenderer::stripTileX(int index) const {

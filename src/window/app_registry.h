@@ -12,10 +12,21 @@
 namespace mc {
 
 enum class CoverMode { ListedApps, AllCompatible, VerifiedOnly };
+// Where the dots go (JSON "side"): over the native buttons, at the title bar's left edge (macOS), or in a bar of their own
+// directly above the window (for apps whose content starts at the left edge, e.g. Explorer's tabs).
+enum class ButtonSide { Right, Left, Top };
 
 struct AppSettings {
     std::optional<bool> enabled;           // false = excluded; true = opted in (also covers Partial in VerifiedOnly mode)
     std::optional<double> heightLogical;   // override of the native strip height (logical px)
+    std::optional<ButtonSide> side;        // "side": "left" / "right" / "top" for this app; unset = the global "side"
+    std::optional<bool> nativeButtons;     // false: the app shows no caption buttons of its own (VS Code with
+                                           // window.controlsStyle "hidden"): with the dots on the left nothing is probed or
+                                           // covered, the dots row is "height" tall (default 32)
+    std::optional<double> dotsWidth;       // "dotsWidth": logical px for the dots on the left (default 76); below 76 smaller dots
+                                           // fit a narrow free corner (Chrome), above 76 standard dots plus plain cover to its end
+                                           // (hides a logo next to them: Coc Coc)
+    bool any() const { return enabled || heightLogical || side || nativeButtons || dotsWidth; }
 };
 
 // Matches a window of one app by class and/or a title fragment (an HWND is not stable across runs).
@@ -29,6 +40,7 @@ struct RegistryData {
     CoverMode mode = CoverMode::ListedApps;
     std::optional<bool> animations;            // false: no animation in the dots and the tiling menu (Windows Reduced Motion also turns it off)
     std::optional<bool> featureEnabled;        // the user's own on/off switch (settings window / tray); unset = config decides
+    std::optional<ButtonSide> side;            // JSON "side" for every app; unset = "right" (over the native buttons)
     std::map<std::wstring, AppSettings> apps;  // key: lower-case exe file name
     std::vector<WindowRule> windows;
 };
@@ -37,6 +49,9 @@ struct RegistryData {
 struct Policy {
     std::optional<bool> enabled;
     std::optional<double> heightLogical;
+    std::optional<ButtonSide> side;
+    std::optional<bool> nativeButtons;
+    std::optional<double> dotsWidth;
 };
 Policy resolvePolicy(const RegistryData& d, const std::wstring& exe, const std::wstring& className, const std::wstring& title);
 

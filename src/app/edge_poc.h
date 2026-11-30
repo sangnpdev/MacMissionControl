@@ -43,6 +43,8 @@ public:
     struct Cover {
         Assessment a;
         double heightLogical = 0;  // native strip height to cover (0 = DWM bounds), after the user's override
+        std::optional<ButtonSide> side;  // the app's own "side"; unset = the global one
+        std::optional<double> dotsWidth;  // the app's "dotsWidth" (dots on the left)
         std::wstring exe, path, className, title;  // filled whenever the process is known, covered or not
         DWORD pid = 0;
         bool policyOff = false;  // the user turned this window off: it was not assessed
@@ -72,10 +74,14 @@ private:
     bool isActive(HWND fg) const;  // fg is the target or owned by it
     void setActive(bool active);
     void place();        // geometry + z-order; hides while the target is minimized or cloaked
-    void sampleColor();  // title bar color next to the buttons
+    bool sampleColor();  // title bar color next to the buttons (and the border color); true when either changed
+    void beginDrag(LPARAM lp);  // side "top": a press on the bar outside the dots moves the window
     void followTitleBar();  // after an activation change: sample the bar at once and every 12 ms for ~0.3 s
     void scheduleColorSamples(int firstDelayMs);  // several samples over the next ~1.4 s after the first
     void render();
+    void renderCover();  // side "left": the plain patch over the native buttons
+    bool ensureCover();  // creates the cover window on first use (side "left" only)
+    void hideAll();      // overlay and cover
     void onHover(int index);
     void onPress(int index, bool down);
     void act(int button);
@@ -103,8 +109,23 @@ private:
     int colorBurst_ = 0;  // fast samples left (followTitleBar())
     int colorChecks_ = 0; // color samples left (see scheduleColorSamples())
     Rect rect_;          // overlay rect, screen px (final position; during a move the window is between)
+    Rect stripRect_;     // the native caption-button strip, screen px (= rect_ unless the dots sit on the left)
+    // Side "left": the dots live at the title bar's left edge and this second window (plain title-bar color, swallows
+    // clicks) keeps covering the native buttons. Owned by the target like the overlay; no dots, no input handling.
+    HWND cover_ = nullptr;
+    // Where the overlay is right now: over the native strip, at the title bar's left edge, or as a bar above the window
+    // (side "top": the bar overlaps the window's top edge by kTopOverlap to hide its rounded corners and border line).
+    enum class Placement { Strip, Left, Top };
+    Placement mode_ = Placement::Strip;
+    bool coverOn_ = false;  // ...and the cover hides the native buttons (not for apps without native buttons)
+    std::optional<ButtonSide> sideOpt_;  // the app's own "side" setting
+    std::optional<double> dotsWidth_;   // the app's "dotsWidth" (logical px), dots on the left only
+    COLORREF border_ = RGB(60, 60, 60);  // the window's border color (side "top": the bar continues the border)
+    double borderX_ = 0, borderY_ = 0;    // where it is read: the frame's left edge, half way down
+    double sampleX_ = 0, sampleY_ = 0;  // screen px where the title bar color is read (plain bar next to the strip / the dots)
     bool moving_ = false;  // following the maximize / restore animation
     Rect moveFrom_, moveTo_;
+    Rect coverFrom_, coverTo_;  // the cover's part of the same animation
     anim::AnimatedValue moveP_;  // 0..1 progress of that animation
     float dpi_ = 1.f;
     bool zoomed_ = false;
@@ -117,6 +138,7 @@ private:
 
     struct Gdi;          // DIB section + D2D DC render target (pimpl keeps d2d out of the header)
     Gdi* gdi_ = nullptr;
+    Gdi* coverGdi_ = nullptr;
 };
 
 // Keeps one EdgePoc per covered window: the windows that exist at start, and every such window that is

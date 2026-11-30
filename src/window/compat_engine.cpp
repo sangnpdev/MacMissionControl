@@ -28,10 +28,9 @@ Assessment assess(const TitleBarFacts& f, const Probe& p) {
     if (exe.empty()) { a.reason = "unknown process"; return a; }
     if (isSystemShellProcess(exe)) { a.verdict = Verdict::Excluded; a.reason = "system shell process"; return a; }
     if (!f.visible || f.cloaked) { a.reason = "not visible"; return a; }
-    if (!f.hasCaption) { a.reason = "no caption (borderless or fullscreen)"; return a; }
-
-    // 1. A profile measured for this app wins over anything the probe says.
+    // 1. A profile measured for this app wins over anything the probe says (also the only way past a missing caption).
     const StripProfile prof = stripProfileFor(f, {}, {});
+    if (!f.hasCaption && !prof.captionless) { a.reason = "no caption (borderless or fullscreen)"; return a; }
     if (prof.coverable) {
         a.verdict = Verdict::Supported;
         a.source = StripSource::Verified;
@@ -39,6 +38,7 @@ Assessment assess(const TitleBarFacts& f, const Probe& p) {
         a.useFixed = prof.fixedStrip;
         a.fixedLeftFromRight = prof.leftFromRight;
         a.fixedRightGap = prof.rightGap;
+        a.captionless = prof.captionless;
         a.reason = prof.why;
         return a;
     }

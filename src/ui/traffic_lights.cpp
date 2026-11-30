@@ -27,6 +27,25 @@ TrafficLights layoutTrafficLights(const Rect& card, double gap, double rowHeight
     return t;
 }
 
+Rect cardCloseButton(const Rect& card, double dpiScale) {
+    if (card.empty()) return {};
+    const double s = std::round(22.0 * dpiScale), c = s * 0.25;
+    return {card.x + c - s / 2, card.y + c - s / 2, s, s};
+}
+
+TrafficLightsStyle styleForWidth(double widthLogical) {
+    TrafficLightsStyle s;
+    const double full = 2 * s.inset + 2 * s.spacing + s.diameter;  // 76
+    if (widthLogical >= full) return s;
+    // Narrow: thin fixed margins (3 px a side), the rest goes to the group at the macOS ratio diameter : spacing = 12 : 20.
+    const double k = std::max(0.0, widthLogical - 6.0) / (2 * s.spacing + s.diameter);
+    s.diameter *= k;
+    s.spacing *= k;
+    s.inset = 3.0;
+    s.minHit = std::min(s.minHit, s.spacing);
+    return s;
+}
+
 TrafficLights layoutTrafficLightsIn(const Rect& area, double dpi, const TrafficLightsStyle& s) {
     TrafficLights t;
     const double d = s.diameter * dpi, step = s.spacing * dpi, hitSize = std::max(s.minHit * dpi, d);

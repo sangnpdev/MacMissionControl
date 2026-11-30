@@ -36,6 +36,8 @@ struct Assessment {
     double hitLeftFromRight = 0, hitHeight = 0, hitTop = 0;
     bool useFixed = false;        // measured fixed strip (profile): fixedLeftFromRight / fixedRightGap / heightLogical
     double fixedLeftFromRight = 0, fixedRightGap = 0;
+    bool captionless = false;     // matched without WS_CAPTION (measured profile): hidden while the window covers its monitor
+    bool noButtons = false;       // the app has no native caption buttons (app setting): dots on the left, nothing covered
     const char* reason = "";
     bool covers() const { return verdict == Verdict::Supported || verdict == Verdict::Partial; }
 };

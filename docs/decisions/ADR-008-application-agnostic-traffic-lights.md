@@ -63,6 +63,8 @@ of every app. Mode `verifiedOnly` covers only apps with a measured profile plus 
 | Docker Desktop | `docker desktop.exe` | fixed strip 148 / 10, height 62 | screenshot + clicks |
 | Warp | `warp.exe` | fixed strip 138 / 0, height 35 | screenshot + clicks |
 | Photos | `photos.exe` (UWP identity) | fixed strip 145 / 1, height 48 | screenshot + clicks |
+| Microsoft Teams | `ms-teams.exe` (`TeamsWebView`) | fixed strip 132 / 0, height 46 (the DWM bounds, 148 wide, cover the avatar) | PrintWindow |
+| WPS Office | `wps.exe` (`OpusApp`, no `WS_CAPTION`) | fixed strip 120 / 0, height 40, captionless profile (hidden while the window covers its monitor) | PrintWindow + screenshot |
 | Cloudflare One Client | `cloudflare warp.exe` | listed, not verified: it showed no captioned window here (tray only) | no |
 
 "Fixed strip" (`StripProfile::fixedStrip`): for apps that report neither caption bounds nor a hit-test answer, the strip
@@ -113,6 +115,20 @@ Partial verdict is a few native pixels or a slightly larger patch, never a broke
 Priority: window rule (first match) > application setting > default (cover when compatible). `enabled: false` excludes;
 `enabled: true` opts in (also for Partial apps in `verifiedOnly` mode) but never forces an Unsupported window.
 `height` overrides the strip height (logical px, 16 to 80). The older `extraApps` / `excludeApps` still work.
+`"side": "left"` puts the dots at the left edge of the title bar (macOS); a second owned window in the title bar color keeps
+covering the native buttons. The dots then hide what the app draws there (VS Code logo, the start of the first tab in
+Explorer and browsers). Default `"right"`: dots over the native buttons. A window too narrow for both stays on the right.
+Per app (`apps`): `"side"` overrides the global side (e.g. `"explorer.exe": {"side": "right"}`: its first tab starts
+at the left edge). `"nativeButtons": false` with the dots on the left = the app shows no caption buttons of its own
+(VS Code with `"window.controlsStyle": "hidden"`, which lets its layout buttons move to the right edge): nothing is
+probed or covered, the dots row is `height` tall (default 32; VS Code: 35). The tray merges its settings field by field.
+`"dotsWidth"` (24-76 logical px, dots on the left): the three circles and their margins shrink to fit a narrow free corner
+at the macOS proportions (Chrome: the tab search button before the first tab, about 33 px at 120 DPI).
+`"side": "top"` (made for Explorer, whose tabs start at the left edge): the dots get a bar of their own directly above
+the window (30 logical px, as wide as the frame, reaching 6 px down over its top edge to hide the rounded corners and the
+border line; it draws the border again in the color sampled from the frame's left edge). A press on the bar outside the
+dots starts the window's own move loop (`SC_MOVE | HTCAPTION`), a double click maximizes. Maximized, or with no room
+above the window in the monitor's work area, the dots go back over the native buttons.
 
 `%LOCALAPPDATA%\MissionControl\apps.json` (same schema, written by the tray menu, atomic replace) wins over `config.json`.
 A file with any error is ignored as a whole and the error is logged. Tray menu while the feature runs: "Turn off for

@@ -49,6 +49,15 @@ changed, and if the app quits or crashes, Win+Tab opens Windows Task View again.
 `"integration": {"takeoverWinTab": false}` in the config or `--no-takeover`. The taskbar Task View
 button keeps opening Windows Task View.
 
+The always-on hotkey (default `Ctrl+Alt+Space`) is set with `"integration": {"hotkey": "Ctrl+Shift+Alt+Space"}`
+(Ctrl, Alt, Shift, Win + one of A-Z, 0-9, F1-F24, Space, arrows). It is a `RegisterHotKey`, so it also answers
+synthetic keys: to open the overview with a three-finger swipe up, set that gesture to this chord in Settings ›
+Bluetooth & devices › Touchpad › Advanced gestures › Custom shortcut (the Win+Tab hook ignores synthetic Win+Tab).
+
+App Exposé (`"integration": {"appExposeHotkey": "Ctrl+Shift+Alt+Down"}`, the default) opens the overview with only the
+windows of the foreground app (same exe), without the desktop strip; pressing it again closes it. Set the three-finger
+swipe down to this chord to get the macOS gesture.
+
 Log: `%LOCALAPPDATA%\MissionControl\mc.log` (rewritten on every start).
 
 ### Configuration

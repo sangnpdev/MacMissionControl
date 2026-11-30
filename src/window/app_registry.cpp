@@ -51,6 +51,9 @@ Policy resolvePolicy(const RegistryData& d, const std::wstring& exeIn, const std
     if (auto it = d.apps.find(exe); it != d.apps.end()) {
         p.enabled = it->second.enabled;
         p.heightLogical = it->second.heightLogical;
+        p.side = it->second.side;
+        p.nativeButtons = it->second.nativeButtons;
+        p.dotsWidth = it->second.dotsWidth;
     }
     // Window rules override the application setting; the first matching rule wins.
     for (const WindowRule& r : d.windows) {
@@ -69,7 +72,7 @@ const std::vector<std::wstring>& listedApps() {
         L"msedge.exe", L"chrome.exe", L"explorer.exe", L"notepad.exe", L"windowsterminal.exe",  // measured profiles
         L"code.exe", L"cursor.exe", L"dbx.exe", L"dbeaver.exe", L"warp.exe", L"powershell.exe", L"pwsh.exe", L"cmd.exe",
         L"docker desktop.exe", L"studio64.exe", L"idea64.exe", L"winrar.exe", L"zalo.exe", L"discord.exe", L"systemsettings.exe", L"cloudflare warp.exe",
-        L"photos.exe", L"microsoft.media.player.exe", L"devenv.exe"};
+        L"photos.exe", L"microsoft.media.player.exe", L"devenv.exe", L"wps.exe", L"ms-teams.exe"};
     return apps;
 }
 
@@ -96,7 +99,7 @@ void setAppOn(RegistryData& d, const std::wstring& exeIn, bool on, bool defaultC
     if (defaultCovers) {
         if (it == d.apps.end()) return;
         it->second.enabled.reset();
-        if (!it->second.heightLogical) d.apps.erase(it);
+        if (!it->second.any()) d.apps.erase(it);
     } else {
         d.apps[exe].enabled = true;
     }
@@ -117,6 +120,15 @@ bool isExcludedApp(const RegistryData& d, const std::wstring& exe) {
 namespace {
 void err(std::vector<std::string>& errs, const std::string& path, const std::string& msg) { errs.push_back(path + " " + msg); }
 
+std::optional<ButtonSide> parseSide(const json::Value& v) {
+    if (v.type != json::Value::Type::String) return std::nullopt;
+    if (v.string == "left") return ButtonSide::Left;
+    if (v.string == "right") return ButtonSide::Right;
+    if (v.string == "top") return ButtonSide::Top;
+    return std::nullopt;
+}
+const char* sideName(ButtonSide s) { return s == ButtonSide::Left ? "\"left\"" : s == ButtonSide::Top ? "\"top\"" : "\"right\""; }
+
 bool readString(const json::Value& o, const char* key, std::wstring& out, const std::string& path, std::vector<std::string>& errs) {
     const json::Value* v = o.find(key);
     if (!v) return true;
@@ -136,6 +148,9 @@ void parseRegistry(const json::Value& obj, const std::string& path, RegistryData
         } else if (k == "animations") {
             if (v.type == json::Value::Type::Bool) out.animations = v.boolean;
             else err(errs, p, "must be true or false");
+        } else if (k == "side") {
+            if (auto s = parseSide(v)) out.side = s;
+            else err(errs, p, "must be \"left\", \"right\" or \"top\"");
         } else if (k == "mode") {
             if (v.type == json::Value::Type::String && v.string == "listedApps") out.mode = CoverMode::ListedApps;
             else if (v.type == json::Value::Type::String && v.string == "allCompatible") out.mode = CoverMode::AllCompatible;
@@ -155,6 +170,15 @@ void parseRegistry(const json::Value& obj, const std::string& path, RegistryData
                     } else if (sk == "height") {
                         if (sv.type == json::Value::Type::Number && sv.number >= 16 && sv.number <= 80) as.heightLogical = sv.number;
                         else { err(errs, ep + ".height", "must be a number from 16 to 80"); ok = false; }
+                    } else if (sk == "side") {
+                        if (auto sd = parseSide(sv)) as.side = sd;
+                        else { err(errs, ep + ".side", "must be \"left\", \"right\" or \"top\""); ok = false; }
+                    } else if (sk == "dotsWidth") {
+                        if (sv.type == json::Value::Type::Number && sv.number >= 24 && sv.number <= 160) as.dotsWidth = sv.number;
+                        else { err(errs, ep + ".dotsWidth", "must be a number from 24 to 160"); ok = false; }
+                    } else if (sk == "nativeButtons") {
+                        if (sv.type == json::Value::Type::Bool) as.nativeButtons = sv.boolean;
+                        else { err(errs, ep + ".nativeButtons", "must be true or false"); ok = false; }
                     } else { err(errs, ep + "." + sk, "unknown key"); ok = false; }
                 }
                 if (ok) out.apps[lowerExe(widenUtf8(exe))] = as;
@@ -205,6 +229,7 @@ std::string toJson(const RegistryData& d) {
     std::string o = "{\n";
     if (d.featureEnabled) o += std::string("  \"enabled\": ") + (*d.featureEnabled ? "true" : "false") + ",\n";
     if (d.animations) o += std::string("  \"animations\": ") + (*d.animations ? "true" : "false") + ",\n";
+    if (d.side) o += std::string("  \"side\": ") + sideName(*d.side) + ",\n";
     o += "  \"mode\": ";
     o += d.mode == CoverMode::VerifiedOnly ? "\"verifiedOnly\"" : d.mode == CoverMode::AllCompatible ? "\"allCompatible\"" : "\"listedApps\"";
     o += ",\n  \"apps\": {";
@@ -215,7 +240,10 @@ std::string toJson(const RegistryData& d) {
         o += quote(narrowUtf8(exe)) + ": {";
         bool f2 = true;
         if (s.enabled) { o += std::string("\"enabled\": ") + (*s.enabled ? "true" : "false"); f2 = false; }
-        if (s.heightLogical) { char b[32]; snprintf(b, sizeof b, "%g", *s.heightLogical); o += std::string(f2 ? "" : ", ") + "\"height\": " + b; }
+        if (s.heightLogical) { char b[32]; snprintf(b, sizeof b, "%g", *s.heightLogical); o += std::string(f2 ? "" : ", ") + "\"height\": " + b; f2 = false; }
+        if (s.side) { o += std::string(f2 ? "" : ", ") + "\"side\": " + sideName(*s.side); f2 = false; }
+        if (s.nativeButtons) { o += std::string(f2 ? "" : ", ") + "\"nativeButtons\": " + (*s.nativeButtons ? "true" : "false"); f2 = false; }
+        if (s.dotsWidth) { char b[32]; snprintf(b, sizeof b, "%g", *s.dotsWidth); o += std::string(f2 ? "" : ", ") + "\"dotsWidth\": " + b; f2 = false; }
         o += "}";
     }
     o += first ? "}" : "\n  }";

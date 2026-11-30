@@ -84,6 +84,13 @@ void CompositorThread::trafficHot(int button) {
     c.hot = button;
     post(std::move(c));
 }
+void CompositorThread::cardClose(const Rect& r, float dpiScale, bool over) {
+    Command c{Cmd::CardClose};
+    c.rect = r;
+    c.p = dpiScale;
+    c.flag = over;
+    post(std::move(c));
+}
 void CompositorThread::scrub(double p, double velocity) {
     Command c{Cmd::Scrub};
     c.p = p;
@@ -187,6 +194,10 @@ void CompositorThread::handle(Command& cmd, double now) {
         retargetFocus(now);
         break;
     }
+
+    case Cmd::CardClose:
+        scene_.setCardClose(cmd.rect, float(cmd.p), cmd.flag);
+        break;
 
     case Cmd::TrafficHot: {
         trafficHot_ = cmd.hot;
