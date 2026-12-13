@@ -25,7 +25,13 @@ changes, and Task View must stay reachable if the app crashes.
 4. **On by default**, off with `"integration": {"takeoverWinTab": false}` or `--no-takeover`.
    `Ctrl+Alt+Space` always works. Nothing is written to the registry or Windows settings; quitting the
    app (`--quit`) restores the default immediately.
-5. **Crash safety is structural**: the hook belongs to the process. Process exit or crash removes it;
+5. **Lone Win tap (opt-in, 2026-12-13)**: with `"integration": {"winKeyAlone": true}` (off by default,
+   needs the takeover), a Win press and release with no other key in between also opens the overview.
+   The hook swallows that Win key-up, injects the bridge chord, then re-injects the key-up, so the
+   chord reaches the shell first and Start stays closed. (Passing the real key-up and injecting the chord
+   from inside the hook is not enough: injected input queues behind it.) Start still opens by click or
+   Ctrl+Esc. Not detected: a mouse click while Win is held still counts as a tap.
+6. **Crash safety is structural**: the hook belongs to the process. Process exit or crash removes it;
    a stalled hook thread is removed by Windows after `LowLevelHooksTimeout`. The app re-installs the
    hook after every overview close, display change and resume, in case Windows dropped it.
 

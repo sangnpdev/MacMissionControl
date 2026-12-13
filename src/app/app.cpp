@@ -82,7 +82,7 @@ int App::run(HINSTANCE inst, const Options& opt) {
             const bool bridge = RegisterHotKey(overlay_, kHotkeyBridgeWin, MOD_WIN | MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, KeyboardHook::kBridgeKey) &&
                                 RegisterHotKey(overlay_, kHotkeyBridge, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, KeyboardHook::kBridgeKey);
             if (!bridge) log::lastError("RegisterHotKey(bridge Ctrl+Alt+F24): Win+Tab takeover disabled");
-            else if (!hook_.start(opt_.hookAcceptInjected)) log::write("Win+Tab takeover unavailable: hook not installed");
+            else if (!hook_.start(opt_.hookAcceptInjected, cfg_.winKeyAlone)) log::write("Win+Tab takeover unavailable: hook not installed");
         } else {
             log::write("Win+Tab takeover off (%s)", opt_.noTakeover ? "--no-takeover" : "config");
         }

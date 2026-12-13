@@ -1112,6 +1112,29 @@ TEST(wintab_detector) {
     WinTabDetector test(true);
     CHECK(test.onKey({LWin, true, true}) == A::Pass);
     CHECK(test.onKey({Tab, true, true}) == A::Trigger);
+
+    // Lone Win tap: off by default, opens the overview on key-up when enabled.
+    WinTabDetector off;
+    CHECK(off.onKey({LWin, true}) == A::Pass);
+    CHECK(off.onKey({LWin, false}) == A::Pass);
+    WinTabDetector w(false, true);
+    CHECK(w.onKey({LWin, true}) == A::Pass);
+    CHECK(w.onKey({LWin, true}) == A::Pass);           // auto-repeat
+    CHECK(w.onKey({LWin, false}) == A::TriggerWinUp);  // tap
+    CHECK(w.onKey({LWin, true}) == A::Pass);
+    CHECK(w.onKey({A_, true}) == A::Pass);             // Win+A: a chord, not a tap
+    CHECK(w.onKey({A_, false}) == A::Pass);
+    CHECK(w.onKey({LWin, false}) == A::Pass);
+    CHECK(w.onKey({LWin, true}) == A::Pass);
+    CHECK(w.onKey({Tab, true}) == A::Trigger);         // Win+Tab still triggers once, not again on Win-up
+    CHECK(w.onKey({Tab, false}) == A::Swallow);
+    CHECK(w.onKey({LWin, false}) == A::Pass);
+    CHECK(w.onKey({LWin, true}) == A::Pass);
+    CHECK(w.onKey({RWin, true}) == A::Pass);
+    CHECK(w.onKey({RWin, false}) == A::Pass);          // one Win still held
+    CHECK(w.onKey({LWin, false}) == A::TriggerWinUp);
+    CHECK(w.onKey({LWin, true, true}) == A::Pass);     // synthetic Win ignored
+    CHECK(w.onKey({LWin, false, true}) == A::Pass);
 }
 
 // ---------- Autostart (StartupApproved parsing) ----------

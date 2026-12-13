@@ -47,7 +47,8 @@ scrub the overview closed; scroll sideways, click a tile in the top strip, `Ctrl
 Win+Tab takeover is a low-level keyboard hook owned by the app (ADR-005): no Windows setting is
 changed, and if the app quits or crashes, Win+Tab opens Windows Task View again. Turn it off with
 `"integration": {"takeoverWinTab": false}` in the config or `--no-takeover`. The taskbar Task View
-button keeps opening Windows Task View.
+button keeps opening Windows Task View. With `"integration": {"winKeyAlone": true}` (off by default), a tap of
+the Win key on its own also opens the overview instead of Start; Start still opens by click or Ctrl+Esc.
 
 The always-on hotkey (default `Ctrl+Alt+Space`) is set with `"integration": {"hotkey": "Ctrl+Shift+Alt+Space"}`
 (Ctrl, Alt, Shift, Win + one of A-Z, 0-9, F1-F24, Space, arrows). It is a `RegisterHotKey`, so it also answers

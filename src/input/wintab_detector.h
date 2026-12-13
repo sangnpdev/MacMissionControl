@@ -13,17 +13,22 @@ struct KeyEvent {
 
 class WinTabDetector {
 public:
-    enum class Action { Pass, Swallow, Trigger };  // Trigger = swallow and open/close the overview
+    // Trigger = swallow and open/close the overview. TriggerWinUp = the Win key-up of a lone Win tap: swallow
+    // it, send the bridge chord, then re-inject the key-up, so the shell sees a Win chord and keeps Start closed.
+    enum class Action { Pass, Swallow, Trigger, TriggerWinUp };
 
     // acceptInjected: also react to synthetic Win+Tab (tests only; in normal use synthetic input is
     // passed through, so our own injected keys can never loop back into the detector).
-    explicit WinTabDetector(bool acceptInjected = false) : acceptInjected_(acceptInjected) {}
+    // winKeyAlone: a Win tap with no other key in between also opens the overview (instead of Start).
+    explicit WinTabDetector(bool acceptInjected = false, bool winKeyAlone = false)
+        : acceptInjected_(acceptInjected), winKeyAlone_(winKeyAlone) {}
 
     Action onKey(const KeyEvent& e);
 
 private:
-    bool acceptInjected_;
+    bool acceptInjected_, winKeyAlone_;
     bool lwin_ = false, rwin_ = false, ctrl_ = false, alt_ = false;
+    bool winAlone_ = false;  // Win is down and no other key was pressed since
     bool tabSwallowed_ = false;  // the Tab key-down was swallowed: swallow its repeats and key-up too
 };
 

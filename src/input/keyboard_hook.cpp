@@ -13,11 +13,11 @@ WinTabDetector* g_detector = nullptr;
 HHOOK g_hook = nullptr;
 }  // namespace
 
-bool KeyboardHook::start(bool acceptInjected) {
+bool KeyboardHook::start(bool acceptInjected, bool winKeyAlone) {
     stop();
     ready_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!ready_) { log::lastError("CreateEvent(hook ready)"); return false; }
-    thread_ = std::thread([this, acceptInjected] { run(acceptInjected); });
+    thread_ = std::thread([this, acceptInjected, winKeyAlone] { run(acceptInjected, winKeyAlone); });
     WaitForSingleObject(ready_, 2000);
     return installed_;
 }
@@ -34,11 +34,11 @@ void KeyboardHook::reinstall() {
     if (threadId_) PostThreadMessageW(threadId_, kMsgReinstall, 0, 0);
 }
 
-void KeyboardHook::run(bool acceptInjected) {
+void KeyboardHook::run(bool acceptInjected, bool winKeyAlone) {
     threadId_ = GetCurrentThreadId();
     MSG msg;
     PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);  // create the queue before anyone posts to it
-    WinTabDetector detector(acceptInjected);
+    WinTabDetector detector(acceptInjected, winKeyAlone);
     g_detector = &detector;
     auto install = [&] {
         if (g_hook) UnhookWindowsHookEx(g_hook);
@@ -62,8 +62,9 @@ void KeyboardHook::run(bool acceptInjected) {
     log::write("keyboard hook removed");
 }
 
-void KeyboardHook::sendBridge() {
+void KeyboardHook::sendBridge(WORD winUp) {
     // Ctrl+Alt+F24; modifiers the user already holds are left alone (same rule as desktop shortcuts).
+    // winUp: a Win key whose key-up the hook swallowed; it is released after the chord.
     std::vector<INPUT> in;
     auto key = [&](WORD vk, bool up) {
         INPUT i{};
@@ -79,6 +80,7 @@ void KeyboardHook::sendBridge() {
     key(kBridgeKey, true);
     if (!altHeld) key(VK_MENU, true);
     if (!ctrlHeld) key(VK_CONTROL, true);
+    if (winUp) key(winUp, true);
     if (SendInput(UINT(in.size()), in.data(), sizeof(INPUT)) != in.size()) log::lastError("SendInput(bridge chord)");
 }
 
@@ -89,6 +91,9 @@ LRESULT CALLBACK KeyboardHook::proc(int code, WPARAM wp, LPARAM lp) {
         switch (g_detector->onKey(e)) {
         case WinTabDetector::Action::Trigger:
             sendBridge();
+            return 1;
+        case WinTabDetector::Action::TriggerWinUp:
+            sendBridge(WORD(k->vkCode));  // chord first, then the Win key-up: the shell keeps Start closed
             return 1;
         case WinTabDetector::Action::Swallow:
             return 1;
