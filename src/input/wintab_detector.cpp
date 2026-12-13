@@ -12,9 +12,20 @@ constexpr std::uint32_t kAlt = 0x12, kLAlt = 0xA4, kRAlt = 0xA5;
 WinTabDetector::Action WinTabDetector::onKey(const KeyEvent& e) {
     if (e.injected && !acceptInjected_) return Action::Pass;
 
+    if (e.vk == kLWin || e.vk == kRWin) {
+        const bool wasHeld = lwin_ || rwin_;
+        (e.vk == kLWin ? lwin_ : rwin_) = e.down;
+        if (e.down) {
+            if (!wasHeld) winAlone_ = true;  // first press; auto-repeat keeps the flag as it is
+            return Action::Pass;
+        }
+        const bool tap = winAlone_ && !lwin_ && !rwin_;
+        if (!lwin_ && !rwin_) winAlone_ = false;
+        return tap && winKeyAlone_ ? Action::TriggerWinUp : Action::Pass;
+    }
+    if (e.down) winAlone_ = false;  // any other key makes it a Win chord (Win+E, Win+Tab, ...)
+
     switch (e.vk) {
-    case kLWin: lwin_ = e.down; return Action::Pass;
-    case kRWin: rwin_ = e.down; return Action::Pass;
     case kCtrl: case kLCtrl: case kRCtrl: ctrl_ = e.down; return Action::Pass;
     case kAlt: case kLAlt: case kRAlt: alt_ = e.down; return Action::Pass;
     case kTab: break;

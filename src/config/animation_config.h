@@ -52,6 +52,9 @@ struct AnimationConfig {
     // System integration (Phase 5). Win+Tab opens this overview instead of Task View; turning it
     // off (or quitting the app) gives Win+Tab back to Windows. The hotkey below always works.
     bool takeoverWinTab = true;
+    // "integration.winKeyAlone": a lone Win tap also opens the overview (Start then opens by click or Ctrl+Esc).
+    // Needs takeoverWinTab; off by default.
+    bool winKeyAlone = false;
     // The always-on overview hotkey ("integration.hotkey", see parseHotkey). Registered with RegisterHotKey, so unlike
     // the Win+Tab hook it also answers synthetic input, e.g. a touchpad gesture set to a custom shortcut in Windows.
     std::string hotkey = "Ctrl+Alt+Space";

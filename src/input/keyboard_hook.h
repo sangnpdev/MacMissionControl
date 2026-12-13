@@ -20,16 +20,16 @@ public:
     static constexpr WORD kBridgeKey = VK_F24;  // modifiers: Ctrl+Alt (Win too when the user holds it)
 
     ~KeyboardHook() { stop(); }
-    // acceptInjected: tests only, see WinTabDetector.
-    bool start(bool acceptInjected);
+    // acceptInjected: tests only; winKeyAlone: a lone Win tap opens the overview. See WinTabDetector.
+    bool start(bool acceptInjected, bool winKeyAlone = false);
     void stop();
     void reinstall();  // after resume / display change / overview close: re-arm in case Windows dropped it
     bool active() const { return installed_; }
 
 private:
     static LRESULT CALLBACK proc(int code, WPARAM wp, LPARAM lp);
-    void run(bool acceptInjected);
-    static void sendBridge();
+    void run(bool acceptInjected, bool winKeyAlone);
+    static void sendBridge(WORD winUp = 0);
 
     std::thread thread_;
     std::atomic<DWORD> threadId_{0};

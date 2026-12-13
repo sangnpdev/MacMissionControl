@@ -43,6 +43,7 @@
     "intensity": 0
   },
   "integration": {
-    "takeoverWinTab": true
+    "takeoverWinTab": true,
+    "winKeyAlone": false
   }
 }

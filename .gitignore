@@ -6,6 +6,9 @@
 # regenerate the frames with benchmarks\run-phase1.ps1 -SoakSeconds ...
 /benchmarks/results/**/frames_soak.csv
 
+# npm dependencies (experiments/*: reinstall with npm install)
+node_modules/
+
 # Crash dumps and local logs
 *.dmp
 *.log
