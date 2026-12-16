@@ -31,7 +31,7 @@ TrafficLights layoutTrafficLights(const Rect& card, double gap, double rowHeight
 // overlap. Wider than 76: the standard style.
 TrafficLightsStyle styleForWidth(double widthLogical);
 
-// Close button on the top-left corner of the hovered overview card: a 22 px circle (logical) whose center sits a quarter of
+// Close button on the top-left corner of the hovered overview card: a 28 px circle (logical) whose center sits a quarter of
 // its size inside the card's corner, so it stays on screen for a card at the edge. Empty for an empty card.
 Rect cardCloseButton(const Rect& card, double dpiScale);
 

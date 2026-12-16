@@ -2,6 +2,7 @@
 // Usage: mc_testwin.exe N [--churn MS] [--minimized] [--unaware]
 //   --churn MS   every MS milliseconds, close the oldest window and open a new one (stress test).
 //   --minimized  create the windows minimized (window N's restored rect is still the computed one).
+//   --ask        asks before closing, and stays open whatever the answer is.
 //   --unaware    not DPI-aware: Windows scales the windows itself on a monitor above 100 %.
 // Runs until all windows are closed or the process is killed.
 #include <windows.h>
@@ -14,7 +15,7 @@
 namespace {
 HINSTANCE g_inst;
 int g_serial = 0, g_alive = 0;
-bool g_minimized = false;
+bool g_minimized = false, g_ask = false;
 std::deque<HWND> g_windows;
 
 LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -34,6 +35,10 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         EndPaint(h, &ps);
         return 0;
     }
+    case WM_CLOSE:
+        if (!g_ask) break;
+        MessageBoxW(h, L"Save changes?", L"Bench question", MB_YESNOCANCEL);
+        return 0;
     case WM_DESTROY:
         if (--g_alive == 0) PostQuitMessage(0);
         return 0;
@@ -66,6 +71,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         const std::wstring a = __wargv[i];
         if (a == L"--churn" && i + 1 < __argc) churn = _wtoi(__wargv[++i]);
         else if (a == L"--minimized") g_minimized = true;
+        else if (a == L"--ask") g_ask = true;
         else if (a == L"--unaware") SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE);  // for every window created below
     }
     WNDCLASSEXW wc{sizeof wc};

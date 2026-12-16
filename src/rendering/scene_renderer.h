@@ -78,7 +78,7 @@ public:
     void setBackdrops(const std::vector<BackdropSpec>& specs, const BackdropStyle& style);
     void setStrip(const StripContent& strip);  // a change of `hot`, `drop` or `current` alone does not redraw
     // Close button of the hovered card (overlay coordinates; empty = hidden), brighter while the mouse is on it.
-    void setCardClose(const Rect& r, float dpiScale, bool over);
+    void setCardClose(const Rect& r, float dpiScale);  // rasterize the close button of a card for this size
     Label createLabel(const std::wstring& title, HICON icon, float width, float height, float dpiScale);
     void destroyLabel(Label& label);
     void parkLabel(Label& label);    // off screen, kept for the next open
@@ -96,6 +96,7 @@ public:
     void placeLabel(Label& label, const Rect& cardRect, const Rect& rest, double opacity, float gap);
     void placeFocus(const Rect& cardRect, double opacity);
     void placeTraffic(double opacity);
+    void placeCardClose(const Rect& r, double presence, double hot);  // both 0..1; hot = the mouse is on it
     void placeStrip(double presence, double ringX);
     double stripTileX(int index) const;  // ring x for tile `index` (overlay coordinates)
     bool commit();                       // false = device lost; call init() again
@@ -130,7 +131,7 @@ private:
     ComPtr<IWICImagingFactory> wic_;
     ComPtr<IDCompositionDesktopDevice> device_;
     ComPtr<IDCompositionTarget> target_;
-    ComPtr<IDCompositionVisual2> root_, backdropLayer_, focusLayer_, labelLayer_, trafficLayer_, stripLayer_, cardLayer_;
+    ComPtr<IDCompositionVisual2> root_, backdropLayer_, focusLayer_, labelLayer_, trafficLayer_, stripLayer_, cardLayer_, controlLayer_;
 
     std::vector<Backdrop> backdrops_;
     BackdropStyle style_;
@@ -154,7 +155,8 @@ private:
     ComPtr<IDCompositionVisual2> stripVisual_, stripRing_, stripClose_, stripDrop_, stripDropPlus_;
     ComPtr<IDCompositionVisual3> stripVisual3_, stripClose3_, stripDrop3_, stripDropPlus3_;
     ComPtr<IDCompositionVisual2> cardClose_;   // built on first use, rebuilt when its size changes
-    ComPtr<IDCompositionVisual3> cardClose3_;
+    ComPtr<IDCompositionVisual3> cardCloseLook_[2];  // at rest; under the mouse, on top of it
+    float cardClosePad_ = 0;                         // room for the shadow
     UINT cardCloseSize_ = 0;
     float stripRingPad_ = 0;
 };

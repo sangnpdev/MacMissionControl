@@ -18,6 +18,7 @@ constexpr double kAlphaEps = 1.0 / 512.0;
 constexpr double kDragOpacity = 0.85;         // the desktop tile stays visible under the dragged card
 constexpr double kMaxThrow = 4000.0;           // px/s a released card keeps at most
 constexpr double kQuickLookOthers = 0.15;     // opacity of the other cards during Quick Look
+constexpr double kVanishDuration = 0.2, kVanishScale = 0.82;  // a card whose window is being closed
 constexpr double kBareOut = 0.09;             // s; the wallpaper gives way to the real windows
 constexpr double kLandedDistance = 12.0;      // px left to go: the real window can return without being seen twice
 }  // namespace
@@ -73,8 +74,9 @@ void CompositorThread::exit(HWND selected, bool fromGesture) {
     c.flag = fromGesture;
     post(std::move(c));
 }
-void CompositorThread::relayout(std::vector<CardTarget> cards, int slideDir, bool gentle) {
+void CompositorThread::relayout(std::vector<CardTarget> cards, int slideDir, bool gentle, HWND vanish) {
     Command c{Cmd::Relayout};
+    c.hwnd = vanish;
     c.cards = std::move(cards);
     c.slideDir = slideDir;
     c.flag = gentle;
@@ -234,6 +236,7 @@ void CompositorThread::rebuildScene() {
     scene_.setBackdrops(backdrops_, {cfg_.dimOpacity, cfg_.blurEnabled, cfg_.blurIntensity, cfg_.desktopParallax});
     scene_.setBareAreas(bareAreas_);
     scene_.setStrip(strip_);
+    scene_.setCardClose(closeRect_, closeDpi_);
     for (auto c = cards_.rbegin(); c != cards_.rend(); ++c) {
         if (std::find(lost.begin(), lost.end(), c->target.hwnd) != lost.end()) createThumb(*c);
         if (!c->leaving) makeLabel(*c);
@@ -384,7 +387,22 @@ void CompositorThread::handle(Command& cmd, double now) {
         break;
 
     case Cmd::CardClose:
-        scene_.setCardClose(cmd.rect, float(cmd.p), cmd.flag);
+        if (!cmd.rect.empty()) {
+            if (!(cmd.rect == closeRect_)) {  // on another card: it grows there, it does not travel
+                closeAlpha_.jump(0.0);
+                closeHot_.jump(0.0);
+            }
+            closeRect_ = cmd.rect;
+            closeDpi_ = float(cmd.p);
+            scene_.setCardClose(closeRect_, closeDpi_);
+        }
+        if (reduced_) {
+            closeAlpha_.jump(cmd.rect.empty() ? 0.0 : 1.0);
+            closeHot_.jump(cmd.flag ? 1.0 : 0.0);
+        } else {
+            closeAlpha_.springTo(cmd.rect.empty() ? 0.0 : 1.0, now, cfg_.exitSpring, kAlphaEps);
+            closeHot_.springTo(cmd.flag ? 1.0 : 0.0, now, cfg_.exitSpring, kAlphaEps);
+        }
         break;
 
     case Cmd::TrafficHot: {
@@ -521,6 +539,15 @@ void CompositorThread::handle(Command& cmd, double now) {
         for (std::size_t k = 0; k < cards_.size(); ++k) {
             Card& o = cards_[k];
             if (moved[k]) continue;
+            if (dir == 0 && o.thumb && (o.leaving || (cmd.hwnd && o.target.hwnd == cmd.hwnd))) {
+                if (!o.leaving) {
+                    o.leaving = true;
+                    const Rect r = o.motion.rect(now);
+                    o.motion.easeTo(reduced_ ? r : scaled(r, kVanishScale), 0.0, now, kVanishDuration, cfg_.dimOutEasing);
+                }
+                fresh.push_back(std::move(o));
+                continue;
+            }
             if (dir != 0 && o.thumb) {
                 // Cards of the desktop being left slide out the other way and fade, then are dropped.
                 if (!o.leaving) {
@@ -566,7 +593,7 @@ void CompositorThread::handle(Command& cmd, double now) {
 void CompositorThread::applyFrame(double now) {
     const double t = now - start_;
     const double presence = std::clamp(presence_.value(now), 0.0, 1.0);
-    bool done = presence_.settled(now) && focusAlpha_.settled(now) && deskQ_.settled(now) && stripRingX_.settled(now);
+    bool done = presence_.settled(now) && focusAlpha_.settled(now) && closeAlpha_.settled(now) && closeHot_.settled(now) && deskQ_.settled(now) && stripRingX_.settled(now);
 
     bool landed = true;  // every card that ends as a window is nearly there
     if (drag_) done = done && dragW_.settled(now) && dragAlpha_.settled(now) && dragDx_.settled(now) && dragDy_.settled(now);
@@ -593,6 +620,7 @@ void CompositorThread::applyFrame(double now) {
             landed = landed && std::abs(r.x - home.x) + std::abs(r.y - home.y) + std::abs(r.w - home.w) + std::abs(r.h - home.h) < kLandedDistance;
         done = done && c.motion.settled(now);
     }
+    scene_.placeCardClose(closeRect_, closeAlpha_.value(now), closeHot_.value(now));
     if (!focus_ && !lastFocusRect_.empty()) {  // fade out in place
         scene_.placeFocus(lastFocusRect_, focusAlpha_.value(now) * presence);
         scene_.placeTraffic(focusAlpha_.value(now) * presence);

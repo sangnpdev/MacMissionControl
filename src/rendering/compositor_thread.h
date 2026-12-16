@@ -67,7 +67,8 @@ public:
     // slideDir != 0: a desktop switch. Cards that left slide out toward -slideDir and fade; new cards
     // slide in from +slideDir, the backdrop crossfades with parallax (desktopTransition config).
     // gentle: cards making room for a dragged one; slower than the reaction to a closed window.
-    void relayout(std::vector<CardTarget> cards, int slideDir = 0, bool gentle = false);
+    // vanish: the card of this window, no longer in `cards`, shrinks and fades instead of disappearing.
+    void relayout(std::vector<CardTarget> cards, int slideDir = 0, bool gentle = false, HWND vanish = nullptr);
     void setStrip(StripContent strip);
     void focus(HWND card);  // hover / keyboard selection; null clears
     void quickLook(HWND card, const Rect& r);  // enlarges the card to r and fades the others; null ends it
@@ -93,7 +94,7 @@ private:
         std::vector<BackdropSpec> backdrops;
         std::vector<Rect> areas;  // Enter
         StripContent strip;
-        HWND hwnd = nullptr;  // Exit: selected; Focus, QuickLook, Drag: card
+        HWND hwnd = nullptr;  // Exit: selected; Relayout: vanishing; Focus, QuickLook, Drag: card
         int slideDir = 0;
         bool flag = false;    // Exit: from gesture; Enter: reduced motion; Relayout: gentle
         double p = 0, v = 0;  // Scrub; Drag: mouse x, y
@@ -156,6 +157,9 @@ private:
     anim::AnimatedValue presence_;    // backdrop, strip and labels: 0 hidden, 1 shown
     anim::AnimatedValue bare_;        // wallpaper over the real windows while their cards are elsewhere
     std::vector<Rect> bareAreas_;
+    anim::AnimatedValue closeAlpha_, closeHot_;  // close button of the hovered card: shown, under the mouse
+    Rect closeRect_;
+    float closeDpi_ = 1.f;
     anim::AnimatedValue focusAlpha_;  // focus ring + shadow
     anim::AnimatedValue deskQ_{1.0};  // desktop slide progress, 0 -> 1
     int deskDir_ = 0;

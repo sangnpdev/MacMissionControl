@@ -46,14 +46,15 @@ bool SceneRenderer::init(HWND overlay, int width, int height) {
         reset();
         return false;
     }
-    // Bottom to top. Plain DWM thumbnails are drawn above all of it, so the card layer is last too.
+    // Bottom to top. Plain DWM thumbnails are drawn above all of it.
     backdropLayer_ = visual(root_.Get());
     focusLayer_ = visual(root_.Get());
     labelLayer_ = visual(root_.Get());
     trafficLayer_ = visual(root_.Get());
     stripLayer_ = visual(root_.Get());
     cardLayer_ = visual(root_.Get());
-    if (!backdropLayer_ || !focusLayer_ || !labelLayer_ || !trafficLayer_ || !stripLayer_ || !cardLayer_) { reset(); return false; }
+    controlLayer_ = visual(root_.Get());  // buttons on a card
+    if (!backdropLayer_ || !focusLayer_ || !labelLayer_ || !trafficLayer_ || !stripLayer_ || !cardLayer_ || !controlLayer_) { reset(); return false; }
     // Fade the strip's parts one by one. The default blends the whole group in a texture of its own, every frame.
     ComPtr<IDCompositionVisual3> strip3;
     if (SUCCEEDED(stripLayer_.As(&strip3))) strip3->SetOpacityMode(DCOMPOSITION_OPACITY_MODE_MULTIPLY);
@@ -72,8 +73,8 @@ void SceneRenderer::reset() {
     traffic_.Reset(); traffic3_.Reset(); trafficRaster_ = {}; trafficHot_ = -2;
     stripVisual_.Reset(); stripVisual3_.Reset(); stripRing_.Reset(); stripClose_.Reset(); stripClose3_.Reset(); stripDrop_.Reset(); stripDrop3_.Reset(); stripDropPlus_.Reset(); stripDropPlus3_.Reset(); strip_ = {};
     stripPreview_.Reset();
-    cardClose_.Reset(); cardClose3_.Reset(); cardCloseSize_ = 0;
-    backdropLayer_.Reset(); focusLayer_.Reset(); labelLayer_.Reset(); trafficLayer_.Reset(); stripLayer_.Reset(); cardLayer_.Reset(); root_.Reset();
+    cardClose_.Reset(); cardCloseLook_[0].Reset(); cardCloseLook_[1].Reset(); cardCloseSize_ = 0;
+    backdropLayer_.Reset(); focusLayer_.Reset(); labelLayer_.Reset(); trafficLayer_.Reset(); stripLayer_.Reset(); cardLayer_.Reset(); controlLayer_.Reset(); root_.Reset();
     target_.Reset(); device_.Reset();
     wic_.Reset(); dwrite_.Reset(); d2d_.Reset(); d2dFactory_.Reset(); d3d_.Reset();
 }
@@ -643,37 +644,63 @@ void SceneRenderer::placeStripClose() {
     stripClose_->SetOffsetY(float(strip_.closes[strip_.hot].y));
 }
 
-void SceneRenderer::setCardClose(const Rect& r, float d, bool over) {
-    if (!device_ || !trafficLayer_) return;
-    if (r.empty()) { if (cardClose3_) setOpacity(cardClose3_.Get(), 0.0); return; }
+void SceneRenderer::setCardClose(const Rect& r, float d) {
+    if (!device_ || !controlLayer_ || r.empty()) return;
     const UINT cs = UINT(std::ceil(r.w));
-    if (!cardClose_ || cs != cardCloseSize_) {
-        if (cardClose_) trafficLayer_->RemoveVisual(cardClose_.Get());
-        cardClose_.Reset(); cardClose3_.Reset(); cardCloseSize_ = 0;
-        ComPtr<ID2D1DeviceContext> cdc;
-        auto surface = beginSurface(cs, cs, cdc);
+    if (cardClose_ && cs == cardCloseSize_) return;
+    if (cardClose_) controlLayer_->RemoveVisual(cardClose_.Get());
+    cardClose_.Reset(); cardCloseLook_[0].Reset(); cardCloseLook_[1].Reset(); cardCloseSize_ = 0;
+    const float pad = std::ceil(7.f * d), c = pad + cs / 2.f, rad = cs / 2.f - 1.f, arm = cs * 0.17f, pen = std::max(2.f, 2.2f * d);
+    const UINT size = cs + 2 * UINT(pad);
+    auto root = visual(controlLayer_.Get());
+    if (!root) return;
+    // Light with a dark cross at rest, blue with a white one under the mouse. The shadow and the rim set it apart from a card
+    // of the same color.
+    for (int hot = 0; hot < 2; ++hot) {
+        ComPtr<ID2D1DeviceContext> dc;
+        auto surface = beginSurface(size, size, dc);
         if (!surface) return;
-        // Same look as the desktop strip's remove button: dark disc with a light cross.
-        ComPtr<ID2D1SolidColorBrush> disc, edge, cross;
-        cdc->CreateSolidColorBrush(D2D1::ColorF(0.12f, 0.12f, 0.12f, 0.92f), &disc);
-        cdc->CreateSolidColorBrush(white(0.35f), &edge);
-        cdc->CreateSolidColorBrush(white(0.95f), &cross);
-        const float c = cs / 2.f, rad = c - 0.5f, arm = cs * 0.2f, pen = std::max(1.5f, 1.6f * d);
-        cdc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(c, c), rad, rad), disc.Get());
-        cdc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(c, c), rad - 0.5f, rad - 0.5f), edge.Get(), 1.f);
-        cdc->DrawLine(D2D1::Point2F(c - arm, c - arm), D2D1::Point2F(c + arm, c + arm), cross.Get(), pen);
-        cdc->DrawLine(D2D1::Point2F(c - arm, c + arm), D2D1::Point2F(c + arm, c - arm), cross.Get(), pen);
-        cdc->PopAxisAlignedClip();
+        ComPtr<ID2D1SolidColorBrush> disc, rim, cross;
+        dc->CreateSolidColorBrush(hot ? D2D1::ColorF(0x0284C7) : D2D1::ColorF(0.97f, 0.97f, 0.98f), &disc);
+        dc->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 0.28f), &rim);
+        dc->CreateSolidColorBrush(hot ? white(1.f) : D2D1::ColorF(0.13f, 0.13f, 0.14f), &cross);
+        if (!hot) {  // the blue one lies on top of this one
+            const D2D1_GRADIENT_STOP stops[] = {{0.f, D2D1::ColorF(0, 0, 0, 0.55f)}, {0.6f, D2D1::ColorF(0, 0, 0, 0.45f)}, {1.f, D2D1::ColorF(0, 0, 0, 0.f)}};
+            ComPtr<ID2D1GradientStopCollection> ramp;
+            ComPtr<ID2D1RadialGradientBrush> shadow;
+            const D2D1_ELLIPSE e = D2D1::Ellipse(D2D1::Point2F(c, c + d), rad + pad - d, rad + pad - d);
+            if (SUCCEEDED(dc->CreateGradientStopCollection(stops, ARRAYSIZE(stops), &ramp)) &&
+                SUCCEEDED(dc->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(e.point, {}, e.radiusX, e.radiusY), ramp.Get(), &shadow)))
+                dc->FillEllipse(e, shadow.Get());
+        }
+        dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(c, c), rad, rad), disc.Get());
+        dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(c, c), rad, rad), rim.Get(), std::max(1.f, d));
+        ComPtr<ID2D1StrokeStyle> round;
+        d2dFactory_->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND), nullptr, 0, &round);
+        dc->DrawLine(D2D1::Point2F(c - arm, c - arm), D2D1::Point2F(c + arm, c + arm), cross.Get(), pen, round.Get());
+        dc->DrawLine(D2D1::Point2F(c - arm, c + arm), D2D1::Point2F(c + arm, c - arm), cross.Get(), pen, round.Get());
+        dc->PopAxisAlignedClip();
         if (!endSurface(surface.Get())) return;
-        cardClose_ = visual(trafficLayer_.Get());
-        if (!cardClose_) return;
-        cardClose_->SetContent(surface.Get());
-        cardClose_.As(&cardClose3_);
-        cardCloseSize_ = cs;
+        auto look = visual(root.Get());
+        if (!look) return;
+        look->SetContent(surface.Get());
+        look->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR);
+        look.As(&cardCloseLook_[hot]);
+        setOpacity(cardCloseLook_[hot].Get(), 0);
     }
-    cardClose_->SetOffsetX(float(r.x));
-    cardClose_->SetOffsetY(float(r.y));
-    setOpacity(cardClose3_.Get(), over ? 1.0 : 0.82);
+    cardClose_ = root;
+    cardCloseSize_ = cs;
+    cardClosePad_ = pad;
+}
+
+void SceneRenderer::placeCardClose(const Rect& r, double presence, double hot) {
+    if (!cardClose_ || r.empty()) return;
+    const double p = std::clamp(presence, 0.0, 1.0);
+    const float s = float(0.6 + 0.4 * presence + 0.08 * hot), half = cardClosePad_ + cardCloseSize_ / 2.f;  // grows out of its center
+    cardClose_->SetTransform(D2D1::Matrix3x2F::Translation(-half, -half) * D2D1::Matrix3x2F::Scale(s, s) *
+                             D2D1::Matrix3x2F::Translation(std::round(float(r.x)) + cardCloseSize_ / 2.f, std::round(float(r.y)) + cardCloseSize_ / 2.f));
+    setOpacity(cardCloseLook_[0].Get(), p);
+    setOpacity(cardCloseLook_[1].Get(), p * std::clamp(hot, 0.0, 1.0));
 }
 
 double SceneRenderer::stripTileX(int index) const {

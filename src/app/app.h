@@ -82,6 +82,9 @@ private:
     TrafficLights trafficFor(std::size_t i) const;  // buttons under card i (empty if disabled or too narrow)
     void setTrafficHot(int button);
     void trafficAction(std::size_t i, int button);
+    void removeCard(std::size_t i);  // its card shrinks away, the others close the gap
+    void sendCloses();               // to the windows whose card is gone
+    void settleCloses(bool all);     // gives up on those that ask something first (all: on every one that is still there)
     void onScroll(int delta);
     void endScroll();
     void onHScroll(int delta);
@@ -146,6 +149,9 @@ private:
     Rect cardClose_;                // close button shown on the focused card (overlay coordinates), empty = none
     bool cardCloseOver_ = false;
     std::set<HWND> dismissed_;      // minimized from the overview: hidden until the next open
+    std::set<HWND> closing_;        // closed from the overview: hidden unless the window turns out to stay
+    std::vector<HWND> closeQueue_;  // of those, not asked to close yet
+    ULONGLONG stayOnTopUntil_ = 0;  // after a close or minimize: other programs animate that above us
     StripLayout stripLayout_;       // overlay coordinates
     bool scrubbing_ = false;
     double scrubAccum_ = 0;

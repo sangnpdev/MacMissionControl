@@ -490,6 +490,53 @@ TEST(wallpaper_hides_the_windows_while_their_cards_fly) {
     DestroyWindow(dest);
 }
 
+TEST(closed_card_fades_and_its_button_is_above_it) {
+    Spawned s(1);
+    WindowManager wm;
+    wm.init();
+    const auto ws = wm.enumerate(benchOnly());
+    CHECK(ws.size() == 1);
+    if (ws.size() != 1) return;
+    HWND dest = makeDest();
+    SetWindowPos(dest, HWND_TOPMOST, 100, 100, 1200, 800, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    auto pixel = [](int x, int y) { HDC dc = GetDC(nullptr); const COLORREF c = GetPixel(dc, 100 + x, 100 + y); ReleaseDC(nullptr, dc); return c; };
+    CompositorThread comp;
+    comp.start(dest, 1200, 800, {}, dest);
+    const Rect slot{300, 200, 500, 360};
+    comp.enter({{ws[0].hwnd, ws[0].sourceInWindow, {20, 20, 500, 360}, slot, {0, 0, 1200, 800}, false, ws[0].title, nullptr, 1.0f, 30.0f}},
+               {{{0, 0, 1200, 800}, L"", 0}}, {}, false, {{0, 0, 1200, 800}});
+    CHECK(waitFor(dest, CompositorThread::kMsgEnterDone));
+    CHECK(showsWindow(ws[0].title, 500, 450));
+
+    const Rect button{400, 400, 28, 28};  // in the middle of the card, to see which one is on top
+    comp.cardClose(button, 1.0f, false);
+    pump(500);
+    CHECK(GetRValue(pixel(414, 406)) > 225 && GetBValue(pixel(414, 406)) > 225);  // light
+    comp.cardClose(button, 1.0f, true);
+    pump(500);
+    CHECK(GetRValue(pixel(414, 406)) < 30 && GetBValue(pixel(414, 406)) > 180);   // #0284C7 under the mouse
+    comp.cardClose({}, 1.0f, false);
+    pump(500);
+    CHECK(showsWindow(ws[0].title, 414, 406));
+
+    const COLORREF full = pixel(500, 450);
+    comp.relayout({}, 0, true, ws[0].hwnd);
+    comp.relayout({});  // another change meanwhile must not cut it short
+    bool between = false;
+    for (int i = 0; i < 40 && !between; ++i) {
+        pump(5);
+        const int g = GetGValue(pixel(500, 450));
+        between = g > 8 && g < GetGValue(full) - 8;
+    }
+    CHECK(between);
+    pump(500);
+    CHECK(pixel(500, 450) == RGB(0, 0, 0));
+    comp.exit(nullptr);
+    CHECK(waitFor(dest, CompositorThread::kMsgExitDone));
+    comp.stop();
+    DestroyWindow(dest);
+}
+
 // Windows draws a program that is not DPI-aware at 96 DPI and stretches it: the preview has fewer pixels than the window.
 TEST(card_of_a_window_scaled_by_windows_is_complete) {
     HMONITOR scaled = nullptr;

@@ -46,7 +46,9 @@ std::wstring exePathOfWindow(HWND h) {
     for (auto& c : path) c = wchar_t(towlower(c));
     return path;
 }
-constexpr UINT_PTR kTimerBenchOpen = 1, kTimerBenchClose = 2, kTimerRefresh = 3, kTimerScrubEnd = 4, kTimerSwipeLock = 5, kTimerExitSwitch = 6, kTimerMove = 7, kTimerPlace = 8;
+constexpr UINT_PTR kTimerBenchOpen = 1, kTimerBenchClose = 2, kTimerRefresh = 3, kTimerScrubEnd = 4, kTimerSwipeLock = 5, kTimerExitSwitch = 6, kTimerMove = 7, kTimerPlace = 8, kTimerClose = 9, kTimerCloseCheck = 10;
+// A destroyed window has no picture any more, so WM_CLOSE waits for the card to fade (the compositor takes 200 ms).
+constexpr UINT kCloseDelayMs = 210, kCloseCheckMs = 2000, kStayOnTopMs = 1000;
 constexpr UINT kPlaceDelayMs = 70;  // over a place before the cards make room
 constexpr UINT kNewDesktopTimeoutMs = 4000;  // creating a desktop, or coming back from it
 constexpr UINT kMoveTimeoutMs = 1000;   // Explorer does not answer: give up on the move
@@ -227,7 +229,7 @@ int App::stripTileAt(double x, double y) const {
 
 void App::updateCardClose(double x, double y) {
     const int fi = focusIndex();
-    const Rect r = fi >= 0 && fi < int(slots_.size()) ? cardCloseButton(slots_[fi], windows_[fi].dpiScale) : Rect{};
+    const Rect r = fi >= 0 && fi < int(slots_.size()) ? cardCloseButton(scaled(slots_[fi], cfg_.hoverScale), windows_[fi].dpiScale) : Rect{};
     const bool over = !r.empty() && r.contains(x, y);
     if (r == cardClose_ && over == cardCloseOver_) return;
     cardClose_ = r;
@@ -253,12 +255,31 @@ void App::applyAppFilter(std::vector<WindowInfo>& windows) const {
     std::erase_if(windows, [&](const WindowInfo& w) { return exePathOfWindow(w.hwnd) != appFilter_; });
 }
 
+// Windows plays the closing animation of a window above our overlay, at its real size and place: a flash. Off for a window
+// we close, on again if it stays.
+static void setWindowTransitions(HWND h, bool on) {
+    const BOOL off = !on;
+    const HRESULT hr = DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &off, sizeof off);
+    if (FAILED(hr) && IsWindow(h)) log::write("window transitions of %p not changed: 0x%08lX", static_cast<void*>(h), static_cast<unsigned long>(hr));
+}
+
+void App::settleCloses(bool all) {
+    std::erase_if(closing_, [&](HWND h) {
+        if (std::find(closeQueue_.begin(), closeQueue_.end(), h) != closeQueue_.end()) return false;
+        if (!IsWindow(h)) return true;
+        if (!all && IsWindowEnabled(h)) return false;  // disabled: it shows a question ("Save changes?")
+        setWindowTransitions(h, true);
+        return true;
+    });
+}
+
 void App::refreshWindows() {
     KillTimer(overlay_, kTimerRefresh);
     if ((state_ != State::Open && state_ != State::Opening) || newDesktop_ != NewDesktop::None) return;
     auto fresh = wm_.enumerate(rules_);
     applyAppFilter(fresh);
-    std::erase_if(fresh, [&](const WindowInfo& w) { return dismissed_.contains(w.hwnd); });
+    settleCloses(false);
+    std::erase_if(fresh, [&](const WindowInfo& w) { return dismissed_.contains(w.hwnd) || closing_.contains(w.hwnd); });
     auto sameSet = [&] {
         if (fresh.size() != windows_.size()) return false;
         for (auto& w : fresh)
@@ -731,21 +752,44 @@ void App::trafficAction(std::size_t i, int button) {
     log::write("traffic light %d on %p", button, static_cast<void*>(h));
     switch (static_cast<TrafficButton>(button)) {
     case TrafficButton::Close:
-        PostMessageW(h, WM_CLOSE, 0, 0);  // the window may ask to save; the destroy hook removes its card
+        closing_.insert(h);
+        closeQueue_.push_back(h);
+        removeCard(i);
+        SetTimer(overlay_, kTimerClose, kCloseDelayMs, nullptr);
         break;
     case TrafficButton::Minimize:
+        stayOnTopUntil_ = GetTickCount64() + kStayOnTopMs;
         PostMessageW(h, WM_SYSCOMMAND, SC_MINIMIZE, 0);
         dismissed_.insert(h);
-        windows_.erase(windows_.begin() + i);
-        focus_ = nullptr;
-        setTrafficHot(-1);
-        comp_.relayout(plan(), 0);
+        removeCard(i);
         break;
     case TrafficButton::Zoom:
         PostMessageW(h, WM_SYSCOMMAND, IsZoomed(h) ? SC_RESTORE : SC_MAXIMIZE, 0);
         close(h, "zoom");
         break;
     }
+}
+
+void App::removeCard(std::size_t i) {
+    const HWND h = windows_[i].hwnd;
+    windows_.erase(windows_.begin() + i);
+    if (previous_ == h) previous_ = topWindow();
+    focus_ = nullptr;
+    setTrafficHot(-1);
+    updateCardClose(-1, -1);
+    comp_.relayout(plan(), 0, true, h);
+}
+
+void App::sendCloses() {
+    KillTimer(overlay_, kTimerClose);
+    if (closeQueue_.empty()) return;
+    stayOnTopUntil_ = GetTickCount64() + kStayOnTopMs;
+    for (HWND h : std::exchange(closeQueue_, {}))
+        if (IsWindow(h)) {
+            setWindowTransitions(h, false);
+            if (!PostMessageW(h, WM_CLOSE, 0, 0)) log::lastError("PostMessage(WM_CLOSE)");
+        }
+    SetTimer(overlay_, kTimerCloseCheck, kCloseCheckMs, nullptr);
 }
 
 HWND App::topWindow(HWND except) const {
@@ -781,6 +825,7 @@ void App::open() {
         log::write("  %p min=%d [%.0f,%.0f %.0fx%.0f] %s", static_cast<void*>(w.hwnd), int(w.minimized), w.bounds.x, w.bounds.y, w.bounds.w, w.bounds.h, title);
     }
     dismissed_.clear();
+    settleCloses(true);
     trafficHot_ = -1;
     cardClose_ = {};
     cardCloseOver_ = false;
@@ -808,6 +853,7 @@ void App::close(HWND selected, const char* reason, bool fromGesture) {
     if (state_ == State::Idle || state_ == State::Closing) return;
     log::write("close: %s, selected %p", reason, static_cast<void*>(selected));
     state_ = State::Closing;
+    sendCloses();
     endDrag(false);
     if (newDesktop_ != NewDesktop::None) {  // closed half way: activating a window of the home desktop goes back there
         ++moveToken_;
@@ -878,6 +924,9 @@ void CALLBACK App::winEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idOb
     if (!g_app || !hwnd || idObject != OBJID_WINDOW || idChild != CHILDID_SELF) return;
     // Top-level windows only (a destroyed window has no ancestor any more, so let it through).
     if (event != EVENT_OBJECT_DESTROY && GetAncestor(hwnd, GA_ROOT) != hwnd) return;
+    // Dock programs (seen with MyDockFinder) play their own closing effect in a topmost window, over our cards.
+    if (event == EVENT_OBJECT_SHOW && GetTickCount64() < g_app->stayOnTopUntil_ && (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST))
+        SetWindowPos(g_app->overlay_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     // Trailing debounce: a desktop switch cloaks every window a few ms *before* the registry says which
     // desktop is current, and a new window flaps cloaked/uncloaked while the shell adopts it. Waiting
     // for 100 ms of quiet lets onDesktopChanged() set the slide direction first and hides the flapping.
@@ -1125,7 +1174,6 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         if (stripLayout_.band.contains(x, y)) return 0;  // empty strip area: stay open
         if (const int fi = focusIndex(); fi >= 0 && !cardClose_.empty() && cardClose_.contains(x, y)) {
             trafficAction(fi, int(TrafficButton::Close));  // same as the red dot: the app may still ask to save
-            updateCardClose(-1, -1);
             return 0;
         }
         if (const int fi = focusIndex(); fi >= 0) {
@@ -1179,6 +1227,11 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == kTimerBenchOpen) open();
         if (wp == kTimerBenchClose) close(previous_, "bench");
         if (wp == kTimerRefresh) refreshWindows();
+        if (wp == kTimerClose) sendCloses();
+        if (wp == kTimerCloseCheck) {  // still there: it refused, or is not done asking
+            settleCloses(true);
+            refreshWindows();
+        }
         if (wp == kTimerScrubEnd) endScroll();
         if (wp == kTimerPlace && drag_) {
             applyPlace(arrange_.wanted);

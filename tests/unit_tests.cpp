@@ -710,7 +710,7 @@ TEST(registry_per_app_side_and_native_buttons) {
 TEST(card_close_button_on_the_top_left_corner) {
     const Rect card{100, 200, 400, 300};
     const Rect b = cardCloseButton(card, 1.25);
-    CHECK(b.w == std::round(22 * 1.25) && b.h == b.w);
+    CHECK(b.w == std::round(28 * 1.25) && b.h == b.w);
     CHECK(b.contains(card.x + 1, card.y + 1));                  // covers the corner
     CHECK_NEAR(b.cx() - card.x, b.w * 0.25, 1e-9);              // center inside the card
     CHECK(b.x > card.x - b.w / 2 && b.y > card.y - b.h / 2);    // never more than half outside

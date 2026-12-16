@@ -29,7 +29,7 @@ TrafficLights layoutTrafficLights(const Rect& card, double gap, double rowHeight
 
 Rect cardCloseButton(const Rect& card, double dpiScale) {
     if (card.empty()) return {};
-    const double s = std::round(22.0 * dpiScale), c = s * 0.25;
+    const double s = std::round(28.0 * dpiScale), c = s * 0.25;
     return {card.x + c - s / 2, card.y + c - s / 2, s, s};
 }
 
