@@ -11,12 +11,12 @@ namespace mc {
 // Tunable animation parameters. Loaded from JSON (see resources/config.default.json).
 struct AnimationConfig {
     // Entrance: real position -> overview slot.
-    anim::SpringParams entranceSpring{260.0, 0.86, 1.0, 0.0};
-    double staggerStep = 0.012;      // s between consecutive cards
+    anim::SpringParams entranceSpring{420.0, 0.94, 1.0, 0.0};
+    double staggerStep = 0.0;        // s between consecutive cards; 0 = all move together, like macOS
     double staggerMax = 0.08;        // s, cap on the whole stagger span
     double minimizedStartScale = 0.85;
     // Exit and relayout.
-    anim::SpringParams exitSpring{320.0, 0.92, 1.0, 0.0};
+    anim::SpringParams exitSpring{700.0, 0.94, 1.0, 0.0};
     // Background dim.
     double dimOpacity = 0.55;        // 0..1 at rest
     double dimInDuration = 0.28;     // s

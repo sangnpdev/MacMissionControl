@@ -53,8 +53,8 @@ public:
     void start(HWND overlay, int width, int height, const AnimationConfig& cfg, HWND notify);
     void stop();
 
-    // Builds the wallpaper backdrops ahead of time so the first open does not decode images.
-    void prepare(std::vector<BackdropSpec> backdrops);
+    // Builds the wallpaper backdrops and the desktop strip ahead of time so the first open does not decode images.
+    void prepare(std::vector<BackdropSpec> backdrops, StripContent strip);
     void enter(std::vector<CardTarget> cards, std::vector<BackdropSpec> backdrops, StripContent strip);
     // fromGesture: continue a scrub with the gesture spring instead of the exit spring.
     void exit(HWND selected, bool fromGesture = false);
@@ -69,6 +69,7 @@ public:
     void scrub(double p, double velocity);
     void cancelScrub();     // spring back to the overview
 
+    bool recordSamples = false;  // set before start(); only bench runs drain takeSamples()
     std::vector<FrameSample> takeSamples();
 
 private:

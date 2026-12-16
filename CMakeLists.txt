@@ -69,8 +69,9 @@ target_compile_definitions(unit_tests PRIVATE MC_SOURCE_DIR="${CMAKE_SOURCE_DIR}
 add_test(NAME unit_tests COMMAND unit_tests)
 
 # Needs an interactive desktop (real DWM). Run with: ctest -L integration
-add_executable(integration_tests tests/integration_tests.cpp src/window/window_manager.cpp src/preview/thumbnail.cpp src/app/autostart.cpp src/diagnostics/log.cpp)
-target_link_libraries(integration_tests PRIVATE mc_core dwmapi ole32 shcore user32 advapi32)
+add_executable(integration_tests tests/integration_tests.cpp src/window/window_manager.cpp src/preview/thumbnail.cpp
+  src/rendering/compositor_thread.cpp src/rendering/scene_renderer.cpp src/rendering/traffic_lights_draw.cpp src/app/autostart.cpp src/diagnostics/log.cpp)
+target_link_libraries(integration_tests PRIVATE mc_core dwmapi dcomp d3d11 d2d1 dwrite windowscodecs dxgi dxguid ole32 shcore user32 advapi32)
 add_test(NAME integration_tests COMMAND integration_tests $<TARGET_FILE:mc_testwin>)
 set_tests_properties(integration_tests PROPERTIES LABELS integration)
 

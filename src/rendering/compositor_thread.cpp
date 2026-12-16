@@ -45,9 +45,10 @@ void CompositorThread::post(Command c) {
     SetEvent(wake_);
 }
 
-void CompositorThread::prepare(std::vector<BackdropSpec> backdrops) {
+void CompositorThread::prepare(std::vector<BackdropSpec> backdrops, StripContent strip) {
     Command c{Cmd::Prepare};
     c.backdrops = std::move(backdrops);
+    c.strip = std::move(strip);
     post(std::move(c));
 }
 void CompositorThread::enter(std::vector<CardTarget> cards, std::vector<BackdropSpec> backdrops, StripContent strip) {
@@ -172,6 +173,7 @@ void CompositorThread::handle(Command& cmd, double now) {
     switch (cmd.cmd) {
     case Cmd::Prepare:
         scene_.setBackdrops(cmd.backdrops, style);
+        scene_.setStrip(cmd.strip);
         scene_.commit();
         return;  // no animation
 
@@ -333,7 +335,8 @@ void CompositorThread::handle(Command& cmd, double now) {
     }
     }
 
-    if (kind_ == TransitionKind::None || next == TransitionKind::Enter || next == TransitionKind::Exit || next == TransitionKind::Relayout) {
+    // Only a command that starts a transition restarts its clock: hovering during the entrance must not.
+    if (kind_ == TransitionKind::None || cmd.cmd == Cmd::Enter || cmd.cmd == Cmd::Exit || cmd.cmd == Cmd::Relayout) {
         start_ = now;
         posted_ = cmd.postedAt;
         lastFrame_ = -1.0;
@@ -390,8 +393,9 @@ void CompositorThread::applyFrame(double now) {
         if (!scene_.init(overlay_, width_, height_)) log::write("scene rebuild failed: continuing without chrome");
     }
     const double work = nowSec() - now;
+    if (lastFrame_ < 0 && kind_ == TransitionKind::Enter) log::write("open: first frame %.1f ms after the command", (now + work - posted_) * 1000.0);
 
-    {
+    if (recordSamples) {
         std::lock_guard l(mutex_);
         const bool first = lastFrame_ < 0;
         samples_.push_back({int(kind_), int(cards_.size()), t * 1000.0, first ? 0.0 : (now - lastFrame_) * 1000.0, work * 1000.0,

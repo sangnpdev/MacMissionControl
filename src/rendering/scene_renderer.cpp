@@ -67,6 +67,7 @@ void SceneRenderer::reset() {
     focus_.Reset(); focus3_.Reset(); focusRaster_ = {};
     traffic_.Reset(); traffic3_.Reset(); trafficRaster_ = {}; trafficHot_ = -2;
     stripVisual_.Reset(); stripVisual3_.Reset(); stripRing_.Reset(); stripClose_.Reset(); stripClose3_.Reset(); strip_ = {};
+    stripPreview_.Reset();
     cardClose_.Reset(); cardClose3_.Reset(); cardCloseSize_ = 0;
     backdropLayer_.Reset(); focusLayer_.Reset(); labelLayer_.Reset(); trafficLayer_.Reset(); stripLayer_.Reset(); root_.Reset();
     target_.Reset(); device_.Reset();
@@ -231,6 +232,7 @@ void SceneRenderer::setBackdrops(const std::vector<BackdropSpec>& specs, const B
         backdrops_.push_back(std::move(b));
     }
     strip_ = {};  // the strip's tile previews use the wallpaper: redraw on the next setStrip
+    stripPreview_.Reset();
     placeBackdrop(0, 0, 0);
 }
 
@@ -427,10 +429,11 @@ void SceneRenderer::placeTraffic(double opacity) {
 
 void SceneRenderer::setStrip(const StripContent& s) {
     if (!device_) return;
-    StripContent sameHot = s;
-    sameHot.hot = strip_.hot;
-    if (sameHot == strip_ && stripVisual_) {  // hover only: no re-raster (the tile preview decodes the wallpaper)
-        strip_.hot = s.hot;
+    StripContent same = s;
+    same.hot = strip_.hot;
+    same.current = strip_.current;
+    if (same == strip_ && stripVisual_) {  // hover or desktop switch: only the close button and the ring move, no re-raster
+        strip_ = s;
         placeStripClose();
         return;
     }
@@ -452,7 +455,13 @@ void SceneRenderer::setStrip(const StripContent& s) {
     BackdropSpec home;
     for (auto& b : backdrops_)
         if (b.spec.monitor.contains(s.band.cx(), s.band.y + 1)) home = b.spec;
-    auto preview = loadImage(home.wallpaper, UINT(std::ceil(t0.w)), UINT(std::ceil(t0.h)), true);
+    // Decoding a 4K wallpaper takes 100 ms or more: keep the small preview until the wallpaper or the tile size changes.
+    const D2D1_SIZE_U size = D2D1::SizeU(UINT(std::ceil(t0.w)), UINT(std::ceil(t0.h)));
+    if (!stripPreview_ || stripPreviewPath_ != home.wallpaper || stripPreview_->GetPixelSize() != size) {
+        stripPreview_ = loadImage(home.wallpaper, size.width, size.height, true);
+        stripPreviewPath_ = home.wallpaper;
+    }
+    const auto& preview = stripPreview_;
     ComPtr<ID2D1SolidColorBrush> fill, border, text, plusBrush;
     dc->CreateSolidColorBrush(D2D1::ColorF(GetRValue(home.color) / 255.f, GetGValue(home.color) / 255.f, GetBValue(home.color) / 255.f, 1.f), &fill);
     dc->CreateSolidColorBrush(white(0.22f), &border);

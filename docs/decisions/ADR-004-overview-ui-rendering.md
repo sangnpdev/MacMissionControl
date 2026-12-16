@@ -31,7 +31,9 @@ overlay's own content (`windows-apis.md` §1.1), so nothing we draw can sit on t
 - **Focus chrome**: only the focused card gets a ring + soft shadow (one surface, re-rasterized when
   the focused size changes); the card scales by `hover.scale` with `hover.spring`.
 - **Desktop strip**: one surface (tiles with the primary wallpaper preview, names, "+" button) plus a
-  separate ring visual that springs to the current tile.
+  separate ring visual that springs to the current tile. The tile preview is cached and the strip is built in
+  `prepare`: decoding a 4K wallpaper on every desktop switch froze the animation for about 120 ms
+  (`desktop_switch_does_not_stall_the_animation` in `tests/integration_tests.cpp`).
 - **Gestures**: vertical scroll scrubs the exit (progress = scroll distance / 600 units, with rubber
   band); 140 ms without input = release; `GestureTracker` velocity + projection decide close vs. stay;
   the spring continues with the finger velocity. Horizontal scroll switches one desktop per swipe.

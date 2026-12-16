@@ -985,7 +985,7 @@ TEST(config_default_file_matches_defaults) {
 TEST(config_partial_override_and_errors) {
     AnimationConfig c;
     CHECK(loadAnimationConfig(R"({"dim": {"opacity": 0.7, "inEasing": [0.3, 0, 0.1, 1]}, "exit": {"spring": {"stiffness": 500}}})", c).empty());
-    CHECK(c.dimOpacity == 0.7 && c.exitSpring.stiffness == 500 && c.exitSpring.dampingRatio == 0.92);
+    CHECK(c.dimOpacity == 0.7 && c.exitSpring.stiffness == 500 && c.exitSpring.dampingRatio == AnimationConfig{}.exitSpring.dampingRatio);
     CHECK((c.dimInEasing == CubicBezier{0.3, 0, 0.1, 1}));
 
     const AnimationConfig before = c;

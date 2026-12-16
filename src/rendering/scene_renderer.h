@@ -63,7 +63,7 @@ public:
 
     // Static content; each call is cheap when its inputs did not change.
     void setBackdrops(const std::vector<BackdropSpec>& specs, const BackdropStyle& style);
-    void setStrip(const StripContent& strip);  // a change of `hot` alone only moves the close button
+    void setStrip(const StripContent& strip);  // a change of `hot` or `current` alone does not redraw
     // Close button of the hovered card (overlay coordinates; empty = hidden), brighter while the mouse is on it.
     void setCardClose(const Rect& r, float dpiScale, bool over);
     Label createLabel(const std::wstring& title, HICON icon, float width, float height, float dpiScale);
@@ -126,6 +126,8 @@ private:
     float trafficDpi_ = 0;
 
     StripContent strip_;
+    ComPtr<ID2D1Bitmap1> stripPreview_;  // wallpaper at tile size
+    std::wstring stripPreviewPath_;
     ComPtr<IDCompositionVisual2> stripVisual_, stripRing_, stripClose_;
     ComPtr<IDCompositionVisual3> stripVisual3_, stripClose3_;
     ComPtr<IDCompositionVisual2> cardClose_;   // built on first use, rebuilt when its size changes

@@ -3,12 +3,14 @@
 #include <windows.h>
 #include <objbase.h>
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 
 #include "app/autostart.h"
 #include "diagnostics/log.h"
 #include "preview/thumbnail.h"
+#include "rendering/compositor_thread.h"
 #include "test_main.h"
 #include "window/window_manager.h"
 
@@ -242,6 +244,68 @@ TEST(thumbnails_draw_in_registration_order) {
         }
         CHECK(px == benchColor(serial));
     }
+    DestroyWindow(dest);
+}
+
+// The strip's tile previews come from the wallpaper (often a 4K image). Decoding it again when only the current desktop
+// changed froze every desktop switch, and the first open after one, for as long as the decode took.
+TEST(desktop_switch_does_not_stall_the_animation) {
+    Spawned s(3);
+    WindowManager wm;
+    wm.init();
+    const auto ws = wm.enumerate(benchOnly());
+    CHECK(ws.size() == 3);
+    wchar_t wallpaper[MAX_PATH] = L"";
+    SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, wallpaper, 0);
+    if (!*wallpaper) wcscpy_s(wallpaper, L"C:\\Windows\\Web\\Wallpaper\\Windows\\img0.jpg");
+    HWND dest = makeDest();
+    SetWindowPos(dest, HWND_TOPMOST, 100, 100, 1200, 800, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+
+    const std::vector<BackdropSpec> backdrops{{{0, 0, 1200, 800}, wallpaper, 0}};
+    StripContent strip;
+    strip.band = {0, 0, 1200, 140};
+    strip.tiles = {{400, 12, 170, 94}, {590, 12, 170, 94}};
+    strip.names = {L"Desktop 1", L"Desktop 2"};
+    strip.current = 0;
+    std::vector<CardTarget> cards;
+    for (std::size_t i = 0; i < ws.size(); ++i)
+        cards.push_back({ws[i].hwnd, ws[i].sourceInWindow, {50, 200, 500, 360}, {50 + 380.0 * double(i), 300, 340, 245}, {0, 0, 1200, 800},
+                         false, ws[i].title, nullptr, 1.0f, 30.0f});
+    auto waitDone = [&](UINT msg) {
+        for (int i = 0; i < 500; ++i) {
+            MSG m;
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+                if (m.hwnd == dest && m.message == msg) return true;
+                DispatchMessageW(&m);
+            }
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
+        }
+        return false;
+    };
+    auto worstGap = [](const std::vector<FrameSample>& v) {
+        double ms = 0;
+        for (auto& f : v) ms = std::max({ms, f.intervalMs, f.latencyMs});
+        return ms;
+    };
+    CompositorThread comp;
+    comp.recordSamples = true;
+    comp.start(dest, 1200, 800, {}, dest);
+    CHECK(waitDone(CompositorThread::kMsgReady));
+    comp.prepare(backdrops, strip);
+    pump(1500);  // the app prepares at startup, long before the first open
+    comp.enter(cards, backdrops, strip);
+    CHECK(waitDone(CompositorThread::kMsgEnterDone));
+    const double open = worstGap(comp.takeSamples());
+
+    strip.current = 1;
+    comp.setStrip(strip);
+    comp.relayout(cards, 1);
+    pump(800);
+    const double change = worstGap(comp.takeSamples());
+    std::printf("  longest gap between frames: open %.1f ms, desktop switch %.1f ms\n", open, change);
+    CHECK(open < 60.0);
+    CHECK(change < 60.0);
+    comp.stop();
     DestroyWindow(dest);
 }
 

@@ -353,6 +353,7 @@ void App::startCompositor() {
     origin_ = {vs.left, vs.top};
     log::write("virtual screen [%ld,%ld %ldx%ld], system dpi %u", vs.left, vs.top, vs.right - vs.left, vs.bottom - vs.top, GetDpiForSystem());
     SetWindowPos(overlay_, HWND_TOPMOST, vs.left, vs.top, vs.right - vs.left, vs.bottom - vs.top, SWP_NOACTIVATE);
+    comp_.recordSamples = opt_.benchCycles > 0;
     comp_.start(overlay_, vs.right - vs.left, vs.bottom - vs.top, cfg_, overlay_);
 }
 
@@ -525,6 +526,7 @@ int App::cardAt(double x, double y) const {
 
 void App::open() {
     if (state_ == State::Open || state_ == State::Opening) return;
+    const auto t0 = std::chrono::steady_clock::now();
     if (state_ == State::Idle) previous_ = GetForegroundWindow();
     windows_ = wm_.enumerate(rules_);
     applyAppFilter(windows_);
@@ -550,6 +552,7 @@ void App::open() {
     comp_.enter(std::move(cards), backdrops(), std::move(strip));
     state_ = State::Opening;
     hookWindowEvents();
+    log::write("open: UI thread %.1f ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 }
 
 void App::close(HWND selected, const char* reason, bool fromGesture) {
@@ -788,7 +791,7 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         onHScroll(GET_WHEEL_DELTA_WPARAM(wp));
         return 0;
     case WM_SETTINGCHANGE:
-        if (wp == SPI_SETDESKWALLPAPER && state_ == State::Idle) comp_.prepare(backdrops());
+        if (wp == SPI_SETDESKWALLPAPER && state_ == State::Idle) comp_.prepare(backdrops(), stripContent());
         return 0;
     case kMsgOpenSettings:
         openSettings();
@@ -827,7 +830,7 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case CompositorThread::kMsgReady:
-        comp_.prepare(backdrops());  // decode wallpapers now, not on the first open
+        comp_.prepare(backdrops(), stripContent());  // decode wallpapers now, not on the first open
         if (state_ == State::Idle) trimWorkingSet();
         return 0;
     case CompositorThread::kMsgEnterDone:
@@ -910,7 +913,7 @@ void App::collectBenchSamples() {
         if (_wfopen_s(&benchFile_, opt_.benchCsv.c_str(), L"w") || !benchFile_) { log::write("bench: cannot write csv"); benchFile_ = nullptr; return; }
         fprintf(benchFile_, "cycle,kind,cards,t_ms,interval_ms,work_ms,latency_ms,refresh_ms\n");
     }
-    static const char* kinds[] = {"none", "enter", "exit", "relayout"};
+    static const char* kinds[] = {"none", "enter", "exit", "relayout", "interaction"};
     for (auto& s : comp_.takeSamples()) {
         fprintf(benchFile_, "%d,%s,%d,%.3f,%.3f,%.4f,%.3f,%.3f\n", benchCycle_, kinds[s.kind], s.cards, s.tMs, s.intervalMs, s.workMs, s.latencyMs, refreshMs_);
         ++benchFrames_;
