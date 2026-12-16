@@ -1,6 +1,6 @@
 # ADR-003: Virtual Desktop Provider
 
-- Status: Accepted (Phase 3)
+- Status: Accepted (Phase 3); ADR-010 proposes one exception, moving a window to another desktop
 - Date: 2026-11-23
 
 ## Context

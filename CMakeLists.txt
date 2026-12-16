@@ -78,3 +78,7 @@ set_tests_properties(integration_tests PROPERTIES LABELS integration)
 # Changes the user's session (creates/switches/removes one desktop). Not registered with ctest: run by hand.
 add_executable(desktop_tests tests/desktop_tests.cpp src/desktop/virtual_desktop_provider.cpp src/diagnostics/log.cpp)
 target_link_libraries(desktop_tests PRIVATE mc_core dwmapi ole32 user32 advapi32)
+
+# Probe for ADR-010 (moving windows between desktops). Read-only unless run with --move. Not part of the app.
+add_executable(desktop_move_probe experiments/desktop-move/desktop_move_probe.cpp src/desktop/virtual_desktop_provider.cpp src/diagnostics/log.cpp)
+target_link_libraries(desktop_move_probe PRIVATE mc_core dwmapi ole32 user32 advapi32)
