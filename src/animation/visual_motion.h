@@ -57,7 +57,7 @@ public:
     }
 
 private:
-    static constexpr double kPositionEps = 0.5;         // px: DWM rounds to whole pixels, so smaller moves are invisible
+    static constexpr double kPositionEps = 0.25;        // px: the last step to the target; cards move in sub-pixels, half a pixel was a visible tick
     static constexpr double kOpacityEps = 1.0 / 512.0;  // half of one 8-bit opacity step
     double baseW_ = 1, baseH_ = 1;
     AnimatedValue cx_, cy_, scale_, opacity_;

@@ -1,39 +1,65 @@
 #pragma once
 #include <windows.h>
+#include <dcomp.h>
 #include <dwmapi.h>
+#include <wrl/client.h>
 
 #include "core/geometry.h"
 
 namespace mc {
 
-// RAII owner of one DWM thumbnail. Move-only. Must be used on a single thread.
+// True when thumbnails can be DirectComposition visuals here: an undocumented dwmapi export, so only on
+// allow-listed Windows builds (ADR-011).
+bool thumbnailVisualsSupported();
+
+// Parent for thumbnails that are composition visuals. A null device means plain DWM thumbnails.
+struct ThumbnailLayer {
+    IDCompositionDevice2* device = nullptr;
+    IDCompositionVisual2* parent = nullptr;
+};
+
+// RAII owner of one live window preview. Move-only. Must be used on a single thread.
+// Either a composition visual (sub-pixel position, shown by the next Commit() together with everything else) or,
+// as the fallback, a plain DWM thumbnail (whole pixels, one round trip to DWM per update, above all visuals).
 class Thumbnail {
 public:
     Thumbnail() = default;
     ~Thumbnail() { reset(); }
-    Thumbnail(Thumbnail&& o) noexcept
-        : h_(o.h_), source_(o.source_), srcRect_(o.srcRect_), last_(o.last_), applied_(o.applied_) { o.h_ = nullptr; }
+    Thumbnail(Thumbnail&& o) noexcept { swap(o); }
     Thumbnail& operator=(Thumbnail&& o) noexcept;
     Thumbnail(const Thumbnail&) = delete;
     Thumbnail& operator=(const Thumbnail&) = delete;
 
     // `sourceInWindow` empty = whole window. It is in GetWindowRect pixels and rescaled to the
     // thumbnail's source size (they differ for DPI-virtualized windows).
-    bool create(HWND dest, HWND source, const RECT& sourceInWindow);
-    // `dest` is in destination-window client coordinates. Skips the DWM call (returns true) when the
-    // rounded values equal the last applied ones, so a dead source is only detected on a change.
+    bool create(HWND dest, HWND source, const RECT& sourceInWindow, const ThumbnailLayer& layer = {});
+    // `dest` is in destination-window client coordinates. Skips the call (returns true) when nothing changed since
+    // the last one, so a dead source is only detected on a change, and never for a visual (it just turns empty).
     bool update(const Rect& dest, double opacity);
+    // Puts a visual above its siblings. False for a DWM thumbnail: create it again instead.
+    bool raise();
     void reset();
 
     explicit operator bool() const { return h_ != nullptr; }
+    bool isVisual() const { return visual_ != nullptr; }
     HWND source() const { return source_; }
 
 private:
+    bool createVisual(HWND dest, const ThumbnailLayer& layer);
+    void cropToSource(const RECT& sourceInWindow);  // sets srcRect_
+    void swap(Thumbnail& o) noexcept;
+
     HTHUMBNAIL h_ = nullptr;
     HWND source_ = nullptr;
     RECT srcRect_{};
     DWM_THUMBNAIL_PROPERTIES last_{};  // last properties DWM accepted
     bool applied_ = false;
+
+    Microsoft::WRL::ComPtr<IDCompositionVisual2> visual_, parent_;
+    Microsoft::WRL::ComPtr<IDCompositionVisual3> visual3_;
+    SIZE base_{};  // size of the visual at scale 1
+    Rect lastDest_;
+    double lastOpacity_ = -1.0;
 };
 
 }  // namespace mc

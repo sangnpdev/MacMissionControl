@@ -1,7 +1,8 @@
 #pragma once
 // GPU chrome of the overview, drawn with Direct2D into DirectComposition surfaces. Static content
 // (wallpaper backdrop, labels, desktop strip, focus ring) is rasterized once when it changes; every
-// frame only sets offsets, transforms and opacity. DWM draws window thumbnails above all of this.
+// frame only sets offsets, transforms and opacity. Window thumbnails are above all of this: as visuals in
+// cardLayer_ (ADR-011), or drawn by DWM.
 // Owned and used by the compositor thread only.
 #include <windows.h>
 #include <d2d1_1.h>
@@ -15,6 +16,7 @@
 #include <vector>
 
 #include "core/geometry.h"
+#include "preview/thumbnail.h"
 #include "ui/traffic_lights.h"
 
 namespace mc {
@@ -61,6 +63,7 @@ public:
     bool init(HWND overlay, int width, int height);
     void reset();
     bool ready() const { return device_ != nullptr; }
+    ThumbnailLayer thumbnailLayer() const { return {device_.Get(), cardLayer_.Get()}; }  // valid until the next init()/reset()
 
     // Static content; each call is cheap when its inputs did not change.
     void setBackdrops(const std::vector<BackdropSpec>& specs, const BackdropStyle& style);
@@ -81,6 +84,7 @@ public:
     void placeStrip(double presence, double ringX);
     double stripTileX(int index) const;  // ring x for tile `index` (overlay coordinates)
     bool commit();                       // false = device lost; call init() again
+    void waitForCommit();                // until DWM has taken over the last commit
     void trim();                         // after the overview closed: release driver scratch memory
 
 private:
@@ -108,7 +112,7 @@ private:
     ComPtr<IWICImagingFactory> wic_;
     ComPtr<IDCompositionDesktopDevice> device_;
     ComPtr<IDCompositionTarget> target_;
-    ComPtr<IDCompositionVisual2> root_, backdropLayer_, focusLayer_, labelLayer_, trafficLayer_, stripLayer_;
+    ComPtr<IDCompositionVisual2> root_, backdropLayer_, focusLayer_, labelLayer_, trafficLayer_, stripLayer_, cardLayer_;
 
     std::vector<Backdrop> backdrops_;
     BackdropStyle style_;

@@ -14,7 +14,7 @@ overlay's own content (`windows-apis.md` §1.1), so nothing we draw can sit on t
 - **Direct2D into DirectComposition surfaces** (`SceneRenderer`): `DCompositionCreateDevice2` with a
   D2D device; `BeginDraw` returns an `ID2D1DeviceContext`. Static content is rasterized once when it
   changes; every frame only sets offsets, transforms and opacity.
-- **Layer order** (bottom to top): backdrop, focus chrome, labels, strip; DWM thumbnails on top.
+- **Layer order** (bottom to top): backdrop, focus chrome, labels, strip; thumbnails on top (also as visuals, ADR-011).
   Everything we draw is placed *outside* the thumbnail rect (labels under the card, ring and shadow
   around it, strip in a band the layout reserves).
 - **Backdrop = the monitor's wallpaper** from `IDesktopWallpaper` (public), drawn "Fill", dimmed by

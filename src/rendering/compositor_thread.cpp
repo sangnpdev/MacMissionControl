@@ -153,8 +153,7 @@ void CompositorThread::run() {
         if (kind_ != TransitionKind::None) applyFrame(nowSec());
     }
 
-    for (auto& c : cards_) dropCard(c);
-    cards_.clear();  // unregisters thumbnails on the owning thread
+    dropCards();  // releases thumbnails on the owning thread
     scene_.reset();
     if (SUCCEEDED(co)) CoUninitialize();
     log::write("compositor thread stopped");
@@ -163,6 +162,18 @@ void CompositorThread::run() {
 void CompositorThread::dropCard(Card& c) {
     scene_.destroyLabel(c.label);
     c.thumb.reset();
+}
+
+void CompositorThread::dropCards() {
+    for (auto& c : cards_) dropCard(c);
+    cards_.clear();
+}
+
+bool CompositorThread::createThumb(Card& c) {
+    const ThumbnailLayer layer = cfg_.compositionThumbnails && scene_.ready() ? scene_.thumbnailLayer() : ThumbnailLayer{};
+    if (c.thumb.create(overlay_, c.target.hwnd, c.target.sourceInWindow, layer)) return true;
+    log::write("card skipped: no thumbnail for %p", static_cast<void*>(c.target.hwnd));
+    return false;
 }
 
 Rect CompositorThread::restRect(const Card& c) const {
@@ -185,10 +196,10 @@ void CompositorThread::settle(Card& c, double now, const anim::SpringParams& spr
     c.motion.easeTo(restRect(c), restOpacity(c), now, cfg_.dimInDuration, cfg_.dimInEasing);
 }
 
-// DWM draws thumbnails in registration order: registering a card again puts it on top.
+// A visual moves to the top of its layer. DWM draws plain thumbnails in registration order: registering again does it.
 void CompositorThread::raiseCard(HWND hwnd, double now) {
     for (auto& c : cards_) {
-        if (c.target.hwnd != hwnd) continue;
+        if (c.target.hwnd != hwnd || c.thumb.raise()) continue;
         Thumbnail fresh;
         if (fresh.create(overlay_, c.target.hwnd, c.target.sourceInWindow)) {
             fresh.update(c.motion.rect(now), c.motion.opacity(now));
@@ -329,6 +340,24 @@ void CompositorThread::handle(Command& cmd, double now) {
             deskQ_.jump(1.0);
             deskDir_ = 0;
         }
+        // Thumbnails first, bottom-most first so the top window is on top. The clock starts after this work: otherwise the
+        // first frame shows the cards already on their way, a visible jump away from the real windows.
+        std::vector<Card> fresh(cmd.cards.size());
+        std::vector<Card*> from(cmd.cards.size(), nullptr);  // same window in the current layout
+        for (std::size_t i = cmd.cards.size(); i-- > 0;) {
+            fresh[i].target = cmd.cards[i];
+            auto old = std::find_if(cards_.begin(), cards_.end(), [&](const Card& o) { return o.target.hwnd == cmd.cards[i].hwnd; });
+            if (old != cards_.end() && old->thumb) from[i] = &*old;
+            else createThumb(fresh[i]);
+        }
+        if (entering) {
+            // DWM needs a few refreshes to take in many new thumbnails. Let it do that while every card still covers its
+            // own window, where a late frame cannot be seen.
+            for (auto& c : fresh)
+                if (c.thumb && !c.target.minimized && !reduced_) c.thumb.update(c.target.real, 1.0);
+            if (scene_.commit()) scene_.waitForCommit();
+        }
+        now = nowSec();
         const int dir = entering ? 0 : cmd.slideDir;
         if (dir != 0 && !reduced_) {
             deskDir_ = dir;
@@ -336,14 +365,11 @@ void CompositorThread::handle(Command& cmd, double now) {
             deskQ_.easeTo(1.0, now, cfg_.desktopDuration, cfg_.desktopEasing);
         }
         auto shifted = [](Rect r, double dx) { r.x += dx; return r; };
-        std::vector<Card> fresh(cmd.cards.size());
         std::vector<bool> moved(cards_.size(), false);  // explicit: a card whose thumbnail died must still be dropped
         for (std::size_t i = 0; i < cmd.cards.size(); ++i) {
             Card& c = fresh[i];
-            c.target = cmd.cards[i];
-            auto old = std::find_if(cards_.begin(), cards_.end(), [&](const Card& o) { return o.target.hwnd == c.target.hwnd; });
-            if (old != cards_.end() && old->thumb) {
-                moved[std::size_t(old - cards_.begin())] = true;
+            if (Card* old = from[i]) {
+                moved[std::size_t(old - cards_.data())] = true;
                 c.thumb = std::move(old->thumb);
                 c.motion = old->motion;  // continue from the current position and velocity
                 if (std::abs(old->target.overview.w - c.target.overview.w) < 1.0) c.label = std::move(old->label);
@@ -385,11 +411,6 @@ void CompositorThread::handle(Command& cmd, double now) {
             focus_ = nullptr;
             focusAlpha_.springTo(0.0, now, cfg_.hoverSpring, kAlphaEps);
         }
-        // Register new thumbnails bottom-most first so the top window is drawn last (on top).
-        for (auto it = cards_.rbegin(); it != cards_.rend(); ++it) {
-            if (!it->thumb && !it->thumb.create(overlay_, it->target.hwnd, it->target.sourceInWindow))
-                log::write("card skipped: no thumbnail for %p", static_cast<void*>(it->target.hwnd));
-        }
         if (entering) {
             presence_.easeTo(1.0, now, cfg_.dimInDuration, cfg_.dimInEasing);
             enterPending_ = true;
@@ -406,6 +427,7 @@ void CompositorThread::handle(Command& cmd, double now) {
         start_ = now;
         posted_ = cmd.postedAt;
         lastFrame_ = -1.0;
+        if (recordSamples) presents_.begin();
     }
     kind_ = next;
 }
@@ -456,8 +478,15 @@ void CompositorThread::applyFrame(double now) {
     scene_.placeStrip(presence, stripRingX_.value(now));
     if (scene_.ready() && !scene_.commit()) {
         log::write("scene device lost; rebuilding");
-        for (auto& c : cards_) c.label = {};  // visuals died with the device
+        std::vector<HWND> lost;
+        for (auto& c : cards_) {  // visuals died with the device
+            c.label = {};
+            if (c.thumb.isVisual()) { c.thumb.reset(); lost.push_back(c.target.hwnd); }
+        }
         if (!scene_.init(overlay_, width_, height_)) log::write("scene rebuild failed: continuing without chrome");
+        for (auto c = cards_.rbegin(); c != cards_.rend(); ++c)
+            if (std::find(lost.begin(), lost.end(), c->target.hwnd) != lost.end()) createThumb(*c);
+        done = false;  // the new visuals are empty until the next frame
     }
     const double work = nowSec() - now;
     if (lastFrame_ < 0 && kind_ == TransitionKind::Enter) log::write("open: first frame %.1f ms after the command", (now + work - posted_) * 1000.0);
@@ -465,8 +494,9 @@ void CompositorThread::applyFrame(double now) {
     if (recordSamples) {
         std::lock_guard l(mutex_);
         const bool first = lastFrame_ < 0;
+        presents_.poll();
         samples_.push_back({int(kind_), int(cards_.size()), t * 1000.0, first ? 0.0 : (now - lastFrame_) * 1000.0, work * 1000.0,
-                            first ? (now + work - posted_) * 1000.0 : 0.0});
+                            first ? (now + work - posted_) * 1000.0 : 0.0, done ? presents_.result() : PresentStats::Result{}});
     }
     lastFrame_ = now;
 
@@ -476,8 +506,7 @@ void CompositorThread::applyFrame(double now) {
     const TransitionKind finished = kind_;
     kind_ = TransitionKind::None;
     if (finished == TransitionKind::Exit) {
-        for (auto& c : cards_) dropCard(c);
-        cards_.clear();
+        dropCards();
         scene_.commit();
         scene_.trim();
         PostMessageW(notify_, kMsgExitDone, reinterpret_cast<WPARAM>(selected_), 0);

@@ -60,12 +60,17 @@ Status labels used below:
 - **Verified:** thumbnails render correctly into a `WS_EX_NOREDIRECTIONBITMAP` window that spans
   two monitors with different DPI and refresh rate (4800 x 1800 virtual screen).
 
-### 1.2 `DwmpCreateSharedThumbnailVisual` — Undocumented, rejected
+### 1.2 `DwmpCreateSharedThumbnailVisual` — Undocumented, used on allow-listed builds (ADR-011)
 
 An unnamed export of `dwmapi.dll` (by ordinal) that returns a thumbnail as a DComp visual. It
 would allow GPU-side animation. Its signature has changed between Windows builds and it is not
-documented. Rejected under the project rules (no undocumented API in a core path). It can be
-re-evaluated later as an optional, version-gated provider.
+documented. First rejected, then added as an optional, version-gated provider with plain thumbnails as
+the fallback. Verified on build 26200 with `experiments/visual-thumbnail`: ordinal 147, creation
+flag 2, property flag `0x4000000`; `DwmQueryThumbnailSourceSize` and `DwmUpdateThumbnailProperties`
+work on the returned handle.
+
+**Verified:** `DwmQueryThumbnailSourceSize` excludes the invisible resize borders, but `rcSource` is
+measured from the corner of the window rect, borders included. Without `rcSource` the borders are left out.
 
 ### 1.3 Windows Graphics Capture (WGC) — Public, not chosen
 

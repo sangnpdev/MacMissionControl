@@ -61,6 +61,8 @@ private:
     Rect toOverlay(Rect screenRect) const;
     StripContent stripContent();             // also updates stripLayout_ (hit-testing, layout area)
     std::vector<BackdropSpec> backdrops() const;
+    void updateBackdrops(bool force);  // asks Windows for the wallpapers; hands them to the compositor when changed (or forced)
+    std::vector<BackdropSpec> backdropCache_;  // asking takes several ms: not while opening
     void setFocus(HWND hwnd);
     int cardAt(double x, double y) const;
     HWND topWindow(HWND except = nullptr) const;  // top window that is not minimized, or null

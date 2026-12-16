@@ -10,6 +10,7 @@ chosen window, releases every thumbnail, and returns to idle.
 
 ## Key constraint that shapes everything
 
+On allow-listed builds the thumbnails are composition visuals (ADR-011). Everywhere else this holds:
 DWM thumbnails are the only zero-copy, public way to show live window content. They are not
 composition visuals (see `docs/technical-research/windows-apis.md` §1.1). Moving them requires
 `DwmUpdateThumbnailProperties` every frame. So:
@@ -61,7 +62,7 @@ Ownership rules:
   virtual screen. Coordinates are physical pixels (Per-Monitor-V2).
 - Background is a DComp visual, a 1x1 black surface scaled to the overlay, with animated
   opacity (the dim). Transparent areas show the real desktop.
-- Thumbnails are drawn by DWM above the DComp content.
+- Thumbnails are above all other content: in the top layer as visuals (ADR-011), or drawn there by DWM.
 - `WS_EX_TOOLWINDOW` keeps the overlay out of Alt+Tab and out of our own enumeration.
 
 ## Transitions

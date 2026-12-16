@@ -373,6 +373,7 @@ void App::startCompositor() {
     origin_ = {vs.left, vs.top};
     log::write("virtual screen [%ld,%ld %ldx%ld], system dpi %u", vs.left, vs.top, vs.right - vs.left, vs.bottom - vs.top, GetDpiForSystem());
     SetWindowPos(overlay_, HWND_TOPMOST, vs.left, vs.top, vs.right - vs.left, vs.bottom - vs.top, SWP_NOACTIVATE);
+    backdropCache_.clear();  // monitor rects are stale
     comp_.recordSamples = opt_.benchCycles > 0;
     comp_.start(overlay_, vs.right - vs.left, vs.bottom - vs.top, cfg_, overlay_);
 }
@@ -678,6 +679,14 @@ int App::cardAt(double x, double y) const {
     return -1;
 }
 
+void App::updateBackdrops(bool force) {
+    auto now = backdrops();
+    if (!force && now == backdropCache_) return;
+    backdropCache_ = std::move(now);
+    comp_.prepare(backdropCache_, stripContent());
+    if (state_ != State::Idle) comp_.setStrip(stripContent());  // a frame, so that the new backdrop gets its opacity
+}
+
 void App::open() {
     if (state_ == State::Open || state_ == State::Opening) return;
     const auto t0 = std::chrono::steady_clock::now();
@@ -705,7 +714,8 @@ void App::open() {
 
     SetWindowPos(overlay_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     if (!SetForegroundWindow(overlay_)) log::write("open: overlay could not take foreground (keyboard input unavailable)");
-    comp_.enter(std::move(cards), backdrops(), std::move(strip), !systemAnimationsOn());
+    if (backdropCache_.empty()) backdropCache_ = backdrops();
+    comp_.enter(std::move(cards), backdropCache_, std::move(strip), !systemAnimationsOn());
     state_ = State::Opening;
     hookWindowEvents();
     log::write("open: UI thread %.1f ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
@@ -974,7 +984,7 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         onHScroll(GET_WHEEL_DELTA_WPARAM(wp));
         return 0;
     case WM_SETTINGCHANGE:
-        if (wp == SPI_SETDESKWALLPAPER && state_ == State::Idle) comp_.prepare(backdrops(), stripContent());
+        if (wp == SPI_SETDESKWALLPAPER && state_ == State::Idle) updateBackdrops(true);
         return 0;
     case kMsgOpenSettings:
         openSettings();
@@ -1047,11 +1057,12 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case CompositorThread::kMsgReady:
-        comp_.prepare(backdrops(), stripContent());  // decode wallpapers now, not on the first open
+        updateBackdrops(true);  // decode wallpapers now, not on the first open
         if (state_ == State::Idle) trimWorkingSet();
         return 0;
     case CompositorThread::kMsgEnterDone:
         if (state_ == State::Opening) state_ = State::Open;
+        updateBackdrops(false);  // a slideshow may have moved on without telling us
         if (opt_.benchCycles > 0) { collectBenchSamples(); SetTimer(overlay_, kTimerBenchClose, 400, nullptr); }
         return 0;
     case CompositorThread::kMsgExitDone: {
@@ -1140,11 +1151,12 @@ void App::collectBenchSamples() {
         QueryPerformanceFrequency(&f);
         refreshMs_ = SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &ti)) ? 1000.0 * double(ti.qpcRefreshPeriod) / double(f.QuadPart) : 0.0;
         if (_wfopen_s(&benchFile_, opt_.benchCsv.c_str(), L"w") || !benchFile_) { log::write("bench: cannot write csv"); benchFile_ = nullptr; return; }
-        fprintf(benchFile_, "cycle,kind,cards,t_ms,interval_ms,work_ms,latency_ms,refresh_ms\n");
+        fprintf(benchFile_, "cycle,kind,cards,t_ms,interval_ms,work_ms,latency_ms,refresh_ms,presented,refreshes,present_gap_max_ms\n");
     }
     static const char* kinds[] = {"none", "enter", "exit", "relayout", "interaction"};
     for (auto& s : comp_.takeSamples()) {
-        fprintf(benchFile_, "%d,%s,%d,%.3f,%.3f,%.4f,%.3f,%.3f\n", benchCycle_, kinds[s.kind], s.cards, s.tMs, s.intervalMs, s.workMs, s.latencyMs, refreshMs_);
+        fprintf(benchFile_, "%d,%s,%d,%.3f,%.3f,%.4f,%.3f,%.3f,%u,%u,%.3f\n", benchCycle_, kinds[s.kind], s.cards, s.tMs, s.intervalMs, s.workMs, s.latencyMs, refreshMs_,
+                s.shown.presented, s.shown.refreshes, s.shown.maxGapMs);
         ++benchFrames_;
     }
 }

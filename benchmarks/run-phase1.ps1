@@ -75,7 +75,12 @@ function Get-FrameStats([string]$csv) {
     $mean = ($iv | Measure-Object -Average).Average
     # Open latency: hotkey/command -> first entrance frame applied (includes thumbnail registration).
     $lat = [double[]]($f | Where-Object { $_.kind -eq 'enter' -and [double]$_.latency_ms -gt 0 } | ForEach-Object { [double]$_.latency_ms })
+    # What DWM really showed, from its own statistics (last row of each transition). Our loop rate says nothing about that.
+    $shown = @($f | Where-Object { $_.kind -in 'enter', 'exit' -and [int]$_.refreshes -gt 0 })
+    $refreshes = ($shown | Measure-Object refreshes -Sum).Sum
     [pscustomobject]@{
+        presented_pct = if ($refreshes) { [math]::Round(100 * ($shown | Measure-Object presented -Sum).Sum / $refreshes, 1) } else { '' }
+        present_gap_max_ms = if ($shown.Count) { [math]::Round(($shown | ForEach-Object { [double]$_.present_gap_max_ms } | Measure-Object -Maximum).Maximum, 2) } else { '' }
         frames = $f.Count; refresh_ms = $refresh
         interval_mean_ms = [math]::Round($mean, 3)
         interval_p95_ms = [math]::Round((Get-Pct $iv 0.95), 3)
@@ -102,6 +107,7 @@ function Add-Summary($label, $windows, $rows, $frames) {
         gpu_dedicated_peak_mb = ($rows | Where-Object gpu_dedicated_mb -ne '' | Measure-Object gpu_dedicated_mb -Maximum).Maximum
         gpu_shared_peak_mb = ($rows | Where-Object gpu_shared_mb -ne '' | Measure-Object gpu_shared_mb -Maximum).Maximum
         handles_end = $rows[-1].handles
+        presented_pct = $frames.presented_pct; present_gap_max_ms = $frames.present_gap_max_ms
         frames = $frames.frames; refresh_ms = $frames.refresh_ms; fps_mean = $frames.fps_mean
         interval_mean_ms = $frames.interval_mean_ms; interval_p95_ms = $frames.interval_p95_ms
         interval_p99_ms = $frames.interval_p99_ms; interval_max_ms = $frames.interval_max_ms
@@ -149,4 +155,4 @@ if ($SoakCycles -gt 0) {
 }
 
 $summary | Export-Csv -NoTypeInformation "$OutDir\summary.csv"
-$summary | Format-Table scenario, ws_peak_mb, private_peak_mb, cpu_avg_pct, gpu_dedicated_peak_mb, gpu_shared_peak_mb, fps_mean, interval_p99_ms, long_frames, work_max_ms -AutoSize
+$summary | Format-Table scenario, ws_peak_mb, private_peak_mb, cpu_avg_pct, gpu_dedicated_peak_mb, gpu_shared_peak_mb, fps_mean, presented_pct, present_gap_max_ms, interval_p99_ms, long_frames, work_max_ms -AutoSize

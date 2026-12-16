@@ -45,6 +45,7 @@
   "integration": {
     "takeoverWinTab": true,
     "winKeyAlone": false,
-    "moveBetweenDesktops": true
+    "moveBetweenDesktops": true,
+    "compositionThumbnails": true
   }
 }

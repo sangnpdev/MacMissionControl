@@ -7,6 +7,7 @@
 
 #include <cstring>
 
+#include "core/windows_build.h"
 #include "desktop/shell_interfaces.h"
 #include "diagnostics/log.h"
 
@@ -29,15 +30,7 @@ MoveResult fail(MoveResult r, const char* what, HRESULT hr) {
 
 }  // namespace
 
-bool windowMoveSupported() {
-    static const bool ok = [] {
-        OSVERSIONINFOW v{sizeof v};
-        using Fn = LONG(WINAPI*)(OSVERSIONINFOW*);
-        const auto fn = reinterpret_cast<Fn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion"));
-        return fn && fn(&v) == 0 && v.dwBuildNumber == shell::kAllowedBuild;
-    }();
-    return ok;
-}
+bool windowMoveSupported() { return windowsBuild() == shell::kAllowedBuild; }
 
 MoveResult moveWindowToDesktop(HWND hwnd, const DesktopId& from, const DesktopId& target, const DesktopState& state) {
     if (!windowMoveSupported()) return fail(MoveResult::Broken, "Windows build not on the allow-list", S_OK);

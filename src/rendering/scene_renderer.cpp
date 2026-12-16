@@ -46,13 +46,14 @@ bool SceneRenderer::init(HWND overlay, int width, int height) {
         reset();
         return false;
     }
-    // Bottom to top. DWM thumbnails are drawn above all of it.
+    // Bottom to top. Plain DWM thumbnails are drawn above all of it, so the card layer is last too.
     backdropLayer_ = visual(root_.Get());
     focusLayer_ = visual(root_.Get());
     labelLayer_ = visual(root_.Get());
     trafficLayer_ = visual(root_.Get());
     stripLayer_ = visual(root_.Get());
-    if (!backdropLayer_ || !focusLayer_ || !labelLayer_ || !trafficLayer_ || !stripLayer_) { reset(); return false; }
+    cardLayer_ = visual(root_.Get());
+    if (!backdropLayer_ || !focusLayer_ || !labelLayer_ || !trafficLayer_ || !stripLayer_ || !cardLayer_) { reset(); return false; }
     target_->SetRoot(root_.Get());
     placeBackdrop(0, 0, 0);
     placeStrip(0, 0);
@@ -69,7 +70,7 @@ void SceneRenderer::reset() {
     stripVisual_.Reset(); stripVisual3_.Reset(); stripRing_.Reset(); stripClose_.Reset(); stripClose3_.Reset(); stripDrop_.Reset(); stripDrop3_.Reset(); stripDropPlus_.Reset(); stripDropPlus3_.Reset(); strip_ = {};
     stripPreview_.Reset();
     cardClose_.Reset(); cardClose3_.Reset(); cardCloseSize_ = 0;
-    backdropLayer_.Reset(); focusLayer_.Reset(); labelLayer_.Reset(); trafficLayer_.Reset(); stripLayer_.Reset(); root_.Reset();
+    backdropLayer_.Reset(); focusLayer_.Reset(); labelLayer_.Reset(); trafficLayer_.Reset(); stripLayer_.Reset(); cardLayer_.Reset(); root_.Reset();
     target_.Reset(); device_.Reset();
     wic_.Reset(); dwrite_.Reset(); d2d_.Reset(); d2dFactory_.Reset(); d3d_.Reset();
 }
@@ -636,6 +637,10 @@ void SceneRenderer::trim() {
     // exactly this). Surfaces still in use are not affected.
     ComPtr<IDXGIDevice3> dxgi;
     if (d3d_ && SUCCEEDED(d3d_.As(&dxgi))) dxgi->Trim();
+}
+
+void SceneRenderer::waitForCommit() {
+    if (device_) log::check(device_->WaitForCommitCompletion(), "WaitForCommitCompletion");
 }
 
 bool SceneRenderer::commit() {

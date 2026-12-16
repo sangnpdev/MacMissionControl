@@ -12,6 +12,7 @@
 #include "animation/visual_motion.h"
 #include "config/animation_config.h"
 #include "core/geometry.h"
+#include "diagnostics/present_stats.h"
 #include "preview/thumbnail.h"
 #include "rendering/scene_renderer.h"
 
@@ -40,9 +41,10 @@ struct FrameSample {
     double intervalMs;  // since previous frame of the same transition (0 for the first)
     double workMs;      // CPU time spent evaluating + applying this frame
     double latencyMs;   // first frame only: from the UI thread's command to this frame being applied
+    PresentStats::Result shown{};  // last frame only: what DWM showed during the whole transition
 };
 
-// Owns every DWM thumbnail, the D2D/DComp scene and the frame loop. Idle = blocked on an event.
+// Owns every window thumbnail, the D2D/DComp scene and the frame loop. Idle = blocked on an event.
 class CompositorThread {
 public:
     static constexpr UINT kMsgEnterDone = WM_APP + 1;  // posted to `notify`
@@ -107,6 +109,8 @@ private:
     double restOpacity(const Card& c) const;
     void settle(Card& c, double now, const anim::SpringParams& spring);  // to its rest state; only fades under reduced motion
     void raiseCard(HWND hwnd, double now);
+    bool createThumb(Card& c);
+    void dropCards();
     void retargetFocus(double now);
     void updateTraffic(const Card* card);  // geometry + raster for the focused card
     double nowSec() const;
@@ -123,6 +127,7 @@ private:
 
     // Compositor-thread state.
     SceneRenderer scene_;
+    PresentStats presents_;  // bench only
     std::vector<Card> cards_;
     TransitionKind kind_ = TransitionKind::None;
     bool enterPending_ = false;  // an Enter is in flight; a Relayout must not swallow its EnterDone

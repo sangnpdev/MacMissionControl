@@ -43,6 +43,7 @@ add_executable(MissionControl WIN32
   src/rendering/traffic_lights_draw.cpp
   src/rendering/compositor_thread.cpp
   src/diagnostics/log.cpp
+  src/diagnostics/present_stats.cpp
   src/input/keyboard_hook.cpp
   src/app/autostart.cpp
   src/app/tray.cpp
@@ -71,7 +72,7 @@ add_test(NAME unit_tests COMMAND unit_tests)
 
 # Needs an interactive desktop (real DWM). Run with: ctest -L integration
 add_executable(integration_tests tests/integration_tests.cpp src/window/window_manager.cpp src/preview/thumbnail.cpp
-  src/rendering/compositor_thread.cpp src/rendering/scene_renderer.cpp src/rendering/traffic_lights_draw.cpp src/app/autostart.cpp src/diagnostics/log.cpp)
+  src/rendering/compositor_thread.cpp src/rendering/scene_renderer.cpp src/rendering/traffic_lights_draw.cpp src/app/autostart.cpp src/diagnostics/log.cpp src/diagnostics/present_stats.cpp)
 target_link_libraries(integration_tests PRIVATE mc_core dwmapi dcomp d3d11 d2d1 dwrite windowscodecs dxgi dxguid ole32 shcore user32 advapi32)
 add_test(NAME integration_tests COMMAND integration_tests $<TARGET_FILE:mc_testwin>)
 set_tests_properties(integration_tests PROPERTIES LABELS integration)
@@ -83,3 +84,7 @@ target_link_libraries(desktop_tests PRIVATE mc_core dwmapi ole32 user32 advapi32
 # Probe for ADR-010 (moving windows between desktops). Read-only unless run with --move. Not part of the app.
 add_executable(desktop_move_probe experiments/desktop-move/desktop_move_probe.cpp src/desktop/virtual_desktop_provider.cpp src/diagnostics/log.cpp)
 target_link_libraries(desktop_move_probe PRIVATE mc_core dwmapi ole32 shell32 user32 advapi32)
+
+# Probe for ADR-011 (thumbnails as composition visuals). Not part of the app.
+add_executable(visual_thumbnail_probe experiments/visual-thumbnail/visual_thumbnail_probe.cpp)
+target_link_libraries(visual_thumbnail_probe PRIVATE dwmapi dcomp d3d11 dxgi dxguid user32 gdi32)

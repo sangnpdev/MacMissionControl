@@ -57,6 +57,9 @@ struct AnimationConfig {
     bool winKeyAlone = false;
     // "integration.moveBetweenDesktops": drag a card onto a desktop in the strip (ADR-010). Only on allow-listed builds.
     bool moveBetweenDesktops = true;
+    // "integration.compositionThumbnails": window previews as composition visuals (ADR-011). Only on allow-listed builds;
+    // off or elsewhere = plain DWM thumbnails.
+    bool compositionThumbnails = true;
     // The always-on overview hotkey ("integration.hotkey", see parseHotkey). Registered with RegisterHotKey, so unlike
     // the Win+Tab hook it also answers synthetic input, e.g. a touchpad gesture set to a custom shortcut in Windows.
     std::string hotkey = "Ctrl+Alt+Space";

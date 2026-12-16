@@ -48,7 +48,7 @@ std::vector<WindowInfo> WindowManager::enumerate(const WindowFilterRules& rules)
         DWORD pid = 0;
         GetWindowThreadProcessId(hwnd, &pid);
         f.ownProcess = pid == c.pid;
-        if (c.self->vdm_) {
+        if (c.self->vdm_ && !f.cloaked && !f.ownProcess) {  // a call into Explorer; those two are filtered out anyway
             BOOL on = TRUE;
             // Failure (e.g. window closing) keeps the window: hiding a real window is worse than showing an extra one.
             if (SUCCEEDED(c.self->vdm_->IsWindowOnCurrentVirtualDesktop(hwnd, &on))) f.onCurrentDesktop = on != FALSE;

@@ -1,41 +1,136 @@
 #include "preview/thumbnail.h"
 
+#include <d2d1_1helper.h>
+
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
+#include "core/windows_build.h"
 #include "diagnostics/log.h"
 
 namespace mc {
 
+namespace {
+
+constexpr DWORD kAllowedBuild = 26200;  // add a build only after experiments/visual-thumbnail passes on it
+
+// DwmpCreateSharedThumbnailVisual. Exported without a name; the ordinal is part of what the allow-list covers.
+constexpr WORD kCreateVisualOrdinal = 147;
+constexpr DWORD kTnpEnable3D = 0x4000000;
+using CreateVisualFn = HRESULT(WINAPI*)(HWND dest, HWND source, DWORD flags, DWM_THUMBNAIL_PROPERTIES* props, void* dcompDevice, void** visual,
+                                        HTHUMBNAIL* id);
+
+CreateVisualFn createVisualFn() {
+    static const CreateVisualFn fn = windowsBuild() == kAllowedBuild
+        ? reinterpret_cast<CreateVisualFn>(GetProcAddress(GetModuleHandleW(L"dwmapi.dll"), MAKEINTRESOURCEA(kCreateVisualOrdinal)))
+        : nullptr;
+    return fn;
+}
+
+}  // namespace
+
+bool thumbnailVisualsSupported() { return createVisualFn() != nullptr; }
+
+void Thumbnail::swap(Thumbnail& o) noexcept {
+    std::swap(h_, o.h_);
+    std::swap(source_, o.source_);
+    std::swap(srcRect_, o.srcRect_);
+    std::swap(last_, o.last_);
+    std::swap(applied_, o.applied_);
+    visual_.Swap(o.visual_);
+    parent_.Swap(o.parent_);
+    visual3_.Swap(o.visual3_);
+    std::swap(base_, o.base_);
+    std::swap(lastDest_, o.lastDest_);
+    std::swap(lastOpacity_, o.lastOpacity_);
+}
+
 Thumbnail& Thumbnail::operator=(Thumbnail&& o) noexcept {
     if (this != &o) {
         reset();
-        h_ = o.h_; source_ = o.source_; srcRect_ = o.srcRect_; last_ = o.last_; applied_ = o.applied_;
-        o.h_ = nullptr;
+        swap(o);
     }
     return *this;
 }
 
-bool Thumbnail::create(HWND dest, HWND source, const RECT& sourceInWindow) {
-    reset();
-    if (!log::check(DwmRegisterThumbnail(dest, source, &h_), "DwmRegisterThumbnail")) { h_ = nullptr; return false; }
-    source_ = source;
+void Thumbnail::cropToSource(const RECT& sourceInWindow) {
     srcRect_ = {};
-    applied_ = false;
-    if (!IsRectEmpty(&sourceInWindow)) {
-        SIZE thumbSize{};
-        RECT wr{};
-        if (SUCCEEDED(DwmQueryThumbnailSourceSize(h_, &thumbSize)) && GetWindowRect(source, &wr) && wr.right > wr.left && wr.bottom > wr.top) {
-            const double sx = double(thumbSize.cx) / (wr.right - wr.left), sy = double(thumbSize.cy) / (wr.bottom - wr.top);
-            srcRect_ = {LONG(std::lround(sourceInWindow.left * sx)), LONG(std::lround(sourceInWindow.top * sy)),
-                        LONG(std::lround(sourceInWindow.right * sx)), LONG(std::lround(sourceInWindow.bottom * sy))};
+    SIZE size{};
+    if (IsRectEmpty(&sourceInWindow) || FAILED(DwmQueryThumbnailSourceSize(h_, &size)) || size.cx <= 0 || size.cy <= 0) return;
+    // DWM reports the size without the invisible resize borders, but the crop is measured from the window's corner.
+    const double sx = double(size.cx) / (sourceInWindow.right - sourceInWindow.left), sy = double(size.cy) / (sourceInWindow.bottom - sourceInWindow.top);
+    srcRect_ = {LONG(std::lround(sourceInWindow.left * sx)), LONG(std::lround(sourceInWindow.top * sy)),
+                LONG(std::lround(sourceInWindow.right * sx)), LONG(std::lround(sourceInWindow.bottom * sy))};
+}
+
+bool Thumbnail::create(HWND dest, HWND source, const RECT& sourceInWindow, const ThumbnailLayer& layer) {
+    reset();
+    source_ = source;
+    if (layer.device && createVisual(dest, layer)) {
+        cropToSource(sourceInWindow);
+        if (!IsRectEmpty(&srcRect_)) {
+            DWM_THUMBNAIL_PROPERTIES p{};
+            p.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | kTnpEnable3D;
+            p.rcSource = srcRect_;
+            base_ = {srcRect_.right - srcRect_.left, srcRect_.bottom - srcRect_.top};
+            p.rcDestination = {0, 0, base_.cx, base_.cy};
+            if (log::check(DwmUpdateThumbnailProperties(h_, &p), "DwmUpdateThumbnailProperties(visual crop)")) return true;
+        } else {
+            return true;
         }
+        reset();  // fall back below
     }
+    if (!log::check(DwmRegisterThumbnail(dest, source, &h_), "DwmRegisterThumbnail")) { h_ = nullptr; return false; }
+    cropToSource(sourceInWindow);
     return true;
+}
+
+bool Thumbnail::createVisual(HWND dest, const ThumbnailLayer& layer) {
+    const CreateVisualFn fn = createVisualFn();
+    RECT wr{};
+    if (!fn || !GetWindowRect(source_, &wr) || IsRectEmpty(&wr)) return false;
+    DWM_THUMBNAIL_PROPERTIES p{};
+    p.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY | kTnpEnable3D;
+    p.rcDestination = {0, 0, wr.right - wr.left, wr.bottom - wr.top};
+    p.opacity = 255;
+    p.fVisible = TRUE;
+    if (!log::check(fn(dest, source_, 2, &p, layer.device, reinterpret_cast<void**>(visual_.GetAddressOf()), &h_), "DwmpCreateSharedThumbnailVisual") ||
+        !visual_ || !h_ || FAILED(visual_.As(&visual3_))) {
+        visual_.Reset(); visual3_.Reset();
+        h_ = nullptr;
+        return false;
+    }
+    SIZE size{};
+    if (SUCCEEDED(DwmQueryThumbnailSourceSize(h_, &size)) && size.cx > 0 && size.cy > 0 && (size.cx != p.rcDestination.right || size.cy != p.rcDestination.bottom)) {
+        // Minimized or DPI-virtualized: the picture has another size than the window rect.
+        p.rcDestination = {0, 0, size.cx, size.cy};
+        log::check(DwmUpdateThumbnailProperties(h_, &p), "DwmUpdateThumbnailProperties(visual size)");
+    }
+    base_ = {p.rcDestination.right, p.rcDestination.bottom};
+    visual_->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR);
+    visual_->SetBorderMode(DCOMPOSITION_BORDER_MODE_SOFT);  // anti-aliased edges at sub-pixel positions
+    visual3_->SetOpacity(0.0f);                             // until the first update
+    parent_ = layer.parent;
+    if (!log::check(parent_->AddVisual(visual_.Get(), FALSE, nullptr), "AddVisual(thumbnail)")) { reset(); return false; }
+    return true;
+}
+
+bool Thumbnail::raise() {
+    return visual_ && SUCCEEDED(parent_->RemoveVisual(visual_.Get())) && SUCCEEDED(parent_->AddVisual(visual_.Get(), FALSE, nullptr));
 }
 
 bool Thumbnail::update(const Rect& dest, double opacity) {
     if (!h_) return false;
+    if (visual_) {
+        if (dest != lastDest_ || opacity != lastOpacity_) {
+            visual_->SetTransform(D2D1::Matrix3x2F(float(dest.w / base_.cx), 0.f, 0.f, float(dest.h / base_.cy), float(dest.x), float(dest.y)));
+            visual3_->SetOpacity(float(std::clamp(opacity, 0.0, 1.0)));
+            lastDest_ = dest;
+            lastOpacity_ = opacity;
+        }
+        return true;
+    }
     DWM_THUMBNAIL_PROPERTIES p{};
     p.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY;
     p.rcDestination = {LONG(std::lround(dest.x)), LONG(std::lround(dest.y)), LONG(std::lround(dest.right())), LONG(std::lround(dest.bottom()))};
@@ -57,12 +152,18 @@ bool Thumbnail::update(const Rect& dest, double opacity) {
 }
 
 void Thumbnail::reset() {
-    if (h_) {
+    if (visual_) {
+        if (parent_) parent_->RemoveVisual(visual_.Get());  // gone with the next Commit()
+        visual3_.Reset(); visual_.Reset(); parent_.Reset();  // the visual owns the thumbnail
+    } else if (h_) {
         const HRESULT hr = DwmUnregisterThumbnail(h_);
         // DWM already dropped the thumbnail if the source window is gone; that failure is expected.
         if (IsWindow(source_)) log::check(hr, "DwmUnregisterThumbnail");
-        h_ = nullptr;
     }
+    h_ = nullptr;
+    srcRect_ = {};
+    applied_ = false;
+    lastOpacity_ = -1.0;
 }
 
 }  // namespace mc

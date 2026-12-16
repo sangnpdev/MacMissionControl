@@ -310,16 +310,17 @@ TEST(desktop_switch_does_not_stall_the_animation) {
 }
 
 // Springs so slow that nothing arrives by moving: only the reduced-motion path can have the card at its slot in time.
-TEST(reduced_motion_and_quick_look_place_the_card) {
-    Spawned s(1);
+// With composition visuals (ADR-011; plain thumbnails where the build is not allow-listed) and with plain DWM thumbnails.
+static void placesTheCard(bool visuals) {
+    Spawned s(2);
     WindowManager wm;
     wm.init();
     const auto ws = wm.enumerate(benchOnly());
-    CHECK(ws.size() == 1);
-    if (ws.size() != 1) return;
+    CHECK(ws.size() == 2);
+    if (ws.size() != 2) return;
     HWND dest = makeDest();
     SetWindowPos(dest, HWND_TOPMOST, 100, 100, 1200, 800, SWP_SHOWWINDOW | SWP_NOACTIVATE);
-    const COLORREF color = benchColor(_wtoi(ws[0].title.c_str() + 13));
+    COLORREF color = benchColor(_wtoi(ws[0].title.c_str() + 13));
     auto shows = [&](int x, int y) {  // overlay coordinates; waits up to 1.5 s
         for (int i = 0; i < 75; ++i) {
             HDC screen = GetDC(nullptr);
@@ -331,9 +332,12 @@ TEST(reduced_motion_and_quick_look_place_the_card) {
         return false;
     };
     AnimationConfig cfg;
+    cfg.compositionThumbnails = visuals;
     cfg.entranceSpring = cfg.exitSpring = cfg.hoverSpring = {0.5, 1.0, 1.0, 0.0};
     const std::vector<CardTarget> cards{{ws[0].hwnd, ws[0].sourceInWindow, {20, 20, 200, 150}, {800, 500, 200, 150}, {0, 0, 1200, 800}, false,
-                                         ws[0].title, nullptr, 1.0f, 30.0f}};
+                                         ws[0].title, nullptr, 1.0f, 30.0f},
+                                        {ws[1].hwnd, ws[1].sourceInWindow, {20, 20, 200, 150}, {800, 100, 200, 150}, {0, 0, 1200, 800}, false,
+                                         ws[1].title, nullptr, 1.0f, 30.0f}};
     CompositorThread comp;
     comp.start(dest, 1200, 800, cfg, dest);
     // An opaque backdrop: the overlay is transparent, and the real window behind it has the probed color too.
@@ -351,9 +355,14 @@ TEST(reduced_motion_and_quick_look_place_the_card) {
     CHECK(leftSlot());
     comp.drag(nullptr, {});
     CHECK(shows(900, 610));  // not dropped on a desktop: back in the slot
+    color = benchColor(_wtoi(ws[1].title.c_str() + 13));
+    comp.quickLook(ws[1].hwnd, {700, 400, 400, 300});  // over the first card, which started out above it
+    CHECK(shows(900, 625));
     comp.stop();
     DestroyWindow(dest);
 }
+TEST(reduced_motion_and_quick_look_place_the_card) { placesTheCard(true); }
+TEST(reduced_motion_and_quick_look_place_the_card_plain_thumbnails) { placesTheCard(false); }
 
 // Writes the real HKCU Run entry for a moment and restores whatever was there before.
 TEST(autostart_enable_disable_roundtrip) {

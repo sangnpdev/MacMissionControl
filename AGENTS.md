@@ -38,6 +38,9 @@ Read `docs/architecture/system-design.md` and `docs/decisions/` before changing 
 - **Undocumented APIs** only behind a provider with a Windows build allow-list and a fallback.
   No byte-pattern scanning or hard-coded offsets. The one use of the shell's internal COM is `src/desktop/window_mover.cpp`
   (ADR-010): keep its canary and confirmation, call it from a worker thread only, never call the internal switch functions.
+  The one undocumented `dwmapi` export is in `src/preview/thumbnail.cpp` (ADR-011): keep plain DWM thumbnails working as the fallback.
+- **Start the animation clock after the preparation** (thumbnails created, first commit taken in by DWM). Our loop rate does
+  not show dropped frames; check `presented_pct` in the benchmark.
 - Retarget animations with `AnimatedValue::springTo` / `VisualMotion::springTo` from the current
   state. Never restart a card from a stored start rect: that drops velocity and causes a jolt.
 - Integration tests must pump messages while waiting (`pump()`), and must wait for the product's

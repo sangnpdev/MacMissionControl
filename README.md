@@ -46,6 +46,9 @@ outside puts it back. Click a tile in the top strip to go to that desktop and le
 off with `"integration": {"moveBetweenDesktops": false}`); scroll sideways, `Ctrl+←`/`Ctrl+→` or `1`–`9` switch virtual desktops and stay; `Ctrl+N` or the `+` tile creates one. Launching the exe again while it runs toggles the overview;
 `MissionControl.exe --desktop next|prev|new|N` sends a desktop command to it.
 
+Window previews move as composition visuals on Windows build 26200, which is much smoother with many windows (ADR-011). Other
+builds use plain DWM thumbnails. To use those everywhere: `"integration": {"compositionThumbnails": false}`.
+
 Win+Tab takeover is a low-level keyboard hook owned by the app (ADR-005): no Windows setting is
 changed, and if the app quits or crashes, Win+Tab opens Windows Task View again. Turn it off with
 `"integration": {"takeoverWinTab": false}` in the config or `--no-takeover`. The taskbar Task View
