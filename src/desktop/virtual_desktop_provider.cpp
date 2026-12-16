@@ -42,6 +42,7 @@ GUID toGuid(const DesktopId& id) {
 // Presses modifiers, taps `key`, releases modifiers in reverse order. One SendInput call so the
 // chord cannot interleave with other input. A modifier the user is already holding (Ctrl in the
 // overview's Ctrl+Arrow) is neither pressed nor released, so their physical key state survives.
+// A held Alt (Alt+click on a desktop tile) would make it another shortcut: released for the tap only.
 bool sendChord(std::initializer_list<WORD> requested, WORD key) {
     std::vector<WORD> modifiers;
     for (WORD m : requested) {
@@ -56,10 +57,13 @@ bool sendChord(std::initializer_list<WORD> requested, WORD key) {
         in.ki.dwFlags = (up ? KEYEVENTF_KEYUP : 0) | (extended ? KEYEVENTF_EXTENDEDKEY : 0);
         return in;
     };
+    const bool alt = GetAsyncKeyState(VK_MENU) < 0;
     std::vector<INPUT> inputs;
     for (WORD m : modifiers) inputs.push_back(make(m, false));
+    if (alt) inputs.push_back(make(VK_MENU, true));
     inputs.push_back(make(key, false));
     inputs.push_back(make(key, true));
+    if (alt) inputs.push_back(make(VK_MENU, false));
     for (auto it = modifiers.rbegin(); it != modifiers.rend(); ++it) inputs.push_back(make(*it, true));
     const UINT sent = SendInput(UINT(inputs.size()), inputs.data(), sizeof(INPUT));
     if (sent != inputs.size()) {

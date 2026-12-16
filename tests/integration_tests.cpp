@@ -309,6 +309,45 @@ TEST(desktop_switch_does_not_stall_the_animation) {
     DestroyWindow(dest);
 }
 
+// Springs so slow that nothing arrives by moving: only the reduced-motion path can have the card at its slot in time.
+TEST(reduced_motion_and_quick_look_place_the_card) {
+    Spawned s(1);
+    WindowManager wm;
+    wm.init();
+    const auto ws = wm.enumerate(benchOnly());
+    CHECK(ws.size() == 1);
+    if (ws.size() != 1) return;
+    HWND dest = makeDest();
+    SetWindowPos(dest, HWND_TOPMOST, 100, 100, 1200, 800, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    const COLORREF color = benchColor(_wtoi(ws[0].title.c_str() + 13));
+    auto shows = [&](int x, int y) {  // overlay coordinates; waits up to 1.5 s
+        for (int i = 0; i < 75; ++i) {
+            HDC screen = GetDC(nullptr);
+            const COLORREF px = GetPixel(screen, 100 + x, 100 + y);
+            ReleaseDC(nullptr, screen);
+            if (px == color) return true;
+            pump(20);
+        }
+        return false;
+    };
+    AnimationConfig cfg;
+    cfg.entranceSpring = cfg.exitSpring = cfg.hoverSpring = {0.5, 1.0, 1.0, 0.0};
+    const std::vector<CardTarget> cards{{ws[0].hwnd, ws[0].sourceInWindow, {20, 20, 200, 150}, {800, 500, 200, 150}, {0, 0, 1200, 800}, false,
+                                         ws[0].title, nullptr, 1.0f, 30.0f}};
+    CompositorThread comp;
+    comp.start(dest, 1200, 800, cfg, dest);
+    comp.enter(cards, {}, {}, true);
+    CHECK(shows(900, 610));   // in the slot, below the centered caption text
+    CHECK(!shows(120, 130));  // not where the real window is
+    comp.quickLook(ws[0].hwnd, {300, 100, 600, 450});
+    CHECK(shows(330, 500));
+    comp.quickLook(nullptr, {});
+    CHECK(shows(900, 610));
+    CHECK(!shows(330, 500));
+    comp.stop();
+    DestroyWindow(dest);
+}
+
 // Writes the real HKCU Run entry for a moment and restores whatever was there before.
 TEST(autostart_enable_disable_roundtrip) {
     constexpr wchar_t kRun[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";

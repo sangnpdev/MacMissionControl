@@ -230,6 +230,12 @@ std::vector<Rect> layoutOverview(const Rect& area, const std::vector<Rect>& wind
     return fresh;
 }
 
+Rect quickLookRect(const Rect& area, const Rect& real, double padding, double labelHeight) {
+    const double w = std::max(1.0, area.w - 2 * padding), h = std::max(1.0, area.h - 2 * padding - labelHeight);
+    const double s = std::min({1.0, w / std::max(1.0, real.w), h / std::max(1.0, real.h)});
+    return {area.cx() - real.w * s / 2, area.y + padding + (h - real.h * s) / 2, real.w * s, real.h * s};
+}
+
 StripLayout layoutStrip(const Rect& monitor, int count, double aspect, bool showPlus, const StripParams& p) {
     StripLayout out;
     const double h = std::clamp(monitor.h * p.heightFraction, p.minHeight, p.maxHeight);

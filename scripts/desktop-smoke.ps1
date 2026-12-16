@@ -9,6 +9,12 @@ $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops
 Add-Type -TypeDefinition @'
 using System.Runtime.InteropServices;
 public static class Kb {
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern System.IntPtr FindWindow(string c, string n);
+    [DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);
+    [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(System.IntPtr v);
+    [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+    [DllImport("user32.dll")] public static extern uint GetDpiForSystem();
     [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, System.UIntPtr extra);
     public static void Chord(byte key, bool extended) {
         const uint UP = 2, EXT = 1;
@@ -32,6 +38,18 @@ function Wait-Desktop([scriptblock]$cond, [int]$ms = 4000) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     while ($sw.ElapsedMilliseconds -lt $ms) { $d = Get-Desktops; if (& $cond $d) { return $d }; Start-Sleep -Milliseconds 50 }
     throw "timeout waiting for desktop state"
+}
+# Center of a strip tile in overlay client coordinates; same arithmetic as layoutStrip (src/ui/layout.cpp).
+# shortcut: assumes the tiles fit without shrinking, mirror that branch to run with a dozen desktops or more.
+[Kb]::SetProcessDpiAwarenessContext([IntPtr]-4) | Out-Null  # physical pixels, like the app
+Add-Type -AssemblyName System.Windows.Forms
+function Get-TileCenter([int]$index, [int]$count) {
+    $scr = [Windows.Forms.Screen]::PrimaryScreen; $w = $scr.WorkingArea; $k = [Kb]::GetDpiForSystem() / 96
+    $h = [math]::Min([math]::Max($w.Height * 0.13, 90 * $k), 190 * $k)
+    $tileH = $h - 2 * 12 * $k - 22 * $k; $tileW = $tileH * $scr.Bounds.Width / $scr.Bounds.Height; $gap = 18 * $k
+    $left = $w.Left + $w.Width / 2 - ($count * $tileW + 0.6 * $tileH + $gap * $count) / 2
+    @{ X = [int]($left + $index * ($tileW + $gap) + $tileW / 2) - [Kb]::GetSystemMetrics(76)   # SM_XVIRTUALSCREEN
+       Y = [int]($w.Top + 12 * $k + $tileH / 2) - [Kb]::GetSystemMetrics(77) }
 }
 function Shot([string]$name) { if ($Shots) { & "$PSScriptRoot\screenshot.ps1" -Out (Join-Path $Shots "$name.png") } }
 
@@ -60,6 +78,16 @@ try {
     Wait-Desktop { param($d) $d.Current -eq $home_ } | Out-Null
     Start-Sleep -Milliseconds 1000; Shot '6-home'
     Write-Host 'overview switched to the new desktop and back'
+
+    # A click on a desktop tile goes there and leaves the overview. Posted to the overlay only.
+    $ov = [Kb]::FindWindow('MissionControlOverlay', [NullString]::Value)
+    $tile = Get-TileCenter ([array]::IndexOf($d.Ids, $created)) $d.Ids.Count
+    [Kb]::PostMessage($ov, 0x0202, [IntPtr]0, [IntPtr](($tile.Y -shl 16) -bor ($tile.X -band 0xFFFF))) | Out-Null
+    Wait-Desktop { param($d) $d.Current -eq $created } | Out-Null
+    Start-Sleep -Milliseconds 1500; Shot '7-tile-click'
+    $left = (Get-Content "$env:LOCALAPPDATA\MissionControl\mc.log" | Select-String 'close: desktop').Count -eq 1 -and -not [Kb]::IsWindowVisible($ov)
+    Write-Host "tile click -> on that desktop, overview closed: $left; still there: $((Get-Desktops).Current -eq $created)"
+    if (-not $left) { Write-Warning 'the overview did not close after the tile click' }
 } finally {
     Start-Process $mc -ArgumentList '--quit' -Wait
     $procs | ForEach-Object { if (-not $_.HasExited) { Stop-Process -Id $_.Id } }

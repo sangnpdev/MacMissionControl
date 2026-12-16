@@ -55,7 +55,8 @@ public:
 
     // Builds the wallpaper backdrops and the desktop strip ahead of time so the first open does not decode images.
     void prepare(std::vector<BackdropSpec> backdrops, StripContent strip);
-    void enter(std::vector<CardTarget> cards, std::vector<BackdropSpec> backdrops, StripContent strip);
+    // reducedMotion: until the exit, cards fade in place instead of moving (Windows "Animation effects" off).
+    void enter(std::vector<CardTarget> cards, std::vector<BackdropSpec> backdrops, StripContent strip, bool reducedMotion = false);
     // fromGesture: continue a scrub with the gesture spring instead of the exit spring.
     void exit(HWND selected, bool fromGesture = false);
     // slideDir != 0: a desktop switch. Cards that left slide out toward -slideDir and fade; new cards
@@ -63,6 +64,7 @@ public:
     void relayout(std::vector<CardTarget> cards, int slideDir = 0);
     void setStrip(StripContent strip);
     void focus(HWND card);  // hover / keyboard selection; null clears
+    void quickLook(HWND card, const Rect& r);  // enlarges the card to r and fades the others; null ends it
     void trafficHot(int button);  // hovered traffic-light button of the focused card, -1 none
     void cardClose(const Rect& r, float dpiScale, bool over);  // close button of the hovered card; empty rect = hidden
     // Gesture: p = 0 overview, 1 windows back in place; velocity in p per second.
@@ -73,19 +75,19 @@ public:
     std::vector<FrameSample> takeSamples();
 
 private:
-    enum class Cmd { Prepare, Enter, Exit, Relayout, Strip, Focus, TrafficHot, CardClose, Scrub, CancelScrub };
+    enum class Cmd { Prepare, Enter, Exit, Relayout, Strip, Focus, QuickLook, TrafficHot, CardClose, Scrub, CancelScrub };
     struct Command {
         Cmd cmd;
         double postedAt = 0;
         std::vector<CardTarget> cards;
         std::vector<BackdropSpec> backdrops;
         StripContent strip;
-        HWND hwnd = nullptr;  // Exit: selected; Focus: card
+        HWND hwnd = nullptr;  // Exit: selected; Focus, QuickLook: card
         int slideDir = 0;
-        bool flag = false;    // Exit: from gesture
+        bool flag = false;    // Exit: from gesture; Enter: reduced motion
         double p = 0, v = 0;  // Scrub
         int hot = -1;         // TrafficHot
-        Rect rect;            // CardClose (p: dpi scale, flag: mouse on the button)
+        Rect rect;            // QuickLook; CardClose (p: dpi scale, flag: mouse on the button)
     };
     struct Card {
         CardTarget target;
@@ -100,7 +102,10 @@ private:
     void handle(Command& cmd, double now);
     void applyFrame(double now);
     void dropCard(Card& c);
-    Rect restRect(const Card& c) const;  // overview slot, enlarged when focused
+    Rect restRect(const Card& c) const;  // overview slot, enlarged when focused; the Quick Look rect
+    double restOpacity(const Card& c) const;
+    void settle(Card& c, double now, const anim::SpringParams& spring);  // to its rest state; only fades under reduced motion
+    void raiseCard(HWND hwnd, double now);
     void retargetFocus(double now);
     void updateTraffic(const Card* card);  // geometry + raster for the focused card
     double nowSec() const;
@@ -120,7 +125,9 @@ private:
     std::vector<Card> cards_;
     TransitionKind kind_ = TransitionKind::None;
     bool enterPending_ = false;  // an Enter is in flight; a Relayout must not swallow its EnterDone
-    HWND selected_ = nullptr, focus_ = nullptr;
+    HWND selected_ = nullptr, focus_ = nullptr, zoom_ = nullptr;  // zoom_: card in Quick Look
+    Rect zoomRect_;
+    bool reduced_ = false;  // reduced motion, asked on every open
     double start_ = 0, lastFrame_ = 0, posted_ = 0;
     anim::AnimatedValue presence_;    // backdrop, strip and labels: 0 hidden, 1 shown
     anim::AnimatedValue focusAlpha_;  // focus ring + shadow

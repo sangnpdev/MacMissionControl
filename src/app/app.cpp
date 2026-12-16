@@ -45,7 +45,7 @@ std::wstring exePathOfWindow(HWND h) {
     for (auto& c : path) c = wchar_t(towlower(c));
     return path;
 }
-constexpr UINT_PTR kTimerBenchOpen = 1, kTimerBenchClose = 2, kTimerRefresh = 3, kTimerScrubEnd = 4, kTimerSwipeLock = 5;
+constexpr UINT_PTR kTimerBenchOpen = 1, kTimerBenchClose = 2, kTimerRefresh = 3, kTimerScrubEnd = 4, kTimerSwipeLock = 5, kTimerExitSwitch = 6;
 constexpr double kScrubTravel = 600.0;  // wheel units for a full scrub (5 mouse-wheel notches)
 constexpr int kSwipeThreshold = 240;    // horizontal wheel units for one desktop step
 App* g_app = nullptr;  // single instance; needed by the WinEvent callback
@@ -159,6 +159,8 @@ void App::onDesktopChanged() {
     if (pendingDesktop_ >= 0) {
         const int steps = switchSteps(s->current, std::min(pendingDesktop_, int(s->desktops.size()) - 1));
         if (steps == 0 || !desktops_.step(steps > 0 ? 1 : -1)) pendingDesktop_ = -1;
+        // Let the new desktop slide in first: its windows uncloak only after the switch.
+        if (steps == 0 && exitAfterSwitch_) SetTimer(overlay_, kTimerExitSwitch, UINT(cfg_.desktopDuration * 1000.0) + 50, nullptr);
     }
     // Remove a desktop that was not current: reached it -> Ctrl+Win+F4 (only after checking its id);
     // removed -> back to the desktop the user was on.
@@ -182,6 +184,7 @@ void App::onDesktopChanged() {
 
 void App::requestDesktop(int index) {
     removeId_ = returnId_ = {};  // any other switch cancels a pending removal
+    exitAfterSwitch_ = false;
     if (!desktopState_ || desktopState_->current < 0) return;
     index = std::clamp(index, 0, int(desktopState_->desktops.size()) - 1);
     const int steps = switchSteps(desktopState_->current, index);
@@ -247,6 +250,7 @@ void App::refreshWindows() {
         return true;
     };
     if (sameSet()) return;
+    quickLook(nullptr);
     windows_ = std::move(fresh);
     if (previous_ && !IsWindow(previous_)) previous_ = nullptr;
     if (focus_ && std::none_of(windows_.begin(), windows_.end(), [&](const WindowInfo& w) { return w.hwnd == focus_; })) focus_ = nullptr;
@@ -476,6 +480,27 @@ void App::setFocus(HWND hwnd) {
     comp_.focus(hwnd);
 }
 
+void App::quickLook(HWND hwnd) {
+    if (!hwnd && !quickLook_) return;
+    quickLook_ = nullptr;
+    for (std::size_t i = 0; hwnd && i < windows_.size(); ++i) {
+        const WindowInfo& w = windows_[i];
+        if (w.hwnd != hwnd) continue;
+        Rect area = toOverlay(w.workArea);
+        if (!stripLayout_.band.empty() && area.contains(stripLayout_.band.cx(), stripLayout_.band.cy())) {
+            area.y += stripLayout_.band.h;
+            area.h -= stripLayout_.band.h;
+        }
+        quickLook_ = hwnd;
+        quickLookRect_ = quickLookRect(area, w.bounds, layout_.padding * w.dpiScale, std::round(30.f * w.dpiScale));
+    }
+    setTrafficHot(-1);
+    cardClose_ = {};
+    cardCloseOver_ = false;
+    comp_.cardClose({}, 1.f, false);
+    comp_.quickLook(quickLook_, quickLookRect_);
+}
+
 int App::focusIndex() const {
     for (std::size_t i = 0; i < windows_.size(); ++i)
         if (focus_ && windows_[i].hwnd == focus_) return int(i);
@@ -518,6 +543,12 @@ void App::trafficAction(std::size_t i, int button) {
     }
 }
 
+HWND App::topWindow() const {
+    for (const auto& w : windows_)
+        if (!w.minimized) return w.hwnd;
+    return nullptr;
+}
+
 int App::cardAt(double x, double y) const {
     for (std::size_t i = 0; i < slots_.size(); ++i)
         if (slots_[i].contains(x, y)) return int(i);
@@ -544,12 +575,13 @@ void App::open() {
     stripHot_ = -1;
     auto strip = stripContent();  // first: plan() leaves room for the strip
     auto cards = plan();
-    focus_ = nullptr;
+    focus_ = quickLook_ = nullptr;
+    exitAfterSwitch_ = false;
     scrubbing_ = false;
 
     SetWindowPos(overlay_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     if (!SetForegroundWindow(overlay_)) log::write("open: overlay could not take foreground (keyboard input unavailable)");
-    comp_.enter(std::move(cards), backdrops(), std::move(strip));
+    comp_.enter(std::move(cards), backdrops(), std::move(strip), !systemAnimationsOn());
     state_ = State::Opening;
     hookWindowEvents();
     log::write("open: UI thread %.1f ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
@@ -559,6 +591,9 @@ void App::close(HWND selected, const char* reason, bool fromGesture) {
     if (state_ == State::Idle || state_ == State::Closing) return;
     log::write("close: %s, selected %p", reason, static_cast<void*>(selected));
     state_ = State::Closing;
+    quickLook_ = nullptr;
+    exitAfterSwitch_ = false;
+    KillTimer(overlay_, kTimerExitSwitch);
     cardClose_ = {};
     cardCloseOver_ = false;
     comp_.cardClose({}, 1.f, false);
@@ -582,6 +617,7 @@ void App::onScroll(int delta) {
     const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     if (!scrubbing_) {
         scrubbing_ = true;
+        quickLook(nullptr);
         scrubAccum_ = 0;
         tracker_ = anim::GestureTracker(cfg_.gestureRubberBand);
         tracker_.begin(now, 0.0);
@@ -738,9 +774,13 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_KEYDOWN: {
         const bool ctrl = GetKeyState(VK_CONTROL) < 0;
-        if (wp == VK_ESCAPE) close(previous_, "esc");
+        if (wp == VK_ESCAPE && quickLook_) quickLook(nullptr);
+        else if (wp == VK_ESCAPE) close(previous_, "esc");
         else if (wp == VK_RETURN) close(focus_ ? focus_ : previous_, "enter");
         else if (state_ != State::Open && state_ != State::Opening) {}
+        else if (wp == VK_SPACE) {
+            if (!(lp & (1 << 30))) quickLook(quickLook_ ? nullptr : focus_);  // not on auto-repeat
+        }
         else if (ctrl && (wp == VK_LEFT || wp == VK_RIGHT) && desktopState_)
             requestDesktop(desktopState_->current + (wp == VK_RIGHT ? 1 : -1));
         else if (!ctrl && (wp == VK_LEFT || wp == VK_RIGHT || wp == VK_UP || wp == VK_DOWN)) {
@@ -749,7 +789,10 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
             for (std::size_t i = 0; i < windows_.size(); ++i)
                 if (windows_[i].hwnd == focus_) cur = int(i);
             const int next = navigate(slots_, cur, dir);
-            if (next >= 0) setFocus(windows_[next].hwnd);
+            if (next >= 0) {
+                setFocus(windows_[next].hwnd);
+                if (quickLook_) quickLook(focus_);
+            }
         }
         else if (!ctrl && wp >= '1' && wp <= '9') requestDesktop(int(wp - '1'));
         else if (ctrl && wp == 'N') desktops_.create();
@@ -765,6 +808,7 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
             stripHot_ = hot;
             comp_.setStrip(stripContent());
         }
+        if (quickLook_) return 0;  // the enlarged card covers the slots
         if (!cardClose_.empty() && cardClose_.contains(pt.x, pt.y)) {  // on the card's close button: keep the card hovered
             setTrafficHot(-1);
             updateCardClose(pt.x, pt.y);
@@ -807,10 +851,21 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONUP: {
         if (state_ != State::Open && state_ != State::Opening) return 0;
         const double x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        if (quickLook_) {
+            if (quickLookRect_.contains(x, y)) { close(quickLook_, "click"); return 0; }
+            quickLook(nullptr);
+            if (!stripLayout_.band.contains(x, y)) return 0;
+        }
         for (std::size_t i = 0; i < stripLayout_.closes.size(); ++i)
             if (int(i) == stripHot_ && stripLayout_.closes[i].contains(x, y)) { removeDesktop(int(i)); return 0; }
         for (std::size_t i = 0; i < stripLayout_.tiles.size(); ++i)
-            if (stripLayout_.tiles[i].contains(x, y)) { requestDesktop(int(i)); return 0; }
+            if (stripLayout_.tiles[i].contains(x, y)) {  // like macOS: go there and leave the overview; Alt stays in it
+                const bool stay = GetKeyState(VK_MENU) < 0;
+                if (!stay && desktopState_ && int(i) == desktopState_->current) { close(topWindow(), "desktop"); return 0; }
+                requestDesktop(int(i));
+                exitAfterSwitch_ = !stay && pendingDesktop_ >= 0;
+                return 0;
+            }
         if (stripLayout_.plus.contains(x, y)) { desktops_.create(); return 0; }
         if (stripLayout_.band.contains(x, y)) return 0;  // empty strip area: stay open
         if (const int fi = focusIndex(); fi >= 0 && !cardClose_.empty() && cardClose_.contains(x, y)) {
@@ -865,6 +920,11 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == kTimerBenchClose) close(previous_, "bench");
         if (wp == kTimerRefresh) refreshWindows();
         if (wp == kTimerScrubEnd) endScroll();
+        if (wp == kTimerExitSwitch && exitAfterSwitch_) {
+            refreshWindows();
+            // Never previous_: it is on the desktop just left, and activating it would switch back.
+            close(topWindow(), "desktop");
+        }
         if (wp == kTimerSwipeLock) { swipeLocked_ = false; hAccum_ = 0; }
         return 0;
     case WM_DISPLAYCHANGE:

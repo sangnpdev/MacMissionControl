@@ -21,6 +21,12 @@ namespace mc {
 
 using Microsoft::WRL::ComPtr;
 
+bool systemAnimationsOn() {
+    BOOL on = TRUE;
+    if (!SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0)) on = TRUE;
+    return on != FALSE;
+}
+
 namespace {
 constexpr UINT kMsgPlace = WM_APP + 41;
 constexpr UINT_PTR kTimerAnim = 1, kTimerColor = 2, kTimerPlace = 3, kTimerGone = 4, kTimerMove = 5, kTimerMenu = 6;
@@ -52,11 +58,7 @@ constexpr UINT_PTR kTimerRetry = 1, kTimerReorder = 2;
 constexpr double kMoveLead = 0.008;  // s: compensates the latency of moving our window (see startMove)
 constexpr wchar_t kClass[] = L"MCEdgeTrafficLightsPoc";
 constexpr wchar_t kManagerClass[] = L"MCEdgeTrafficLightsManager";
-bool motionOn() {
-    BOOL on = TRUE;  // SPI_GETCLIENTAREAANIMATION is the Windows "Animation effects" / Reduce Motion switch
-    if (!SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0)) on = TRUE;
-    return g_animationsOn && on;
-}
+bool motionOn() { return g_animationsOn && systemAnimationsOn(); }
 EdgeOverlays* g_overlays = nullptr;  // one instance only; the WinEvent callback has no user data
 
 std::wstring exePathOf(DWORD pid) {

@@ -1043,6 +1043,18 @@ TEST(layout_reserves_label_space) {
     }
 }
 
+TEST(quick_look_rect) {
+    const Rect area{100, 140, 1000, 800};
+    const auto big = quickLookRect(area, {0, 0, 4000, 2000}, 32, 30);  // shrunk, aspect kept, inside the area
+    CHECK_NEAR(big.w, 936, 1e-6);
+    CHECK_NEAR(big.w / big.h, 2.0, 1e-9);
+    CHECK_NEAR(big.cx(), area.cx(), 1e-6);
+    const auto tall = quickLookRect(area, {0, 0, 500, 5000}, 32, 30);
+    CHECK(tall.y >= area.y + 32 - 1e-6 && tall.bottom() + 30 <= area.bottom() - 32 + 1e-6);
+    const auto small = quickLookRect(area, {0, 0, 300, 200}, 32, 30);  // never enlarged
+    CHECK(small.w == 300 && small.h == 200);
+}
+
 TEST(strip_layout) {
     StripParams sp;
     const Rect mon{0, 0, 1920, 1080};

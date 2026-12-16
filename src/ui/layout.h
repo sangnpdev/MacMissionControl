@@ -40,6 +40,9 @@ struct StripLayout {
 };
 StripLayout layoutStrip(const Rect& monitor, int count, double aspect, bool showPlus, const StripParams& p);
 
+// Quick Look: `real` centered in `area` (minus padding and room for the label), shrunk to fit, never enlarged.
+Rect quickLookRect(const Rect& area, const Rect& real, double padding, double labelHeight);
+
 // Keyboard navigation between cards. `current` -1 picks the top-left card. Returns `current` when
 // there is nothing in that direction.
 enum class NavDir { Left, Right, Up, Down };

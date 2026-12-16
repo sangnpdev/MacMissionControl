@@ -61,6 +61,8 @@ private:
     std::vector<BackdropSpec> backdrops() const;
     void setFocus(HWND hwnd);
     int cardAt(double x, double y) const;
+    HWND topWindow() const;  // top window that is not minimized, or null
+    void quickLook(HWND hwnd);                      // enlarges that card; null ends it
     int focusIndex() const;                         // index in windows_ of focus_, or -1
     TrafficLights trafficFor(std::size_t i) const;  // buttons under card i (empty if disabled or too narrow)
     void setTrafficHot(int button);
@@ -97,6 +99,8 @@ private:
     State state_ = State::Idle;
     HWND previous_ = nullptr;
     HWND focus_ = nullptr;          // hovered or keyboard-selected card
+    HWND quickLook_ = nullptr;      // card in Quick Look (Space)
+    Rect quickLookRect_;            // overlay coordinates
     POINT lastMouse_{-1, -1};
     int trafficHot_ = -1;           // hovered traffic-light button of the focused card
     std::wstring appFilter_;        // App Expose: lower-case exe path whose windows are shown; empty = all (normal overview)
@@ -118,6 +122,7 @@ private:
     VirtualDesktopProvider desktops_;
     std::optional<DesktopState> desktopState_;
     int pendingDesktop_ = -1;      // target of a multi-step switch, -1 = none
+    bool exitAfterSwitch_ = false; // a desktop tile was clicked: leave the overview once the switch is done
     DesktopId removeId_;           // desktop to remove once it is current; null = none
     DesktopId returnId_;           // desktop to go back to after that removal
     int stripHot_ = -1;            // strip tile under the mouse (shows its close button)

@@ -40,8 +40,9 @@ App icon: `resources\app-icon.png` → `scripts\make-icon.ps1` → `resources\ap
 
 In the overview: click a window (or select it with the arrow keys and press `Enter`) to switch to
 it; click the background or press `Esc` to go back. Scroll down (two-finger swipe or wheel) to
-scrub the overview closed; scroll sideways, click a tile in the top strip, `Ctrl+←`/`Ctrl+→` or
-`1`–`9` to switch virtual desktops; `Ctrl+N` or the `+` tile creates one. Launching the exe again while it runs toggles the overview;
+scrub the overview closed. `Space` enlarges the selected window (Quick Look); `Space`, `Esc` or a click
+outside puts it back. Click a tile in the top strip to go to that desktop and leave the overview
+(`Alt`+click stays in it); scroll sideways, `Ctrl+←`/`Ctrl+→` or `1`–`9` switch virtual desktops and stay; `Ctrl+N` or the `+` tile creates one. Launching the exe again while it runs toggles the overview;
 `MissionControl.exe --desktop next|prev|new|N` sends a desktop command to it.
 
 Win+Tab takeover is a low-level keyboard hook owned by the app (ADR-005): no Windows setting is
@@ -60,6 +61,8 @@ windows of the foreground app (same exe), without the desktop strip; pressing it
 swipe down to this chord to get the macOS gesture.
 
 Log: `%LOCALAPPDATA%\MissionControl\mc.log` (rewritten on every start).
+
+With Windows "Animation effects" off (Settings › Accessibility › Visual effects), the overview fades instead of moving windows.
 
 ### Configuration
 

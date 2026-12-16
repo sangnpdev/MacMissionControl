@@ -37,6 +37,13 @@ overlay's own content (`windows-apis.md` §1.1), so nothing we draw can sit on t
 - **Gestures**: vertical scroll scrubs the exit (progress = scroll distance / 600 units, with rubber
   band); 140 ms without input = release; `GestureTracker` velocity + projection decide close vs. stay;
   the spring continues with the finger velocity. Horizontal scroll switches one desktop per swipe.
+- **Quick Look** (`Space`): the focused card springs to its real size, or the largest size that fits below the
+  strip, and the other cards fade to 15 %. Its thumbnail is registered again, because DWM draws thumbnails in
+  registration order. The focus ring is hidden meanwhile: it is rasterized for the slot size.
+- **Reduced motion** (`SPI_GETCLIENTAREAANIMATION`, read on every open): cards fade in place of moving, with the
+  `dim` durations. A desktop switch fades without slide or parallax. The scroll gesture still follows the fingers.
+- **Desktop tiles**: a click switches and then leaves the overview; Alt+click stays. The exit waits for
+  `desktopTransition.duration`, because the new desktop's windows uncloak only after the switch.
 
 ## Rejected
 

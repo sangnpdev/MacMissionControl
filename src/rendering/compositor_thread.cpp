@@ -14,6 +14,7 @@ namespace {
 constexpr int kLabelsPerFrame = 1;            // spread DirectWrite work over the first frames of a transition
 constexpr double kPositionEps = 0.5;          // px
 constexpr double kAlphaEps = 1.0 / 512.0;
+constexpr double kQuickLookOthers = 0.15;     // opacity of the other cards during Quick Look
 }  // namespace
 
 void CompositorThread::start(HWND overlay, int width, int height, const AnimationConfig& cfg, HWND notify) {
@@ -51,8 +52,9 @@ void CompositorThread::prepare(std::vector<BackdropSpec> backdrops, StripContent
     c.strip = std::move(strip);
     post(std::move(c));
 }
-void CompositorThread::enter(std::vector<CardTarget> cards, std::vector<BackdropSpec> backdrops, StripContent strip) {
+void CompositorThread::enter(std::vector<CardTarget> cards, std::vector<BackdropSpec> backdrops, StripContent strip, bool reducedMotion) {
     Command c{Cmd::Enter};
+    c.flag = reducedMotion;
     c.cards = std::move(cards);
     c.backdrops = std::move(backdrops);
     c.strip = std::move(strip);
@@ -78,6 +80,12 @@ void CompositorThread::setStrip(StripContent strip) {
 void CompositorThread::focus(HWND card) {
     Command c{Cmd::Focus};
     c.hwnd = card;
+    post(std::move(c));
+}
+void CompositorThread::quickLook(HWND card, const Rect& r) {
+    Command c{Cmd::QuickLook};
+    c.hwnd = card;
+    c.rect = r;
     post(std::move(c));
 }
 void CompositorThread::trafficHot(int button) {
@@ -151,7 +159,31 @@ void CompositorThread::dropCard(Card& c) {
 }
 
 Rect CompositorThread::restRect(const Card& c) const {
-    return c.target.hwnd == focus_ && focus_ ? scaled(c.target.overview, cfg_.hoverScale) : c.target.overview;
+    if (zoom_ && c.target.hwnd == zoom_) return zoomRect_;
+    return c.target.hwnd == focus_ && focus_ && !reduced_ ? scaled(c.target.overview, cfg_.hoverScale) : c.target.overview;
+}
+
+double CompositorThread::restOpacity(const Card& c) const { return zoom_ && c.target.hwnd != zoom_ ? kQuickLookOthers : 1.0; }
+
+void CompositorThread::settle(Card& c, double now, const anim::SpringParams& spring) {
+    if (!reduced_) {
+        c.motion.springTo(restRect(c), restOpacity(c), now, spring);
+        return;
+    }
+    c.motion.jump(restRect(c), c.motion.opacity(now));
+    c.motion.easeTo(restRect(c), restOpacity(c), now, cfg_.dimInDuration, cfg_.dimInEasing);
+}
+
+// DWM draws thumbnails in registration order: registering a card again puts it on top.
+void CompositorThread::raiseCard(HWND hwnd, double now) {
+    for (auto& c : cards_) {
+        if (c.target.hwnd != hwnd) continue;
+        Thumbnail fresh;
+        if (fresh.create(overlay_, c.target.hwnd, c.target.sourceInWindow)) {
+            fresh.update(c.motion.rect(now), c.motion.opacity(now));
+            c.thumb = std::move(fresh);  // old handle released after the new one is visible
+        }
+    }
 }
 
 void CompositorThread::updateTraffic(const Card* card) {
@@ -163,7 +195,7 @@ void CompositorThread::updateTraffic(const Card* card) {
 
 void CompositorThread::retargetFocus(double now) {
     for (auto& c : cards_)
-        if (!c.leaving) c.motion.springTo(restRect(c), 1.0, now, cfg_.hoverSpring);
+        if (!c.leaving) settle(c, now, cfg_.hoverSpring);
 }
 
 void CompositorThread::handle(Command& cmd, double now) {
@@ -180,7 +212,8 @@ void CompositorThread::handle(Command& cmd, double now) {
     case Cmd::Strip:
         strip_ = cmd.strip;
         scene_.setStrip(strip_);
-        stripRingX_.springTo(scene_.stripTileX(strip_.current), now, cfg_.hoverSpring, kPositionEps);
+        if (reduced_) stripRingX_.jump(scene_.stripTileX(strip_.current));
+        else stripRingX_.springTo(scene_.stripTileX(strip_.current), now, cfg_.hoverSpring, kPositionEps);
         break;
 
     case Cmd::Focus: {
@@ -197,6 +230,14 @@ void CompositorThread::handle(Command& cmd, double now) {
         break;
     }
 
+    case Cmd::QuickLook:
+        zoom_ = cmd.hwnd;
+        zoomRect_ = cmd.rect;
+        if (zoom_) raiseCard(zoom_, now);
+        focusAlpha_.springTo(focus_ && !zoom_ ? 1.0 : 0.0, now, cfg_.hoverSpring, kAlphaEps);  // the ring is drawn for the slot size
+        retargetFocus(now);
+        break;
+
     case Cmd::CardClose:
         scene_.setCardClose(cmd.rect, float(cmd.p), cmd.flag);
         break;
@@ -209,8 +250,13 @@ void CompositorThread::handle(Command& cmd, double now) {
     }
 
     case Cmd::Scrub:
+        zoom_ = nullptr;
         for (auto& c : cards_) {
             if (c.leaving) continue;
+            if (reduced_) {  // still follows the fingers, but fades instead of moving
+                c.motion.jump(c.target.overview, std::clamp(1.0 - cmd.p, 0.0, 1.0));
+                continue;
+            }
             const bool toReal = !c.target.minimized;
             const Rect end = toReal ? c.target.real : scaled(c.target.overview, cfg_.minimizedStartScale);
             c.motion.scrub(c.target.overview, end, cmd.p, cmd.v, toReal ? 1.0 : std::clamp(1.0 - cmd.p, 0.0, 1.0));
@@ -222,31 +268,25 @@ void CompositorThread::handle(Command& cmd, double now) {
 
     case Cmd::CancelScrub:
         for (auto& c : cards_)
-            if (!c.leaving) c.motion.springTo(restRect(c), 1.0, now, cfg_.gestureSpring);
+            if (!c.leaving) settle(c, now, cfg_.gestureSpring);
         presence_.springTo(1.0, now, cfg_.gestureSpring, kAlphaEps);
         break;
 
     case Cmd::Exit: {
         selected_ = cmd.hwnd;
         focus_ = nullptr;
+        zoom_ = nullptr;
         const anim::SpringParams& spring = cmd.flag ? cfg_.gestureSpring : cfg_.exitSpring;
         for (auto& c : cards_)
             if (c.leaving) dropCard(c);
         std::erase_if(cards_, [](const Card& c) { return c.leaving; });  // other desktop's cards: gone at once
         for (auto& c : cards_) {
             const bool toReal = c.target.hwnd == selected_ || !c.target.minimized;
-            if (toReal) c.motion.springTo(c.target.real, 1.0, now, spring);
+            if (reduced_) c.motion.easeTo(c.motion.rect(now), 0.0, now, cfg_.dimOutDuration, cfg_.dimOutEasing);
+            else if (toReal) c.motion.springTo(c.target.real, 1.0, now, spring);
             else c.motion.springTo(scaled(c.motion.rect(now), cfg_.minimizedStartScale), 0.0, now, spring);
         }
-        // DWM draws thumbnails in registration order: re-register the selected one so it lands on top.
-        for (auto& c : cards_) {
-            if (c.target.hwnd != selected_ || &c == &cards_.back()) continue;
-            Thumbnail fresh;
-            if (fresh.create(overlay_, c.target.hwnd, c.target.sourceInWindow)) {
-                fresh.update(c.motion.rect(now), c.motion.opacity(now));
-                c.thumb = std::move(fresh);  // old handle released after the new one is visible
-            }
-        }
+        if (selected_) raiseCard(selected_, now);  // lands on top
         presence_.easeTo(0.0, now, cfg_.dimOutDuration, cfg_.dimOutEasing);
         focusAlpha_.easeTo(0.0, now, cfg_.dimOutDuration, cfg_.dimOutEasing);
         enterPending_ = false;
@@ -258,6 +298,8 @@ void CompositorThread::handle(Command& cmd, double now) {
     case Cmd::Relayout: {
         const bool entering = cmd.cmd == Cmd::Enter;
         if (entering) {
+            reduced_ = cmd.flag;
+            zoom_ = nullptr;
             scene_.setBackdrops(cmd.backdrops, style);
             strip_ = cmd.strip;
             scene_.setStrip(strip_);
@@ -268,7 +310,7 @@ void CompositorThread::handle(Command& cmd, double now) {
             deskDir_ = 0;
         }
         const int dir = entering ? 0 : cmd.slideDir;
-        if (dir != 0) {
+        if (dir != 0 && !reduced_) {
             deskDir_ = dir;
             deskQ_.jump(0.0);
             deskQ_.easeTo(1.0, now, cfg_.desktopDuration, cfg_.desktopEasing);
@@ -286,7 +328,11 @@ void CompositorThread::handle(Command& cmd, double now) {
                 c.motion = old->motion;  // continue from the current position and velocity
                 if (std::abs(old->target.overview.w - c.target.overview.w) < 1.0) c.label = std::move(old->label);
                 else scene_.destroyLabel(old->label);  // slot width changed: re-rasterize lazily
-                c.motion.springTo(restRect(c), 1.0, now, entering ? cfg_.entranceSpring : cfg_.exitSpring);
+                settle(c, now, entering ? cfg_.entranceSpring : cfg_.exitSpring);
+            } else if (reduced_) {
+                c.motion = anim::VisualMotion(c.target.real.w, c.target.real.h);
+                c.motion.jump(restRect(c), 0.0);
+                settle(c, now, cfg_.entranceSpring);
             } else if (dir != 0) {
                 // Arrives with the new desktop: slides in from the side it is coming from.
                 c.motion = anim::VisualMotion(c.target.real.w, c.target.real.h);
@@ -307,7 +353,7 @@ void CompositorThread::handle(Command& cmd, double now) {
                 // Cards of the desktop being left slide out the other way and fade, then are dropped.
                 if (!o.leaving) {
                     o.leaving = true;
-                    o.motion.easeTo(shifted(o.motion.rect(now), -dir * o.target.monitor.w), 0.0, now, cfg_.desktopDuration, cfg_.desktopEasing);
+                    o.motion.easeTo(shifted(o.motion.rect(now), reduced_ ? 0.0 : -dir * o.target.monitor.w), 0.0, now, cfg_.desktopDuration, cfg_.desktopEasing);
                 }
                 fresh.push_back(std::move(o));
             } else {

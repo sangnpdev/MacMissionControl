@@ -141,6 +141,8 @@ private:
     Gdi* coverGdi_ = nullptr;
 };
 
+bool systemAnimationsOn();  // Windows "Animation effects"; off = Reduced Motion
+
 // Keeps one EdgePoc per covered window: the windows that exist at start, and every such window that is
 // shown later (one global EVENT_OBJECT_SHOW hook, filtered by the WS_CAPTION style; no polling). WinEvent hooks
 // for location / move / minimize / destroy are installed per target process, shared by its windows.

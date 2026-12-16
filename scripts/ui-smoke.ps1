@@ -37,6 +37,12 @@ try {
     [Ov]::PostMessage($ov, 0x0100, [IntPtr]0x27, [IntPtr]0) | Out-Null; Start-Sleep -Milliseconds 400; Shot '2-key-right'
     [Ov]::PostMessage($ov, 0x0100, [IntPtr]0x28, [IntPtr]0) | Out-Null; Start-Sleep -Milliseconds 400; Shot '3-key-down'
 
+    # Space enlarges the selected card; Esc puts it back and must not close the overview.
+    [Ov]::PostMessage($ov, 0x0100, [IntPtr]0x20, [IntPtr]0) | Out-Null; Start-Sleep -Milliseconds 600; Shot '3b-quick-look'
+    [Ov]::PostMessage($ov, 0x0100, [IntPtr]0x1B, [IntPtr]0) | Out-Null; Start-Sleep -Milliseconds 600; Shot '3c-quick-look-closed'
+    $quick = -not (Log | Select-String 'close: esc')
+    Write-Host "Esc in Quick Look -> overview stayed open: $quick"
+
     # Small, slow scroll then stop: must spring back and stay open.
     foreach ($i in 1..2) { [Ov]::PostMessage($ov, 0x020A, [IntPtr](40 -shl 16), (Client 960 540)) | Out-Null; Start-Sleep -Milliseconds 60 }
     Start-Sleep -Milliseconds 50; Shot '4-scrub-small'
@@ -50,7 +56,7 @@ try {
     Start-Sleep -Milliseconds 1200
     $closed = (Log | Select-String 'close: gesture').Count -gt 0
     Write-Host "fast scroll -> closed by gesture: $closed"
-    if (-not ($stayed -and $closed)) { Write-Warning 'gesture behaviour not as expected' }
+    if (-not ($quick -and $stayed -and $closed)) { Write-Warning 'behaviour not as expected' }
 } finally {
     Start-Process $mc -ArgumentList '--quit' -Wait
     if (-not $tw.HasExited) { Stop-Process -Id $tw.Id }
