@@ -14,9 +14,10 @@ public:
     // `base` fixes the aspect ratio and the size at scale 1.
     VisualMotion(double baseW, double baseH) : baseW_(std::max(baseW, 1.0)), baseH_(std::max(baseH, 1.0)) {}
 
-    void jump(const Rect& r, double opacity) {
-        cx_.jump(r.cx());
-        cy_.jump(r.cy());
+    // A velocity (px/s) is not applied now; the next springTo() launches with it.
+    void jump(const Rect& r, double opacity, double vx = 0.0, double vy = 0.0) {
+        cx_.jump(r.cx(), vx);
+        cy_.jump(r.cy(), vy);
         scale_.jump(r.w / baseW_);
         opacity_.jump(opacity);
     }

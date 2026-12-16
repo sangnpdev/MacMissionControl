@@ -1070,6 +1070,113 @@ TEST(drag_rect) {
     CHECK(mid.w < low.w && mid.w > over.w);
 }
 
+// ---------- Rearranging cards by hand ----------
+static void checkArranged(const Rect& area, const std::vector<Rect>& in, const std::vector<Rect>& out, const LayoutParams& p) {
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        const Rect& r = out[i];
+        CHECK_NEAR(r.w / r.h, in[i].w / in[i].h, 1e-6);
+        CHECK(r.x >= area.x + p.padding - 1e-6 && r.right() <= area.right() - p.padding + 1e-6);
+        CHECK(r.y >= area.y + p.padding - 1e-6 && r.bottom() + p.labelHeight <= area.bottom() - p.padding + 1e-6);
+        for (std::size_t j = i + 1; j < out.size(); ++j)
+            CHECK(!Rect({r.x, r.y, r.w, r.h + p.labelHeight}).intersects({out[j].x, out[j].y, out[j].w, out[j].h + p.labelHeight}));
+    }
+}
+
+TEST(move_card_never_overlaps_and_leaves_the_others_alone) {
+    const Rect area{0, 140, 1920, 900};
+    LayoutParams p;
+    p.labelHeight = 30;
+    for (int n : {2, 5, 9, 17}) {
+        const auto in = mixedWindows(n);
+        const auto slots = layoutOverview(area, in, p);
+        const auto places = slotPlaces(area, slots, p);
+        for (std::size_t i = 0; i < places.size(); ++i) {
+            CHECK(places[i].contains(slots[i].cx(), slots[i].cy()));
+            for (std::size_t j = i + 1; j < places.size(); ++j) CHECK(!places[i].intersects(places[j]));
+        }
+        for (std::size_t from = 0; from < slots.size(); ++from)
+            for (std::size_t to = 0; to < slots.size(); ++to) {
+                const auto out = moveCard(slots, places, in, p, from, to);
+                checkArranged(area, in, out, p);
+                if (from == to) { CHECK(out == slots); continue; }
+                CHECK(places[to].contains(out[from].cx(), out[from].cy()));
+                CHECK(!(out[to] == slots[to]));
+                // The result counts as a previous layout: a later change of the window set keeps it.
+                CHECK(layoutOverview(area, in, p, out).size() == out.size());
+            }
+    }
+}
+
+TEST(move_card_shifts_a_row_and_swaps_between_rows) {
+    const Rect area{0, 0, 1000, 700};
+    LayoutParams p;
+    p.labelHeight = 0;
+    std::vector<Rect> slots, in;
+    for (int row = 0; row < 2; ++row)
+        for (int i = 0; i < 4; ++i) { slots.push_back({50.0 + i * 230, 60.0 + row * 320, 200, 150}); in.push_back({0, 0, 400, 300}); }
+    const auto places = slotPlaces(area, slots, p);
+    const auto right = moveCard(slots, places, in, p, 0, 2);
+    CHECK(right[0] == slots[2] && right[1] == slots[0] && right[2] == slots[1] && right[3] == slots[3] && right[4] == slots[4]);
+    const auto left = moveCard(slots, places, in, p, 3, 1);
+    CHECK(left[3] == slots[1] && left[1] == slots[2] && left[2] == slots[3] && left[0] == slots[0]);
+    const auto down = moveCard(slots, places, in, p, 1, 6);
+    CHECK(down[1] == slots[6] && down[6] == slots[1] && down[2] == slots[2] && down[5] == slots[5]);
+}
+
+TEST(move_card_many_times_does_not_shrink_the_cards) {
+    const Rect area{0, 140, 1920, 900};
+    LayoutParams p;
+    p.labelHeight = 30;
+    const auto in = mixedWindows(12);
+    const auto first = layoutOverview(area, in, p);
+    auto slots = first;
+    unsigned seed = 7;
+    for (int k = 0; k < 400; ++k) {
+        seed = seed * 1103515245u + 12345u;
+        const std::size_t from = (seed >> 16) % 12, to = (seed >> 22) % 12;
+        slots = moveCard(slots, slotPlaces(area, slots, p), in, p, from, to);
+        checkArranged(area, in, slots, p);
+    }
+    double before = 0, after = 0, least = 1e9;
+    for (std::size_t i = 0; i < in.size(); ++i) {
+        before += first[i].w / in[i].w;
+        after += slots[i].w / in[i].w;
+        least = std::min(least, slots[i].w / first[i].w);
+    }
+    std::printf("  after 400 moves: total scale %.2f of the start, smallest card %.2f\n", after / before, least);
+    CHECK(after > before * 0.6);
+    CHECK(least > 0.3);
+}
+
+TEST(arranged_layout_survives_a_resized_and_a_new_window) {
+    const Rect area{0, 140, 1920, 900};
+    LayoutParams p;
+    p.labelHeight = 30;
+    auto in = mixedWindows(9);
+    const auto slots = layoutOverview(area, in, p);
+    auto arranged = moveCard(slots, slotPlaces(area, slots, p), in, p, 0, 5);
+    in[3].w *= 1.4;
+    p.arranged = true;
+    auto out = layoutOverview(area, in, p, arranged);
+    for (std::size_t i = 0; i < out.size(); ++i)
+        if (i != 3) CHECK(out[i] == arranged[i]);
+    checkArranged(area, in, out, p);
+    in.push_back({0, 0, 300, 200});
+    arranged = out;
+    arranged.push_back({});
+    out = layoutOverview(area, in, p, arranged);
+    checkArranged(area, in, out, p);
+    CHECK(out[0] == arranged[0] && out[5] == arranged[5]);
+}
+
+TEST(layout_drops_previous_slots_that_collide) {
+    LayoutParams p;
+    const std::vector<Rect> in{{0, 0, 800, 600}, {900, 0, 800, 600}};
+    const std::vector<Rect> prev{{100, 100, 400, 300}, {300, 200, 400, 300}};
+    const auto out = layoutOverview({0, 0, 1920, 1080}, in, p, prev);
+    CHECK(!out[0].intersects(out[1]));
+}
+
 TEST(strip_layout) {
     StripParams sp;
     const Rect mon{0, 0, 1920, 1080};

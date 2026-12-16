@@ -10,6 +10,7 @@ struct LayoutParams {
     double padding = 32.0;     // inset from the area edges, physical px
     double maxScale = 0.85;    // cards never grow beyond this fraction of the real size
     double labelHeight = 0.0;  // space reserved under every card for its label, physical px
+    bool arranged = false;     // `previous` was arranged by the user: keep it unless it really does not fit any more
 };
 
 // Adaptive spatial layout (ADR-006): binary space partition seeded by the windows' real positions,
@@ -22,6 +23,14 @@ struct LayoutParams {
 // happens only when that does not fit, or when closed windows freed much more room.
 std::vector<Rect> layoutOverview(const Rect& area, const std::vector<Rect>& windows, const LayoutParams& p,
                                  const std::vector<Rect>& previous = {});
+
+// Rearranging by hand (ADR-012). The place around each card: its slot and label grown halfway into the free space around
+// it. Places never overlap, so a point belongs to at most one.
+std::vector<Rect> slotPlaces(const Rect& area, const std::vector<Rect>& slots, const LayoutParams& p);
+// The slots after the card `from` was moved to the place of `to`. In the same row the cards between them move up by one
+// place; from another row the two cards trade places. Every other slot stays exactly as it is.
+std::vector<Rect> moveCard(const std::vector<Rect>& slots, const std::vector<Rect>& places, const std::vector<Rect>& windows, const LayoutParams& p,
+                           std::size_t from, std::size_t to);
 
 // Desktop strip along the top of a monitor.
 struct StripParams {

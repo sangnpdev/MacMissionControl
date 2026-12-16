@@ -12,6 +12,7 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -58,6 +59,14 @@ public:
         ComPtr<IDCompositionVisual3> visual3;
         float w = 0, h = 0;
         float groupW = 0;  // width of icon + title, centered in w
+        // What it was drawn from: the same inputs need no new drawing.
+        std::wstring title;
+        HICON icon = nullptr;
+        float dpiScale = 0, slotW = 0;
+        bool cut = false;  // the title did not fit
+
+        bool shows(const std::wstring& t, HICON i, float dpi) const { return visual && title == t && icon == i && dpiScale == dpi; }
+        bool fits(float width) const { return groupW <= width + 1 && (!cut || std::abs(width - slotW) < 1); }
     };
 
     bool init(HWND overlay, int width, int height);
@@ -72,13 +81,16 @@ public:
     void setCardClose(const Rect& r, float dpiScale, bool over);
     Label createLabel(const std::wstring& title, HICON icon, float width, float height, float dpiScale);
     void destroyLabel(Label& label);
+    void parkLabel(Label& label);    // off screen, kept for the next open
+    void unparkLabel(Label& label);  // back, still invisible
     void setFocusChrome(const Rect& cardRect, float dpiScale);  // rasterize ring + shadow for this size
     // Close/minimize/zoom circles. `hot` = hovered button (-1 none); glyphs show while any is hot.
     void setTrafficLights(const TrafficLights& tl, float dpiScale, int hot);
 
     // Per-frame properties.
     void placeBackdrop(double presence, double transition, int direction);  // transition 0..1 of a desktop slide
-    void placeLabel(Label& label, const Rect& cardRect, double opacity, float gap);
+    // `rest`: where the card is going to stay. The label lands on whole pixels there (sharp text) and moves in sub-pixels.
+    void placeLabel(Label& label, const Rect& cardRect, const Rect& rest, double opacity, float gap);
     void placeFocus(const Rect& cardRect, double opacity);
     void placeTraffic(double opacity);
     void placeStrip(double presence, double ringX);

@@ -85,6 +85,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             desktopCmd = v == L"next" ? mc::App::kDesktopNext : v == L"prev" ? mc::App::kDesktopPrev : v == L"new" ? mc::App::kDesktopNew : WPARAM(_wtoi(v.c_str()));
         }
         else if (a == L"--bench" && i + 1 < argc) opt.benchCycles = _wtoi(argv[++i]);
+        else if (a == L"--bench-rearrange") opt.benchRearrange = true;
         else if (a == L"--csv" && i + 1 < argc) opt.benchCsv = argv[++i];
         else if (a == L"--class" && i + 1 < argc) opt.benchClass = argv[++i];
         else mc::log::write("unknown argument ignored: %ls", a.c_str());

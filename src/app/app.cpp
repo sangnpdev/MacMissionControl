@@ -46,7 +46,8 @@ std::wstring exePathOfWindow(HWND h) {
     for (auto& c : path) c = wchar_t(towlower(c));
     return path;
 }
-constexpr UINT_PTR kTimerBenchOpen = 1, kTimerBenchClose = 2, kTimerRefresh = 3, kTimerScrubEnd = 4, kTimerSwipeLock = 5, kTimerExitSwitch = 6, kTimerMove = 7;
+constexpr UINT_PTR kTimerBenchOpen = 1, kTimerBenchClose = 2, kTimerRefresh = 3, kTimerScrubEnd = 4, kTimerSwipeLock = 5, kTimerExitSwitch = 6, kTimerMove = 7, kTimerPlace = 8;
+constexpr UINT kPlaceDelayMs = 70;  // over a place before the cards make room
 constexpr UINT kNewDesktopTimeoutMs = 4000;  // creating a desktop, or coming back from it
 constexpr UINT kMoveTimeoutMs = 1000;   // Explorer does not answer: give up on the move
 constexpr double kScrubTravel = 600.0;  // wheel units for a full scrub (5 mouse-wheel notches)
@@ -272,7 +273,10 @@ void App::refreshWindows() {
     const int dir = GetTickCount64() < slideUntil_ ? slideDir_ : 0;
     log::write("windows changed while open: %zu now, slide %d", windows_.size(), dir);
     comp_.relayout(plan(), dir);
-    if (drag_ && std::none_of(windows_.begin(), windows_.end(), [&](const WindowInfo& w) { return w.hwnd == drag_; })) endDrag(false);
+    if (drag_) {
+        beginRearrange();  // the old slots are gone; a vanished window ends the drag
+        if (arrange_.members.empty()) endDrag(false);
+    }
 }
 
 EdgePoc::Rules App::overlayRules() const {
@@ -451,45 +455,56 @@ std::vector<BackdropSpec> App::backdrops() const {
     return out;
 }
 
+LayoutParams App::layoutFor(const WindowInfo& w, Rect& area) const {
+    LayoutParams lp = layout_;
+    lp.spacing *= w.dpiScale;
+    lp.padding *= w.dpiScale;
+    lp.labelHeight = std::round(30.f * w.dpiScale);
+    area = w.workArea;
+    if (w.monitor == MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY) && !stripLayout_.band.empty()) {  // leave room for the strip
+        area.y += stripLayout_.band.h;
+        area.h -= stripLayout_.band.h;
+    }
+    return lp;
+}
+
+std::vector<CardTarget> App::cards() const {
+    std::vector<CardTarget> out;
+    for (std::size_t i = 0; i < windows_.size(); ++i) {
+        const WindowInfo& w = windows_[i];
+        out.push_back({w.hwnd, w.sourceInWindow, toOverlay(w.bounds), slots_[i], toOverlay(w.workArea), w.minimized, w.title, w.icon,
+                       w.dpiScale, std::round(30.f * w.dpiScale)});
+    }
+    return out;
+}
+
 std::vector<CardTarget> App::plan() {
-    // Layout each monitor's windows inside its work area; the primary one also leaves room for the strip.
+    // Layout each monitor's windows inside its work area.
     std::map<HMONITOR, std::vector<std::size_t>> byMonitor;
     for (std::size_t i = 0; i < windows_.size(); ++i) byMonitor[windows_[i].monitor].push_back(i);
     slots_.assign(windows_.size(), {});
-    const HMONITOR primary = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
-    std::map<HMONITOR, float> labelHeights;
     for (auto& [mon, idx] : byMonitor) {
-        const float d = windows_[idx.front()].dpiScale;
-        LayoutParams lp = layout_;
-        lp.spacing *= d;
-        lp.padding *= d;
-        lp.labelHeight = std::round(30.f * d);
-        labelHeights[mon] = float(lp.labelHeight);
-        Rect area = windows_[idx.front()].workArea;
-        if (mon == primary && !stripLayout_.band.empty()) {
-            area.y += stripLayout_.band.h;
-            area.h -= stripLayout_.band.h;
-        }
+        Rect area;
+        LayoutParams lp = layoutFor(windows_[idx.front()], area);
         std::vector<Rect> rects;
         std::vector<Rect> prev;
         for (auto i : idx) {
             rects.push_back(windows_[i].bounds);
-            const auto it = lastSlots_.find(windows_[i].hwnd);
-            prev.push_back(it == lastSlots_.end() ? Rect{} : it->second);
+            Rect before;
+            const auto user = userSlots_.find(windows_[i].hwnd);
+            if (user != userSlots_.end() && appFilter_.empty()) { before = user->second; lp.arranged = true; }
+            if (const auto it = lastSlots_.find(windows_[i].hwnd); it != lastSlots_.end()) before = it->second;
+            prev.push_back(before);
         }
         const auto out = layoutOverview(area, rects, lp, prev);
         for (std::size_t k = 0; k < idx.size(); ++k) slots_[idx[k]] = out[k];
     }
     lastSlots_.clear();
-    for (std::size_t i = 0; i < windows_.size(); ++i) lastSlots_[windows_[i].hwnd] = slots_[i];
-    std::vector<CardTarget> cards;
     for (std::size_t i = 0; i < windows_.size(); ++i) {
-        const WindowInfo& w = windows_[i];
+        lastSlots_[windows_[i].hwnd] = slots_[i];
         slots_[i] = toOverlay(slots_[i]);
-        cards.push_back({w.hwnd, w.sourceInWindow, toOverlay(w.bounds), slots_[i], toOverlay(w.workArea), w.minimized, w.title, w.icon,
-                         w.dpiScale, labelHeights[w.monitor]});
     }
-    return cards;
+    return cards();
 }
 
 void App::setFocus(HWND hwnd) {
@@ -498,9 +513,49 @@ void App::setFocus(HWND hwnd) {
     comp_.focus(hwnd);
 }
 
-bool App::dragAvailable() const {
+bool App::desktopDropAvailable() const {
     return cfg_.moveBetweenDesktops && !moveBroken_ && !moving_ && windowMoveSupported() && desktopState_ && desktopState_->current >= 0 &&
            (stripLayout_.tiles.size() >= 2 || (!stripLayout_.tiles.empty() && !stripLayout_.plus.empty()));
+}
+
+void App::beginRearrange() {
+    arrange_ = {};
+    const auto it = std::find_if(windows_.begin(), windows_.end(), [&](const WindowInfo& w) { return w.hwnd == drag_; });
+    if (it == windows_.end()) return;
+    Rect area;
+    arrange_.params = layoutFor(*it, area);
+    for (std::size_t i = 0; i < windows_.size(); ++i) {
+        if (windows_[i].monitor != it->monitor) continue;
+        if (windows_[i].hwnd == drag_) arrange_.from = arrange_.members.size();
+        arrange_.members.push_back(i);
+        arrange_.slots.push_back(slots_[i]);
+    }
+    arrange_.places = slotPlaces(toOverlay(area), arrange_.slots, arrange_.params);
+}
+
+void App::applyPlace(int place) {
+    KillTimer(overlay_, kTimerPlace);
+    if (place == int(arrange_.from)) place = -1;
+    if (arrange_.members.empty() || place == arrange_.applied || (state_ != State::Open && state_ != State::Opening)) return;
+    arrange_.applied = place;
+    std::vector<Rect> bounds;
+    for (auto i : arrange_.members) bounds.push_back(windows_[i].bounds);
+    const auto out = moveCard(arrange_.slots, arrange_.places, bounds, arrange_.params, arrange_.from, place < 0 ? arrange_.from : std::size_t(place));
+    for (std::size_t k = 0; k < out.size(); ++k) {
+        const HWND h = windows_[arrange_.members[k]].hwnd;
+        slots_[arrange_.members[k]] = out[k];
+        lastSlots_[h] = {out[k].x + origin_.x, out[k].y + origin_.y, out[k].w, out[k].h};
+    }
+    comp_.relayout(cards(), 0, true);
+}
+
+void App::sendDrag(double x, double y) {
+    if (arrange_.members.empty()) return;
+    const Rect &was = arrange_.slots[arrange_.from], &slot = slots_[arrange_.members[arrange_.from]];  // the size comes from the new place
+    const Rect tile = stripLayout_.tiles.empty() ? slot : stripLayout_.tiles.front();
+    const Rect band = desktopDropAvailable() ? stripLayout_.band : Rect{};
+    comp_.drag(drag_, dragRect(slot, std::clamp((pressAt_.x - was.x) / was.w, 0.0, 1.0), std::clamp((pressAt_.y - was.y) / was.h, 0.0, 1.0), x, y, band, tile),
+               x, y);
 }
 
 void App::dragTo(double x, double y) {
@@ -510,21 +565,29 @@ void App::dragTo(double x, double y) {
         setFocus(nullptr);
         setTrafficHot(-1);
         updateCardClose(-1, -1);
+        beginRearrange();
     }
-    int tile = stripTileAt(x, y);
-    if (desktopState_ && tile == desktopState_->current) tile = -1;  // already there
-    if (stripLayout_.plus.contains(x, y)) tile = int(stripLayout_.tiles.size());
+    int tile = -1;
+    if (desktopDropAvailable()) {
+        tile = stripTileAt(x, y);
+        if (desktopState_ && tile == desktopState_->current) tile = -1;  // already there
+        if (stripLayout_.plus.contains(x, y)) tile = int(stripLayout_.tiles.size());
+    }
     if (tile != dropTile_ || stripHot_ != -1) {
         dropTile_ = tile;
         stripHot_ = -1;
         comp_.setStrip(stripContent());
     }
-    for (std::size_t i = 0; i < windows_.size(); ++i) {
-        if (windows_[i].hwnd != drag_ || stripLayout_.tiles.empty()) continue;
-        const Rect& s = slots_[i];
-        comp_.drag(drag_, dragRect(s, std::clamp((pressAt_.x - s.x) / s.w, 0.0, 1.0), std::clamp((pressAt_.y - s.y) / s.h, 0.0, 1.0), x, y,
-                                   stripLayout_.band, stripLayout_.tiles.front()));
+    // The places are those from before the drag, so cards that make room do not change what is under the mouse. Between two
+    // places the last one counts. The short delay keeps cards still that the mouse only passes over.
+    int place = stripLayout_.band.contains(x, y) ? int(arrange_.from) : arrange_.wanted;
+    for (std::size_t k = 0; k < arrange_.places.size(); ++k)
+        if (arrange_.places[k].contains(x, y)) place = int(k);
+    if (place != arrange_.wanted) {
+        arrange_.wanted = place;
+        SetTimer(overlay_, kTimerPlace, kPlaceDelayMs, nullptr);
     }
+    sendDrag(x, y);
 }
 
 void App::endDrag(bool drop) {
@@ -533,6 +596,12 @@ void App::endDrag(bool drop) {
     const int tile = std::exchange(dropTile_, -1);
     if (GetCapture() == overlay_) ReleaseCapture();
     if (!card) return;
+    applyPlace(drop && tile < 0 ? arrange_.wanted : -1);
+    if (arrange_.applied >= 0) {
+        std::erase_if(userSlots_, [](const auto& e) { return !IsWindow(e.first); });
+        for (const auto& [h, r] : lastSlots_) userSlots_[h] = r;
+        log::write("drag: %p rearranged to place %d", static_cast<void*>(card), arrange_.applied);
+    }
     if (state_ == State::Open || state_ == State::Opening) comp_.setStrip(stripContent());
     const auto state = drop && tile >= 0 ? desktops_.read() : std::nullopt;
     const bool plus = tile == int(stripLayout_.tiles.size());
@@ -949,7 +1018,7 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         if (pt.x == lastMouse_.x && pt.y == lastMouse_.y) return 0;
         lastMouse_ = pt;
         if (pressed_ && !drag_ && (std::abs(pt.x - pressAt_.x) > GetSystemMetrics(SM_CXDRAG) || std::abs(pt.y - pressAt_.y) > GetSystemMetrics(SM_CYDRAG)) &&
-            dragAvailable())
+            !moving_)
             dragTo(pt.x, pt.y);
         else if (drag_) dragTo(pt.x, pt.y);
         if (drag_) return 0;
@@ -1063,7 +1132,11 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case CompositorThread::kMsgEnterDone:
         if (state_ == State::Opening) state_ = State::Open;
         updateBackdrops(false);  // a slideshow may have moved on without telling us
-        if (opt_.benchCycles > 0) { collectBenchSamples(); SetTimer(overlay_, kTimerBenchClose, 400, nullptr); }
+        if (opt_.benchCycles > 0) {
+            collectBenchSamples();
+            if (opt_.benchRearrange) benchDrag();
+            SetTimer(overlay_, kTimerBenchClose, opt_.benchRearrange ? 4200 : 400, nullptr);
+        }
         return 0;
     case CompositorThread::kMsgExitDone: {
         if (state_ != State::Closing) return 0;  // reopened mid-exit
@@ -1093,6 +1166,10 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == kTimerBenchClose) close(previous_, "bench");
         if (wp == kTimerRefresh) refreshWindows();
         if (wp == kTimerScrubEnd) endScroll();
+        if (wp == kTimerPlace && drag_) {
+            applyPlace(arrange_.wanted);
+            sendDrag(lastMouse_.x, lastMouse_.y);  // the new place can have another size
+        }
         if (wp == kTimerMove && (newDesktop_ == NewDesktop::Creating || newDesktop_ == NewDesktop::Returning)) {
             if (newDesktop_ == NewDesktop::Creating) log::write("drag: no new desktop after %u ms", kNewDesktopTimeoutMs);
             finishNewDesktop();
@@ -1159,6 +1236,31 @@ void App::collectBenchSamples() {
                 s.shown.presented, s.shown.refreshes, s.shown.maxGapMs);
         ++benchFrames_;
     }
+}
+
+// The mouse of `--bench-rearrange`: picks up the first card, visits five others and drops it, with messages posted to the
+// overlay only, 250 per second.
+void App::benchDrag() {
+    if (slots_.size() < 2) return;
+    std::vector<Rect> stops;
+    for (std::size_t k = 0; k <= 5; ++k) stops.push_back(slots_[k * (slots_.size() - 1) / 5]);
+    std::thread([ov = overlay_, stops] {
+        const HANDLE tick = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        if (!tick) return;
+        auto post = [&](UINT m, double x, double y) { PostMessageW(ov, m, MK_LBUTTON, MAKELPARAM(WORD(short(std::lround(x))), WORD(short(std::lround(y))))); };
+        post(WM_LBUTTONDOWN, stops[0].cx(), stops[0].cy());
+        for (std::size_t s = 1; s < stops.size(); ++s)
+            for (int i = 1; i <= 150; ++i) {  // 360 ms on the way, 240 ms there
+                const double q = std::min(1.0, i / 90.0), e = q * q * (3 - 2 * q);
+                LARGE_INTEGER due;
+                due.QuadPart = -40000;  // 4 ms
+                SetWaitableTimer(tick, &due, 0, nullptr, nullptr, FALSE);
+                WaitForSingleObject(tick, INFINITE);
+                if (i <= 90) post(WM_MOUSEMOVE, lerp(stops[s - 1].cx(), stops[s].cx(), e), lerp(stops[s - 1].cy(), stops[s].cy(), e));
+            }
+        post(WM_LBUTTONUP, stops.back().cx(), stops.back().cy());
+        CloseHandle(tick);
+    }).detach();
 }
 
 void App::writeBenchCsv() {

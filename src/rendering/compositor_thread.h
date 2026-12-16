@@ -63,11 +63,14 @@ public:
     void exit(HWND selected, bool fromGesture = false);
     // slideDir != 0: a desktop switch. Cards that left slide out toward -slideDir and fade; new cards
     // slide in from +slideDir, the backdrop crossfades with parallax (desktopTransition config).
-    void relayout(std::vector<CardTarget> cards, int slideDir = 0);
+    // gentle: cards making room for a dragged one; slower than the reaction to a closed window.
+    void relayout(std::vector<CardTarget> cards, int slideDir = 0, bool gentle = false);
     void setStrip(StripContent strip);
     void focus(HWND card);  // hover / keyboard selection; null clears
     void quickLook(HWND card, const Rect& r);  // enlarges the card to r and fades the others; null ends it
-    void drag(HWND card, const Rect& r);  // the card follows the mouse at r, on top; null lets it spring back
+    // The card follows the mouse (at x, y, a point inside r) on top of the others and grows or shrinks to r's size;
+    // null lets it spring to its slot with the speed of the mouse.
+    void drag(HWND card, const Rect& r, double x = 0, double y = 0);
     void trafficHot(int button);  // hovered traffic-light button of the focused card, -1 none
     void cardClose(const Rect& r, float dpiScale, bool over);  // close button of the hovered card; empty rect = hidden
     // Gesture: p = 0 overview, 1 windows back in place; velocity in p per second.
@@ -76,6 +79,7 @@ public:
 
     bool recordSamples = false;  // set before start(); only bench runs drain takeSamples()
     std::vector<FrameSample> takeSamples();
+    void simulateDeviceLoss() { loseDevice_ = true; }  // tests only: the next frame acts as if the GPU device was removed
 
 private:
     enum class Cmd { Prepare, Enter, Exit, Relayout, Strip, Focus, QuickLook, Drag, TrafficHot, CardClose, Scrub, CancelScrub };
@@ -87,8 +91,8 @@ private:
         StripContent strip;
         HWND hwnd = nullptr;  // Exit: selected; Focus, QuickLook, Drag: card
         int slideDir = 0;
-        bool flag = false;    // Exit: from gesture; Enter: reduced motion
-        double p = 0, v = 0;  // Scrub
+        bool flag = false;    // Exit: from gesture; Enter: reduced motion; Relayout: gentle
+        double p = 0, v = 0;  // Scrub; Drag: mouse x, y
         int hot = -1;         // TrafficHot
         Rect rect;            // QuickLook, Drag; CardClose (p: dpi scale, flag: mouse on the button)
     };
@@ -111,6 +115,10 @@ private:
     void raiseCard(HWND hwnd, double now);
     bool createThumb(Card& c);
     void dropCards();
+    void makeLabel(Card& c);          // from the last open if nothing changed, else drawn
+    void placeLabel(Card& c, const Rect& r, double opacity);
+    void placeDragged(Card& c, double now);
+    void rebuildScene();              // after the GPU device was lost
     void retargetFocus(double now);
     void updateTraffic(const Card* card);  // geometry + raster for the focused card
     double nowSec() const;
@@ -135,6 +143,10 @@ private:
     Rect zoomRect_;
     HWND drag_ = nullptr;  // card under the mouse
     Rect dragRect_;
+    double dragX_ = 0, dragY_ = 0, dragGx_ = 0, dragGy_ = 0;  // mouse; the grabbed point as a fraction of the card
+    anim::AnimatedValue dragW_, dragAlpha_, dragDx_, dragDy_;  // width, opacity, distance still to catch up with the mouse
+    double dragVx_ = 0, dragVy_ = 0, dragFrame_ = 0;           // speed of the card, handed to the spring on release
+    Rect dragLast_;
     bool reduced_ = false;  // reduced motion, asked on every open
     double start_ = 0, lastFrame_ = 0, posted_ = 0;
     anim::AnimatedValue presence_;    // backdrop, strip and labels: 0 hidden, 1 shown
@@ -143,6 +155,10 @@ private:
     int deskDir_ = 0;
     anim::AnimatedValue stripRingX_;
     StripContent strip_;
+    std::vector<BackdropSpec> backdrops_;  // to rebuild the scene with
+    struct ParkedLabel { HWND hwnd; SceneRenderer::Label label; };
+    std::vector<ParkedLabel> parked_;      // of the last open: drawing text costs frames
+    std::atomic<bool> loseDevice_{false};
     Rect lastFocusRect_;
     TrafficLights traffic_;  // of the focused card (kept while it fades out)
     int trafficHot_ = -1;

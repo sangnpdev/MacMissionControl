@@ -43,6 +43,31 @@ try {
     $quick = -not (Log | Select-String 'close: esc')
     Write-Host "Esc in Quick Look -> overview stayed open: $quick"
 
+    # Drag the selected card onto another one: the others make room. Esc puts everything back; a drop keeps it.
+    # Presses that hit no card are cancelled (WM_CAPTURECHANGED), never released.
+    function Msg([uint32]$m, [int]$x, [int]$y, [int]$wp = 1) { [Ov]::PostMessage($ov, $m, [IntPtr]$wp, (Client $x $y)) | Out-Null; Start-Sleep -Milliseconds 12 }
+    function Count([string]$t) { @(Log | Select-String $t -SimpleMatch).Count }
+    function Drag-Card([int]$toX, [int]$toY) {
+        $before = Count 'drag: start'
+        foreach ($y in 400, 550, 700, 850) { foreach ($x in 250, 500, 1000, 1400, 1700) {
+            if ([math]::Abs($x - $toX) -lt 300 -and [math]::Abs($y - $toY) -lt 300) { continue }
+            Msg 0x0201 $x $y; Msg 0x0200 ($x + 15) $y; Start-Sleep -Milliseconds 50
+            if ((Count 'drag: start') -gt $before) {
+                foreach ($i in 1..25) { Msg 0x0200 ([int]($x + ($toX - $x) * $i / 25)) ([int]($y + ($toY - $y) * $i / 25)) }
+                Start-Sleep -Milliseconds 150
+                return
+            }
+            Msg 0x0215 0 0 0
+        } }
+        throw 'no card found to drag'
+    }
+    Drag-Card 1500 450; Shot '3d-making-room'; Start-Sleep -Milliseconds 500; Shot '3e-made-room'
+    [Ov]::PostMessage($ov, 0x0100, [IntPtr]0x1B, [IntPtr]0) | Out-Null; Start-Sleep -Milliseconds 600; Shot '3f-drag-cancelled'
+    $cancelled = (Count 'rearranged to place') -eq 0
+    Drag-Card 1500 450; Msg 0x0202 1500 450 0; Start-Sleep -Milliseconds 700; Shot '3g-rearranged'
+    $arranged = (Count 'rearranged to place') -eq 1 -and -not (Log | Select-String 'close:')
+    Write-Host "drag cancelled by Esc: $cancelled; dropped on another card -> rearranged, overview open: $arranged"
+
     # Small, slow scroll then stop: must spring back and stay open.
     foreach ($i in 1..2) { [Ov]::PostMessage($ov, 0x020A, [IntPtr](40 -shl 16), (Client 960 540)) | Out-Null; Start-Sleep -Milliseconds 60 }
     Start-Sleep -Milliseconds 50; Shot '4-scrub-small'
@@ -56,7 +81,7 @@ try {
     Start-Sleep -Milliseconds 1200
     $closed = (Log | Select-String 'close: gesture').Count -gt 0
     Write-Host "fast scroll -> closed by gesture: $closed"
-    if (-not ($quick -and $stayed -and $closed)) { Write-Warning 'behaviour not as expected' }
+    if (-not ($cancelled -and $arranged -and $quick -and $stayed -and $closed)) { Write-Warning 'behaviour not as expected' }
 } finally {
     Start-Process $mc -ArgumentList '--quit' -Wait
     if (-not $tw.HasExited) { Stop-Process -Id $tw.Id }

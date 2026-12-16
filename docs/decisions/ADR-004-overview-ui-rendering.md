@@ -26,8 +26,8 @@ overlay's own content (`windows-apis.md` §1.1), so nothing we draw can sit on t
 - **Parallax**: during a desktop switch the backdrop crossfades between two visuals sharing one
   surface; the old one drifts by `-dir * width * parallax`, the new one comes from `+dir`. Cards move
   a full width, the backdrop a fraction of it.
-- **Labels**: one small surface per card (icon + ellipsized title, per-monitor DPI), created lazily,
-  at most 4 per frame, so opening is not delayed by DirectWrite.
+- **Labels**: one small surface per card (icon + ellipsized title, per-monitor DPI), drawn before an
+  animation starts and kept for the next open, never while something moves (ADR-012).
 - **Focus chrome**: only the focused card gets a ring + soft shadow (one surface, re-rasterized when
   the focused size changes); the card scales by `hover.scale` with `hover.spring`.
 - **Desktop strip**: one surface (tiles with the primary wallpaper preview, names, "+" button) plus a

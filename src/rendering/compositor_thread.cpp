@@ -1,5 +1,7 @@
 #include "rendering/compositor_thread.h"
 
+#include <windows.h>
+#include <avrt.h>
 #include <dcomp.h>
 #include <dwmapi.h>
 #include <objbase.h>
@@ -11,10 +13,10 @@
 namespace mc {
 
 namespace {
-constexpr int kLabelsPerFrame = 1;            // spread DirectWrite work over the first frames of a transition
 constexpr double kPositionEps = 0.5;          // px
 constexpr double kAlphaEps = 1.0 / 512.0;
 constexpr double kDragOpacity = 0.85;         // the desktop tile stays visible under the dragged card
+constexpr double kMaxThrow = 4000.0;           // px/s a released card keeps at most
 constexpr double kQuickLookOthers = 0.15;     // opacity of the other cards during Quick Look
 }  // namespace
 
@@ -67,10 +69,11 @@ void CompositorThread::exit(HWND selected, bool fromGesture) {
     c.flag = fromGesture;
     post(std::move(c));
 }
-void CompositorThread::relayout(std::vector<CardTarget> cards, int slideDir) {
+void CompositorThread::relayout(std::vector<CardTarget> cards, int slideDir, bool gentle) {
     Command c{Cmd::Relayout};
     c.cards = std::move(cards);
     c.slideDir = slideDir;
+    c.flag = gentle;
     post(std::move(c));
 }
 void CompositorThread::setStrip(StripContent strip) {
@@ -89,10 +92,12 @@ void CompositorThread::quickLook(HWND card, const Rect& r) {
     c.rect = r;
     post(std::move(c));
 }
-void CompositorThread::drag(HWND card, const Rect& r) {
+void CompositorThread::drag(HWND card, const Rect& r, double x, double y) {
     Command c{Cmd::Drag};
     c.hwnd = card;
     c.rect = r;
+    c.p = x;
+    c.v = y;
     post(std::move(c));
 }
 void CompositorThread::trafficHot(int button) {
@@ -129,6 +134,11 @@ double CompositorThread::nowSec() const {
 void CompositorThread::run() {
     log::write("compositor thread started");
     const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);  // WIC
+    // Scheduled like media playback, so a busy machine does not interrupt an animation. No cost while blocked.
+    DWORD mmcssTask = 0;
+    const HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"DisplayPostProcessing", &mmcssTask);
+    if (mmcss) AvSetMmThreadPriority(mmcss, AVRT_PRIORITY_HIGH);
+    else log::lastError("AvSetMmThreadCharacteristics");
     if (!scene_.init(overlay_, width_, height_)) log::write("scene renderer unavailable: overview runs without backdrop, labels and strip");
     PostMessageW(notify_, kMsgReady, 0, 0);
 
@@ -141,7 +151,9 @@ void CompositorThread::run() {
         if (kind_ == TransitionKind::None) {
             WaitForSingleObject(wake_, INFINITE);  // idle: no CPU until a command arrives
         } else if (waitClock) {
-            if (waitClock(1, &wake_, INFINITE) == WAIT_FAILED) log::lastError("DCompositionWaitForCompositorClock");
+            // Not on wake_ as well: a 1000 Hz mouse would make us draw between refreshes. Commands wait for the next one.
+            // The timeout is for displays that are off.
+            if (waitClock(0, nullptr, 100) == WAIT_FAILED) log::lastError("DCompositionWaitForCompositorClock");
         } else {
             DwmFlush();
         }
@@ -154,7 +166,9 @@ void CompositorThread::run() {
     }
 
     dropCards();  // releases thumbnails on the owning thread
+    parked_.clear();
     scene_.reset();
+    if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
     if (SUCCEEDED(co)) CoUninitialize();
     log::write("compositor thread stopped");
 }
@@ -167,6 +181,57 @@ void CompositorThread::dropCard(Card& c) {
 void CompositorThread::dropCards() {
     for (auto& c : cards_) dropCard(c);
     cards_.clear();
+}
+
+void CompositorThread::makeLabel(Card& c) {
+    const float d = c.target.dpiScale, width = float(c.target.overview.w);
+    if (c.target.labelHeight <= 0) return;
+    if (c.label.shows(c.target.title, c.target.icon, d)) return;  // a width that does not fit is redrawn once the card rests
+    scene_.destroyLabel(c.label);
+    auto it = std::find_if(parked_.begin(), parked_.end(), [&](const ParkedLabel& p) {
+        return p.hwnd == c.target.hwnd && p.label.shows(c.target.title, c.target.icon, d) && p.label.fits(width);
+    });
+    if (it != parked_.end()) {
+        c.label = std::exchange(it->label, {});
+        scene_.unparkLabel(c.label);
+    } else {
+        c.label = scene_.createLabel(c.target.title, c.target.icon, width, c.target.labelHeight - std::round(6.f * d), d);
+    }
+}
+
+void CompositorThread::placeLabel(Card& c, const Rect& r, double opacity) {
+    scene_.placeLabel(c.label, r, restRect(c), opacity, std::round(6.f * c.target.dpiScale));
+}
+
+void CompositorThread::placeDragged(Card& c, double now) {
+    const double w = dragW_.value(now), h = w * dragRect_.h / dragRect_.w;
+    const Rect r{dragX_ - dragGx_ * w + dragDx_.value(now), dragY_ - dragGy_ * h + dragDy_.value(now), w, h};
+    if (const double dt = now - dragFrame_; dt > 0 && !dragLast_.empty()) {
+        const double k = std::min(1.0, dt / 0.03);  // averaged over about 30 ms: mouse reports do not come once per frame
+        dragVx_ += ((r.cx() - dragLast_.cx()) / dt - dragVx_) * k;
+        dragVy_ += ((r.cy() - dragLast_.cy()) / dt - dragVy_) * k;
+    }
+    dragLast_ = r;
+    dragFrame_ = now;
+    c.motion.jump(r, dragAlpha_.value(now), std::clamp(dragVx_, -kMaxThrow, kMaxThrow), std::clamp(dragVy_, -kMaxThrow, kMaxThrow));
+}
+
+void CompositorThread::rebuildScene() {
+    log::write("scene device lost; rebuilding");
+    parked_.clear();
+    std::vector<HWND> lost;
+    for (auto& c : cards_) {  // visuals died with the device
+        c.label = {};
+        if (c.thumb.isVisual()) { c.thumb.reset(); lost.push_back(c.target.hwnd); }
+    }
+    if (!scene_.init(overlay_, width_, height_)) log::write("scene rebuild failed: continuing without chrome");
+    scene_.setBackdrops(backdrops_, {cfg_.dimOpacity, cfg_.blurEnabled, cfg_.blurIntensity, cfg_.desktopParallax});
+    scene_.setStrip(strip_);
+    for (auto c = cards_.rbegin(); c != cards_.rend(); ++c) {
+        if (std::find(lost.begin(), lost.end(), c->target.hwnd) != lost.end()) createThumb(*c);
+        if (!c->leaving) makeLabel(*c);
+        if (focus_ && c->target.hwnd == focus_) { scene_.setFocusChrome(c->target.overview, c->target.dpiScale); updateTraffic(&*c); }
+    }
 }
 
 bool CompositorThread::createThumb(Card& c) {
@@ -226,6 +291,8 @@ void CompositorThread::handle(Command& cmd, double now) {
 
     switch (cmd.cmd) {
     case Cmd::Prepare:
+        backdrops_ = cmd.backdrops;
+        strip_ = cmd.strip;
         scene_.setBackdrops(cmd.backdrops, style);
         scene_.setStrip(cmd.strip);
         scene_.commit();
@@ -261,12 +328,46 @@ void CompositorThread::handle(Command& cmd, double now) {
         break;
 
     case Cmd::Drag:
-        if (cmd.hwnd && cmd.hwnd != drag_) raiseCard(cmd.hwnd, now);
-        drag_ = cmd.hwnd;
+        if (!cmd.hwnd) {
+            const HWND released = std::exchange(drag_, nullptr);
+            for (auto& c : cards_) {
+                if (c.leaving || c.target.hwnd != released) continue;
+                if (now - dragFrame_ > 0.06) c.motion.jump(c.motion.rect(now), c.motion.opacity(now));  // the mouse stood still
+                settle(c, now, cfg_.entranceSpring);
+            }
+            break;
+        }
+        if (cmd.rect.empty()) break;
+        dragX_ = cmd.p;
+        dragY_ = cmd.v;
+        if (cmd.hwnd != drag_) {  // picked up: from where it is to the mouse, without a jump
+            raiseCard(cmd.hwnd, now);
+            drag_ = cmd.hwnd;
+            dragGx_ = (cmd.p - cmd.rect.x) / cmd.rect.w;
+            dragGy_ = (cmd.v - cmd.rect.y) / cmd.rect.h;
+            dragVx_ = dragVy_ = 0;
+            dragLast_ = {};
+            for (auto& c : cards_) {
+                if (c.target.hwnd != drag_ || c.leaving) continue;
+                const Rect r = c.motion.rect(now);
+                dragW_.jump(r.w);
+                dragAlpha_.jump(c.motion.opacity(now));
+                dragDx_.jump(r.x + dragGx_ * r.w - dragX_);
+                dragDy_.jump(r.y + dragGy_ * r.h - dragY_);
+            }
+            if (reduced_) {
+                dragW_.jump(cmd.rect.w);
+                dragAlpha_.jump(kDragOpacity);
+                dragDx_.jump(0.0);
+                dragDy_.jump(0.0);
+            }
+            dragAlpha_.springTo(kDragOpacity, now, cfg_.entranceSpring, kAlphaEps);
+            dragDx_.springTo(0.0, now, cfg_.exitSpring, kPositionEps);
+            dragDy_.springTo(0.0, now, cfg_.exitSpring, kPositionEps);
+        }
+        if (reduced_) dragW_.jump(cmd.rect.w);
+        else if (cmd.rect.w != dragW_.target()) dragW_.springTo(cmd.rect.w, now, cfg_.entranceSpring, kPositionEps);
         dragRect_ = cmd.rect;
-        if (!drag_) retargetFocus(now);
-        for (auto& c : cards_)
-            if (drag_ && c.target.hwnd == drag_) c.motion.jump(dragRect_, kDragOpacity);  // exactly under the mouse
         break;
 
     case Cmd::CardClose:
@@ -317,6 +418,8 @@ void CompositorThread::handle(Command& cmd, double now) {
             else if (toReal) c.motion.springTo(c.target.real, 1.0, now, spring);
             else c.motion.springTo(scaled(c.motion.rect(now), cfg_.minimizedStartScale), 0.0, now, spring);
         }
+        // Back to the real stacking order: Quick Look or a drag may have raised a card. The cards do not overlap yet.
+        for (auto c = cards_.rbegin(); c != cards_.rend(); ++c) c->thumb.raise();
         if (selected_) raiseCard(selected_, now);  // lands on top
         presence_.easeTo(0.0, now, cfg_.dimOutDuration, cfg_.dimOutEasing);
         focusAlpha_.easeTo(0.0, now, cfg_.dimOutDuration, cfg_.dimOutEasing);
@@ -331,6 +434,7 @@ void CompositorThread::handle(Command& cmd, double now) {
         if (entering) {
             reduced_ = cmd.flag;
             zoom_ = drag_ = nullptr;
+            backdrops_ = cmd.backdrops;
             scene_.setBackdrops(cmd.backdrops, style);
             strip_ = cmd.strip;
             scene_.setStrip(strip_);
@@ -347,9 +451,17 @@ void CompositorThread::handle(Command& cmd, double now) {
         for (std::size_t i = cmd.cards.size(); i-- > 0;) {
             fresh[i].target = cmd.cards[i];
             auto old = std::find_if(cards_.begin(), cards_.end(), [&](const Card& o) { return o.target.hwnd == cmd.cards[i].hwnd; });
-            if (old != cards_.end() && old->thumb) from[i] = &*old;
-            else createThumb(fresh[i]);
+            if (old != cards_.end() && old->thumb) {
+                from[i] = &*old;
+                fresh[i].label = std::move(old->label);
+                old->label = {};
+            } else {
+                createThumb(fresh[i]);
+            }
+            makeLabel(fresh[i]);  // never while something moves: text costs frames
         }
+        for (auto& p : parked_) scene_.destroyLabel(p.label);
+        parked_.clear();
         if (entering) {
             // DWM needs a few refreshes to take in many new thumbnails. Let it do that while every card still covers its
             // own window, where a late frame cannot be seen.
@@ -372,9 +484,7 @@ void CompositorThread::handle(Command& cmd, double now) {
                 moved[std::size_t(old - cards_.data())] = true;
                 c.thumb = std::move(old->thumb);
                 c.motion = old->motion;  // continue from the current position and velocity
-                if (std::abs(old->target.overview.w - c.target.overview.w) < 1.0) c.label = std::move(old->label);
-                else scene_.destroyLabel(old->label);  // slot width changed: re-rasterize lazily
-                settle(c, now, entering ? cfg_.entranceSpring : cfg_.exitSpring);
+                settle(c, now, entering || cmd.flag ? cfg_.entranceSpring : cfg_.exitSpring);
             } else if (reduced_) {
                 c.motion = anim::VisualMotion(c.target.real.w, c.target.real.h);
                 c.motion.jump(restRect(c), 0.0);
@@ -427,7 +537,11 @@ void CompositorThread::handle(Command& cmd, double now) {
         start_ = now;
         posted_ = cmd.postedAt;
         lastFrame_ = -1.0;
-        if (recordSamples) presents_.begin();
+        if (recordSamples) {
+            std::lock_guard l(mutex_);
+            if (kind_ != TransitionKind::None && !samples_.empty()) samples_.back().shown = presents_.result();  // interrupted
+            presents_.begin();
+        }
     }
     kind_ = next;
 }
@@ -437,15 +551,9 @@ void CompositorThread::applyFrame(double now) {
     const double presence = std::clamp(presence_.value(now), 0.0, 1.0);
     bool done = presence_.settled(now) && focusAlpha_.settled(now) && deskQ_.settled(now) && stripRingX_.settled(now);
 
-    int labelBudget = kLabelsPerFrame;
+    if (drag_) done = done && dragW_.settled(now) && dragAlpha_.settled(now) && dragDx_.settled(now) && dragDy_.settled(now);
     for (auto& c : cards_) {
-        if (!c.leaving && !c.label.visual && labelBudget > 0 && c.target.labelHeight > 0) {
-            const float gap = std::round(6.f * c.target.dpiScale);
-            c.label = scene_.createLabel(c.target.title, c.target.icon, float(c.target.overview.w), c.target.labelHeight - gap, c.target.dpiScale);
-            --labelBudget;
-        }
-        if (!c.leaving && !c.label.visual && c.target.labelHeight > 0) done = false;  // still owed a label
-
+        if (drag_ && c.target.hwnd == drag_ && !c.leaving) placeDragged(c, now);
         const Rect r = c.motion.rect(now);
         const double opacity = c.motion.opacity(now);
         if (c.thumb && !c.thumb.update(r, opacity)) {
@@ -461,13 +569,22 @@ void CompositorThread::applyFrame(double now) {
             if (!traffic_.empty() && cfg_.trafficLights && r.cx() - c.label.groupW / 2 < traffic_.zone.right() + 8.0 * c.target.dpiScale)
                 labelOpacity *= 1.0 - focusAlpha_.value(now);
         }
-        if (drag_ && c.target.hwnd == drag_) labelOpacity = 0.0;  // drawn for the slot width
-        scene_.placeLabel(c.label, r, labelOpacity, std::round(6.f * c.target.dpiScale));
+        placeLabel(c, r, labelOpacity);
         done = done && c.motion.settled(now);
     }
     if (!focus_ && !lastFocusRect_.empty()) {  // fade out in place
         scene_.placeFocus(lastFocusRect_, focusAlpha_.value(now) * presence);
         scene_.placeTraffic(focusAlpha_.value(now) * presence);
+    }
+    if (done && kind_ != TransitionKind::Exit && !drag_) {  // a title cut for, or too long for, another slot width: redraw it at rest
+        for (auto& c : cards_) {
+            if (c.leaving || !c.label.visual || c.label.fits(float(c.target.overview.w))) continue;
+            scene_.destroyLabel(c.label);
+            makeLabel(c);
+            placeLabel(c, c.motion.rect(now), c.motion.opacity(now) * presence);
+            done = !c.label.visual;
+            break;  // one per frame
+        }
     }
     for (auto& c : cards_)
         if (c.leaving && c.motion.settled(now)) dropCard(c);
@@ -476,16 +593,8 @@ void CompositorThread::applyFrame(double now) {
     if (deskQ_.settled(now)) deskDir_ = 0;
     scene_.placeBackdrop(presence, deskQ_.value(now), deskDir_);
     scene_.placeStrip(presence, stripRingX_.value(now));
-    if (scene_.ready() && !scene_.commit()) {
-        log::write("scene device lost; rebuilding");
-        std::vector<HWND> lost;
-        for (auto& c : cards_) {  // visuals died with the device
-            c.label = {};
-            if (c.thumb.isVisual()) { c.thumb.reset(); lost.push_back(c.target.hwnd); }
-        }
-        if (!scene_.init(overlay_, width_, height_)) log::write("scene rebuild failed: continuing without chrome");
-        for (auto c = cards_.rbegin(); c != cards_.rend(); ++c)
-            if (std::find(lost.begin(), lost.end(), c->target.hwnd) != lost.end()) createThumb(*c);
+    if (scene_.ready() && (loseDevice_.exchange(false) || !scene_.commit())) {
+        rebuildScene();
         done = false;  // the new visuals are empty until the next frame
     }
     const double work = nowSec() - now;
@@ -506,6 +615,11 @@ void CompositorThread::applyFrame(double now) {
     const TransitionKind finished = kind_;
     kind_ = TransitionKind::None;
     if (finished == TransitionKind::Exit) {
+        for (auto& c : cards_) {
+            if (!c.label.visual) continue;
+            scene_.parkLabel(c.label);
+            parked_.push_back({c.target.hwnd, std::exchange(c.label, {})});
+        }
         dropCards();
         scene_.commit();
         scene_.trim();

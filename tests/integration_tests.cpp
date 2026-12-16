@@ -2,6 +2,7 @@
 // Spawns mc_testwin.exe (path from argv[1]) to get windows owned by another process.
 #include <windows.h>
 #include <objbase.h>
+#include <shellscalingapi.h>
 
 #include <algorithm>
 #include <cstring>
@@ -106,7 +107,7 @@ HWND makeDest() {
     wc.lpfnWndProc = DefWindowProcW;
     wc.lpszClassName = L"MCIntegrationDest";
     RegisterClassW(&wc);
-    return CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"dest", WS_POPUP, 0, 0, 400, 300, nullptr, nullptr, nullptr, nullptr);
+    return CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, wc.lpszClassName, L"dest", WS_POPUP, 0, 0, 400, 300, nullptr, nullptr, nullptr, nullptr);
 }
 }  // namespace
 
@@ -351,7 +352,7 @@ static void placesTheCard(bool visuals) {
     CHECK(shows(900, 610));
     CHECK(!shows(330, 500));
     auto leftSlot = [&] { pump(300); return !shows(900, 610); };
-    comp.drag(ws[0].hwnd, {300, 100, 200, 150});
+    comp.drag(ws[0].hwnd, {300, 100, 200, 150}, 400, 175);
     CHECK(leftSlot());
     comp.drag(nullptr, {});
     CHECK(shows(900, 610));  // not dropped on a desktop: back in the slot
@@ -363,6 +364,91 @@ static void placesTheCard(bool visuals) {
 }
 TEST(reduced_motion_and_quick_look_place_the_card) { placesTheCard(true); }
 TEST(reduced_motion_and_quick_look_place_the_card_plain_thumbnails) { placesTheCard(false); }
+
+// Is the pixel of the overlay at 100,100 the color of bench window `title`? Waits up to 1.5 s for it.
+static bool showsWindow(const std::wstring& title, double x, double y) {
+    const COLORREF color = benchColor(_wtoi(title.c_str() + 13));
+    for (int i = 0; i < 75; ++i) {
+        HDC screen = GetDC(nullptr);
+        const COLORREF px = GetPixel(screen, 100 + int(x), 100 + int(y));
+        ReleaseDC(nullptr, screen);
+        if (std::abs(GetRValue(px) - GetRValue(color)) < 3 && std::abs(GetGValue(px) - GetGValue(color)) < 3 && std::abs(GetBValue(px) - GetBValue(color)) < 3) return true;
+        pump(20);
+    }
+    return false;
+}
+
+TEST(scene_and_cards_come_back_after_a_lost_gpu_device) {
+    Spawned s(1);
+    WindowManager wm;
+    wm.init();
+    const auto ws = wm.enumerate(benchOnly());
+    CHECK(ws.size() == 1);
+    if (ws.size() != 1) return;
+    HWND dest = makeDest();
+    SetWindowPos(dest, HWND_TOPMOST, 100, 100, 1200, 800, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    SetWindowPos(ws[0].hwnd, nullptr, 120, 120, 500, 360, SWP_NOZORDER | SWP_NOACTIVATE);  // behind the overlay: visible where the backdrop is missing
+    CompositorThread comp;
+    comp.start(dest, 1200, 800, {}, dest);
+    comp.enter({{ws[0].hwnd, ws[0].sourceInWindow, {20, 20, 500, 360}, {800, 500, 200, 150}, {0, 0, 1200, 800}, false, ws[0].title, nullptr, 1.0f, 30.0f}},
+               {{{0, 0, 1200, 800}, L"", 0}}, {});
+    pump(1000);
+    CHECK(showsWindow(ws[0].title, 900, 610));
+    CHECK(!showsWindow(ws[0].title, 100, 300));
+    for (int i = 0; i < 2; ++i) {
+        comp.simulateDeviceLoss();
+        comp.focus(i ? nullptr : ws[0].hwnd);  // at rest no frame runs: this starts one
+        pump(1000);
+        CHECK(showsWindow(ws[0].title, 900, 610));
+        CHECK(!showsWindow(ws[0].title, 100, 300));
+    }
+    comp.stop();
+    DestroyWindow(dest);
+}
+
+// Windows draws a program that is not DPI-aware at 96 DPI and stretches it: the preview has fewer pixels than the window.
+TEST(card_of_a_window_scaled_by_windows_is_complete) {
+    HMONITOR scaled = nullptr;
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR m, HDC, LPRECT, LPARAM out) -> BOOL {
+        UINT x = 96, y = 96;
+        GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &x, &y);
+        if (x > 96) *reinterpret_cast<HMONITOR*>(out) = m;
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&scaled));
+    if (!scaled) { std::printf("  SKIP: no monitor above 100 %%\n"); return; }
+    MONITORINFO mi{sizeof mi};
+    GetMonitorInfoW(scaled, &mi);
+    Spawned s(1, L"--unaware");
+    WindowManager wm;
+    wm.init();
+    auto ws = wm.enumerate(benchOnly());
+    CHECK(ws.size() == 1);
+    if (ws.size() != 1) return;
+    SetWindowPos(ws[0].hwnd, nullptr, mi.rcWork.left + 200, mi.rcWork.top + 200, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    pump(800);
+    ws = wm.enumerate(benchOnly());
+    CHECK(ws.size() == 1 && ws[0].monitor == scaled);
+    if (ws.size() != 1) return;
+    HWND dest = makeDest();
+    SetWindowPos(dest, HWND_TOPMOST, 100, 100, 1200, 800, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    const Rect slot{300, 200, 400, 400 * ws[0].bounds.h / ws[0].bounds.w};
+    for (bool visuals : {true, false}) {
+        AnimationConfig cfg;
+        cfg.compositionThumbnails = visuals;
+        CompositorThread comp;
+        comp.start(dest, 1200, 800, cfg, dest);
+        comp.enter({{ws[0].hwnd, ws[0].sourceInWindow, slot, slot, {0, 0, 1200, 800}, false, ws[0].title, nullptr, 1.0f, 30.0f}},
+                   {{{0, 0, 1200, 800}, L"", 0}}, {});
+        pump(800);
+        for (double x : {slot.x + 12, slot.right() - 12}) {  // full width and height, with both bottom corners
+            CHECK(showsWindow(ws[0].title, x, slot.bottom() - 12));
+            CHECK(showsWindow(ws[0].title, x, slot.y + slot.h * 0.3));
+        }
+        CHECK(!showsWindow(ws[0].title, slot.right() + 6, slot.cy()));
+        comp.stop();
+    }
+    DestroyWindow(dest);
+}
 
 // Writes the real HKCU Run entry for a moment and restores whatever was there before.
 TEST(autostart_enable_disable_roundtrip) {

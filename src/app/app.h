@@ -32,6 +32,7 @@ struct Options {
     std::wstring benchClass;    // restrict overview to this window class
     bool noTrim = false;        // diagnostics: keep the working set when idle
     std::wstring configPath;    // empty = %LOCALAPPDATA%\MissionControl\config.json
+    bool benchRearrange = false;  // benchmark: drag a card over the others in every cycle
     int benchSeconds = 0;       // >0: stop the benchmark after this many seconds (soak)
     bool noTakeover = false;    // leave Win+Tab to Windows regardless of config
     bool settings = false;      // open the settings window at startup
@@ -66,8 +67,11 @@ private:
     void setFocus(HWND hwnd);
     int cardAt(double x, double y) const;
     HWND topWindow(HWND except = nullptr) const;  // top window that is not minimized, or null
-    // Dragging a card onto a desktop tile moves its window there (ADR-010).
-    bool dragAvailable() const;
+    // Dragging a card over the others rearranges them (ADR-012), onto a desktop tile moves its window there (ADR-010).
+    bool desktopDropAvailable() const;
+    void beginRearrange();       // remembers the slots the dragged card starts from
+    void applyPlace(int place);  // index in arrange_.members, -1 = as it was before the drag
+    void sendDrag(double x, double y);
     void dragTo(double x, double y);
     void endDrag(bool drop);
     void startMove(HWND card, const DesktopId& from, const DesktopId& target, const DesktopState& state);
@@ -93,6 +97,8 @@ private:
     void openAppExpose();
     void applyAppFilter(std::vector<WindowInfo>& windows) const;
     void updateCardClose(double x, double y);  // shows the close button of the focused card at (x, y)
+    LayoutParams layoutFor(const WindowInfo& w, Rect& area) const;  // of its monitor; area in screen coordinates
+    std::vector<CardTarget> cards() const;                          // windows_ at slots_
     std::vector<CardTarget> plan();  // layout of windows_ into slots_, in overlay coordinates
     void startCompositor();
     void trimWorkingSet();
@@ -104,6 +110,7 @@ private:
     void setOverlaysRunning(bool on);
     void collectBenchSamples();
     void writeBenchCsv();
+    void benchDrag();
 
     HWND overlay_ = nullptr;
     POINT origin_{};  // virtual-screen origin = overlay client (0,0)
@@ -115,6 +122,14 @@ private:
     HWND pressed_ = nullptr;        // card under the pressed left button: a drag candidate
     POINT pressAt_{};
     HWND drag_ = nullptr;           // card being dragged
+    struct Rearrange {
+        std::vector<std::size_t> members;   // indices in windows_: the cards on the same monitor
+        std::vector<Rect> slots, places;    // before the drag, overlay coordinates, parallel to members
+        LayoutParams params;
+        std::size_t from = 0;               // the dragged card in members
+        int wanted = -1, applied = -1;      // place under the mouse; place the cards made room for
+    } arrange_;
+    std::map<HWND, Rect> userSlots_;  // screen coordinates after the last rearranging, kept for later opens
     int dropTile_ = -1;             // desktop tile it would go to, number of tiles = the "+" button, -1 none
     HWND moving_ = nullptr;         // dropped; the worker is moving its window
     // A drop on "+": Ctrl+Win+D creates a desktop but also switches to it, so the window is moved from there and the

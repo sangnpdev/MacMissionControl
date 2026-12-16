@@ -178,11 +178,15 @@ std::optional<std::vector<Rect>> keepPrevious(const Rect& inner, const std::vect
     Idx added;
     std::size_t kept = 0;
     double keptScale = 0.0, freshScale = 0.0;
-    std::vector<Rect> blocked;
+    std::vector<Rect> blocked, out = previous;
     for (std::size_t i = 0; i < n; ++i) {
-        const Rect& r = previous[i];
+        Rect& r = out[i];
         if (r.empty()) { added.push_back(i); continue; }
         const Rect s = sizeOf(windows[i]);
+        if (p.arranged && std::abs(r.w / r.h - s.w / s.h) > 0.02 * (s.w / s.h)) {  // resized since: fit it into its old slot
+            const double sc = std::min(r.w / s.w, r.h / s.h);
+            r = {r.cx() - s.w * sc / 2, r.cy() - s.h * sc / 2, s.w * sc, s.h * sc};
+        }
         const bool inside = r.x >= inner.x - 1e-6 && r.y >= inner.y - 1e-6 && r.right() <= inner.right() + 1e-6 &&
                             r.bottom() + p.labelHeight <= inner.bottom() + 1e-6;
         if (!inside || std::abs(r.w / r.h - s.w / s.h) > 0.02 * (s.w / s.h)) return std::nullopt;  // area or window shape changed
@@ -192,11 +196,16 @@ std::optional<std::vector<Rect>> keepPrevious(const Rect& inner, const std::vect
         blocked.push_back({r.x - p.spacing, r.y - p.spacing, r.w + 2 * p.spacing, r.h + p.labelHeight + 2 * p.spacing});
     }
     if (kept == 0) return std::nullopt;
+    for (std::size_t i = 0; i < n; ++i)  // slots the user arranged at different times can collide
+        for (std::size_t j = i + 1; j < n; ++j)
+            if (!previous[i].empty() && !previous[j].empty() &&
+                Rect{previous[i].x, previous[i].y, previous[i].w, previous[i].h + p.labelHeight}.intersects(
+                    {previous[j].x, previous[j].y, previous[j].w, previous[j].h + p.labelHeight}))
+                return std::nullopt;
     keptScale /= double(kept);
     freshScale /= double(kept);
-    if (freshScale > keptScale * 1.25) return std::nullopt;  // closed windows freed enough room to be worth a redistribute
+    if (freshScale > keptScale * (p.arranged ? 2.0 : 1.25)) return std::nullopt;  // closed windows freed enough room to be worth a redistribute
 
-    std::vector<Rect> out = previous;
     const double target = std::min(keptScale, p.maxScale);
     for (std::size_t i : added) {
         const Rect s = sizeOf(windows[i]);
@@ -208,7 +217,7 @@ std::optional<std::vector<Rect>> keepPrevious(const Rect& inner, const std::vect
             const double fit = std::min(f.w - s.w * sc, f.h - p.labelHeight - s.h * sc);  // best short side fit
             if (sc > bestSc + 1e-9 || (sc > bestSc - 1e-9 && fit < bestFit)) { bestSc = sc; bestFit = fit; best = f; }
         }
-        if (bestSc < 0.8 * target) return std::nullopt;
+        if (bestSc < (p.arranged ? 0.5 : 0.8) * target) return std::nullopt;
         const double w = s.w * bestSc, h = s.h * bestSc;
         out[i] = {best.cx() - w / 2, best.cy() - (h + p.labelHeight) / 2, w, h};
         blocked.push_back({out[i].x - p.spacing, out[i].y - p.spacing, w + 2 * p.spacing, h + p.labelHeight + 2 * p.spacing});
@@ -230,6 +239,67 @@ std::vector<Rect> layoutOverview(const Rect& area, const std::vector<Rect>& wind
     return fresh;
 }
 
+std::vector<Rect> slotPlaces(const Rect& area, const std::vector<Rect>& slots, const LayoutParams& p) {
+    std::vector<Rect> out = slots;
+    for (auto& r : out) r.h += p.labelHeight;
+    const Rect inner{area.x + p.padding, area.y + p.padding, area.w - 2 * p.padding, area.h - 2 * p.padding};
+    // First sideways, then up and down, each time halfway to the nearest card in the way.
+    for (int axis = 0; axis < 2; ++axis) {
+        const std::vector<Rect> in = out;
+        for (std::size_t i = 0; i < in.size(); ++i) {
+            const Rect& a = in[i];
+            double lo = axis == 0 ? std::min(inner.x, a.x) : std::min(inner.y, a.y);
+            double hi = axis == 0 ? std::max(inner.right(), a.right()) : std::max(inner.bottom(), a.bottom());
+            for (std::size_t j = 0; j < in.size(); ++j) {
+                const Rect& b = in[j];
+                if (i == j) continue;
+                if (axis == 0 && a.y < b.bottom() && b.y < a.bottom()) {
+                    if (b.right() <= a.x) lo = std::max(lo, std::min(a.x, (b.right() + a.x + p.spacing) / 2));
+                    if (b.x >= a.right()) hi = std::min(hi, std::max(a.right(), (b.x + a.right() - p.spacing) / 2));
+                } else if (axis == 1 && a.x < b.right() && b.x < a.right()) {
+                    if (b.bottom() <= a.y) lo = std::max(lo, std::min(a.y, (b.bottom() + a.y + p.spacing) / 2));
+                    if (b.y >= a.bottom()) hi = std::min(hi, std::max(a.bottom(), (b.y + a.bottom() - p.spacing) / 2));
+                }
+            }
+            if (axis == 0) { out[i].x = lo; out[i].w = hi - lo; }
+            else { out[i].y = lo; out[i].h = hi - lo; }
+        }
+    }
+    return out;
+}
+
+std::vector<Rect> moveCard(const std::vector<Rect>& slots, const std::vector<Rect>& places, const std::vector<Rect>& windows, const LayoutParams& p,
+                           std::size_t from, std::size_t to) {
+    const std::size_t n = slots.size();
+    std::vector<Rect> out = slots;
+    if (from >= n || to >= n || from == to || places.size() != n || windows.size() != n) return out;
+    auto put = [&](std::size_t card, std::size_t place) {
+        const Rect s = sizeOf(windows[card]), &cell = places[place], &old = slots[place];
+        // As large as it was or as the card that was here, if the place has the room.
+        const double wanted = std::max(slots[card].w / s.w, old.w / sizeOf(windows[place]).w);
+        const double sc = std::min({wanted, cell.w / s.w, std::max(cell.h - p.labelHeight, cell.h * 0.2) / s.h});
+        const double w = s.w * sc, h = s.h * sc;
+        out[card] = {std::clamp(old.cx() - w / 2, cell.x, std::max(cell.x, cell.right() - w)),
+                     std::clamp(old.cy() - h / 2, cell.y, std::max(cell.y, cell.bottom() - h - p.labelHeight)), w, h};
+    };
+    auto sameRow = [&](const Rect& a, const Rect& b) { return std::abs(a.cy() - b.cy()) < std::min(a.h, b.h) / 2; };
+    if (!sameRow(slots[from], slots[to])) {
+        put(from, to);
+        put(to, from);
+        return out;
+    }
+    Idx row;
+    const double lo = std::min(slots[from].cx(), slots[to].cx()), hi = std::max(slots[from].cx(), slots[to].cx());
+    for (std::size_t i = 0; i < n; ++i)
+        if (i == from || i == to || (slots[i].cx() > lo && slots[i].cx() < hi && sameRow(slots[i], slots[from]))) row.push_back(i);
+    std::stable_sort(row.begin(), row.end(), [&](std::size_t a, std::size_t b) { return slots[a].cx() < slots[b].cx(); });
+    if (row.front() != from) std::reverse(row.begin(), row.end());  // now from ... to
+    if (row.front() != from || row.back() != to) return out;        // exactly the same center: cannot happen without overlap
+    for (std::size_t k = 1; k < row.size(); ++k) put(row[k], row[k - 1]);
+    put(from, to);
+    return out;
+}
+
 Rect quickLookRect(const Rect& area, const Rect& real, double padding, double labelHeight) {
     const double w = std::max(1.0, area.w - 2 * padding), h = std::max(1.0, area.h - 2 * padding - labelHeight);
     const double s = std::min({1.0, w / std::max(1.0, real.w), h / std::max(1.0, real.h)});
@@ -237,6 +307,7 @@ Rect quickLookRect(const Rect& area, const Rect& real, double padding, double la
 }
 
 Rect dragRect(const Rect& slot, double grabX, double grabY, double x, double y, const Rect& band, const Rect& tile) {
+    if (x < band.x || x >= band.right()) return {x - grabX * slot.w, y - grabY * slot.h, slot.w, slot.h};  // another monitor, or no strip
     const double t = std::clamp((band.bottom() + band.h - y) / std::max(1.0, band.h), 0.0, 1.0);
     const double small = std::min({1.0, 0.8 * tile.w / std::max(1.0, slot.w), 0.8 * tile.h / std::max(1.0, slot.h)});
     const double s = 1.0 + (small - 1.0) * t, w = slot.w * s, h = slot.h * s;

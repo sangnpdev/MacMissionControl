@@ -56,14 +56,12 @@ and close, from `DCompositionGetTargetStatistics`. Both columns are the same exe
 - A plain thumbnail that moves less than a pixel causes no new frame, so part of the difference is sub-pixel movement
   rather than dropped frames.
 - The time from the command to the first frame did not change much (20 windows: 24 ms and 26 ms, first cycle excluded).
-- In a few of the opens, single frames of our loop still took 7 to 28 ms. That is within the gaps listed above. The cause was not
-  traced; the labels are drawn in those frames.
+- In a few of the opens, single frames of our loop still took 7 to 28 ms. Those were the labels; fixed in ADR-012.
 
 ## Not tested
 
 - Any Windows build other than 26200.9457, and other GPUs.
-- A lost device while the overview is open.
-- Windows that Windows scales itself (not DPI-aware).
+- A real device loss (a simulated one is covered by a test since ADR-012).
 
 ## Alternatives
 

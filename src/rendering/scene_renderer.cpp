@@ -289,8 +289,18 @@ SceneRenderer::Label SceneRenderer::createLabel(const std::wstring& title, HICON
     IDWriteTextFormat* fmt = labelFormat_.Get();
     if (fmt) {
         const float maxText = std::max(1.f, label.w - iconSize - gap);
-        dwrite_->CreateTextLayout(title.c_str(), UINT32(title.size()), fmt, maxText, label.h, &layout);
+        dwrite_->CreateTextLayout(title.c_str(), UINT32(title.size()), fmt, 1e5f, label.h, &layout);
+        DWRITE_TEXT_METRICS full{};
+        if (layout) {
+            layout->GetMetrics(&full);
+            label.cut = full.widthIncludingTrailingWhitespace > maxText;
+            layout->SetMaxWidth(maxText);
+        }
     }
+    label.title = title;
+    label.icon = icon;
+    label.dpiScale = dpiScale;
+    label.slotW = width;
     DWRITE_TEXT_METRICS tm{};
     if (layout) layout->GetMetrics(&tm);
     const auto iconBmp = iconBitmap(icon);
@@ -317,6 +327,7 @@ SceneRenderer::Label SceneRenderer::createLabel(const std::wstring& title, HICON
     label.visual = visual(labelLayer_.Get());
     if (!label.visual) return {};
     label.visual->SetContent(surface.Get());
+    label.visual->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR);
     label.visual.As(&label.visual3);
     setOpacity(label.visual3.Get(), 0);
     return label;
@@ -327,10 +338,22 @@ void SceneRenderer::destroyLabel(Label& label) {
     label = {};
 }
 
-void SceneRenderer::placeLabel(Label& label, const Rect& card, double opacity, float gap) {
+void SceneRenderer::parkLabel(Label& label) {
+    if (label.visual && labelLayer_) labelLayer_->RemoveVisual(label.visual.Get());
+}
+
+void SceneRenderer::unparkLabel(Label& label) {
+    if (!label.visual || !labelLayer_) return;
+    setOpacity(label.visual3.Get(), 0);
+    labelLayer_->AddVisual(label.visual.Get(), FALSE, nullptr);
+}
+
+void SceneRenderer::placeLabel(Label& label, const Rect& card, const Rect& rest, double opacity, float gap) {
     if (!label.visual) return;
-    label.visual->SetOffsetX(std::round(float(card.cx()) - label.w / 2));
-    label.visual->SetOffsetY(std::round(float(card.bottom()) + gap));
+    auto snap = [](double v) { return std::round(v) - v; };
+    const double half = label.w / 2;
+    label.visual->SetOffsetX(float(card.cx() - half + snap(rest.cx() - half)));
+    label.visual->SetOffsetY(float(card.bottom() + gap + snap(rest.bottom() + gap)));
     setOpacity(label.visual3.Get(), opacity);
 }
 

@@ -1,7 +1,8 @@
 // Benchmark helper: opens N plain top-level windows of class MCBenchWindow.
-// Usage: mc_testwin.exe N [--churn MS] [--minimized]
+// Usage: mc_testwin.exe N [--churn MS] [--minimized] [--unaware]
 //   --churn MS   every MS milliseconds, close the oldest window and open a new one (stress test).
 //   --minimized  create the windows minimized (window N's restored rect is still the computed one).
+//   --unaware    not DPI-aware: Windows scales the windows itself on a monitor above 100 %.
 // Runs until all windows are closed or the process is killed.
 #include <windows.h>
 
@@ -65,6 +66,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         const std::wstring a = __wargv[i];
         if (a == L"--churn" && i + 1 < __argc) churn = _wtoi(__wargv[++i]);
         else if (a == L"--minimized") g_minimized = true;
+        else if (a == L"--unaware") SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE);  // for every window created below
     }
     WNDCLASSEXW wc{sizeof wc};
     wc.lpfnWndProc = proc;

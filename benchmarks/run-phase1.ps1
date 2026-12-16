@@ -2,6 +2,7 @@
 #   Idle      : resident instance, overlay never opened, sampled for -IdleSeconds.
 #   Windows N : mc_testwin opens N windows; MissionControl --bench runs -Cycles open/close cycles
 #               restricted to those windows (--class MCBenchWindow). Process metrics sampled every ~250 ms.
+#   Real      : -RealWindows, the same over the windows that are open. --bench-rearrange in -McArgs also drags a card around.
 #   Soak      : -SoakCycles open/close cycles with -SoakWindows windows, while mc_testwin churns windows.
 # Output (in -OutDir): frames_<N>.csv (per frame), samples_<label>.csv (per sample), summary.csv.
 param(
@@ -13,6 +14,7 @@ param(
     [int]$SoakWindows = 20,
     [string]$Build = "$PSScriptRoot\..\build\Release",
     [string]$OutDir = "$PSScriptRoot\results",
+    [switch]$RealWindows,    # one more run over the windows that happen to be open (quit MissionControl first)
     [string[]]$McArgs = @()  # extra MissionControl flags, e.g. --no-trim for A/B runs
 )
 $ErrorActionPreference = 'Stop'
@@ -78,7 +80,11 @@ function Get-FrameStats([string]$csv) {
     # What DWM really showed, from its own statistics (last row of each transition). Our loop rate says nothing about that.
     $shown = @($f | Where-Object { $_.kind -in 'enter', 'exit' -and [int]$_.refreshes -gt 0 })
     $refreshes = ($shown | Measure-Object refreshes -Sum).Sum
+    $arranging = @($f | Where-Object { $_.kind -in 'relayout', 'interaction' -and [int]$_.refreshes -gt 0 })  # --bench-rearrange
+    $arrangingRefreshes = ($arranging | Measure-Object refreshes -Sum).Sum
     [pscustomobject]@{
+        rearrange_presented_pct = if ($arrangingRefreshes) { [math]::Round(100 * ($arranging | Measure-Object presented -Sum).Sum / $arrangingRefreshes, 1) } else { '' }
+        rearrange_gap_max_ms = if ($arranging.Count) { [math]::Round(($arranging | ForEach-Object { [double]$_.present_gap_max_ms } | Measure-Object -Maximum).Maximum, 2) } else { '' }
         presented_pct = if ($refreshes) { [math]::Round(100 * ($shown | Measure-Object presented -Sum).Sum / $refreshes, 1) } else { '' }
         present_gap_max_ms = if ($shown.Count) { [math]::Round(($shown | ForEach-Object { [double]$_.present_gap_max_ms } | Measure-Object -Maximum).Maximum, 2) } else { '' }
         frames = $f.Count; refresh_ms = $refresh
@@ -107,6 +113,7 @@ function Add-Summary($label, $windows, $rows, $frames) {
         gpu_dedicated_peak_mb = ($rows | Where-Object gpu_dedicated_mb -ne '' | Measure-Object gpu_dedicated_mb -Maximum).Maximum
         gpu_shared_peak_mb = ($rows | Where-Object gpu_shared_mb -ne '' | Measure-Object gpu_shared_mb -Maximum).Maximum
         handles_end = $rows[-1].handles
+        rearrange_presented_pct = $frames.rearrange_presented_pct; rearrange_gap_max_ms = $frames.rearrange_gap_max_ms
         presented_pct = $frames.presented_pct; present_gap_max_ms = $frames.present_gap_max_ms
         frames = $frames.frames; refresh_ms = $frames.refresh_ms; fps_mean = $frames.fps_mean
         interval_mean_ms = $frames.interval_mean_ms; interval_p95_ms = $frames.interval_p95_ms
@@ -138,6 +145,15 @@ foreach ($n in $Counts) {
     $p.WaitForExit()
     Stop-Process -Id $t.Id -ErrorAction SilentlyContinue
     Add-Summary "windows_$n" $n $rows (Get-FrameStats $csv)
+}
+
+if ($RealWindows) {
+    Write-Host "open windows x $Cycles cycles"
+    $csv = "$OutDir\frames_real.csv"
+    $p = Start-Process $mc -ArgumentList (@('--bench', $Cycles, '--csv', $csv) + $McArgs) -PassThru
+    $rows = Watch-Process $p 600 'real'
+    $p.WaitForExit()
+    Add-Summary 'real' ([int](Import-Csv $csv)[0].cards) $rows (Get-FrameStats $csv)
 }
 
 if ($SoakSeconds -gt 0) { $SoakCycles = 1000000 }
