@@ -21,8 +21,11 @@ struct LayoutParams {
 // `previous` (empty, or one rect per window; an empty rect marks a new window) makes it stable:
 // cards that already had a slot keep it and new windows go into free space. A full relayout
 // happens only when that does not fit, or when closed windows freed much more room.
+//
+// `groups` (empty, or one id per window): windows with the same id (one app) share one region that holds no other window,
+// and exactly two of them are always side by side (ADR-015).
 std::vector<Rect> layoutOverview(const Rect& area, const std::vector<Rect>& windows, const LayoutParams& p,
-                                 const std::vector<Rect>& previous = {});
+                                 const std::vector<Rect>& previous = {}, const std::vector<int>& groups = {});
 
 // Rearranging by hand (ADR-012). The place around each card: its slot and label grown halfway into the free space around
 // it. Places never overlap, so a point belongs to at most one.

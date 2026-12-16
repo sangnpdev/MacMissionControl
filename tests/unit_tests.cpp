@@ -256,6 +256,85 @@ TEST(layout_spacing_between_cards) {
             CHECK(!scaled(out[i], 1.0).intersects(Rect{out[j].x - p.spacing + 1e-6, out[j].y - p.spacing + 1e-6, out[j].w + 2 * p.spacing - 2e-6, out[j].h + 2 * p.spacing - 2e-6}));
 }
 
+// ---------- Windows of one app together (ADR-015) ----------
+static Rect boundsOfGroup(const std::vector<Rect>& r, const std::vector<int>& g, int id) {
+    double x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (std::size_t i = 0; i < r.size(); ++i)
+        if (g[i] == id) { x0 = std::min(x0, r[i].x); y0 = std::min(y0, r[i].y); x1 = std::max(x1, r[i].right()); y1 = std::max(y1, r[i].bottom()); }
+    return {x0, y0, x1 - x0, y1 - y0};
+}
+
+static void checkGrouped(const Rect& area, const std::vector<Rect>& out, const std::vector<int>& g, const LayoutParams& p) {
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        CHECK(!out[i].empty());
+        CHECK(out[i].x >= area.x + p.padding - 1e-6 && out[i].right() <= area.right() - p.padding + 1e-6);
+        CHECK(out[i].y >= area.y + p.padding - 1e-6 && out[i].bottom() + p.labelHeight <= area.bottom() - p.padding + 1e-6);
+        for (std::size_t j = 0; j < out.size(); ++j) {
+            if (i != j) CHECK((!Rect{out[i].x, out[i].y, out[i].w, out[i].h + p.labelHeight}.intersects(out[j])));
+            if (g[i] != g[j]) CHECK(!boundsOfGroup(out, g, g[i]).intersects(out[j]));  // nothing of another app in between
+        }
+    }
+}
+
+TEST(layout_keeps_windows_of_one_app_together) {
+    LayoutParams p;
+    p.labelHeight = 30;
+    for (const Rect& area : {Rect{0, 0, 1920, 1080}, Rect{0, 140, 2880, 1600}, Rect{-1080, 0, 1080, 1920}})
+        for (int n : {2, 3, 5, 9, 17, 30})
+            for (int apps : {1, 2, 4, 7}) {
+                const auto in = mixedWindows(n);
+                std::vector<int> g;
+                for (int i = 0; i < n; ++i) g.push_back(i * 5 % apps);  // the windows of an app are far apart on the desktop
+                const auto out = layoutOverview(area, in, p, {}, g);
+                checkGrouped(area, out, g, p);
+                CHECK(out == layoutOverview(area, in, p, {}, g));
+            }
+}
+
+TEST(layout_puts_two_windows_of_one_app_side_by_side) {
+    LayoutParams p;
+    p.labelHeight = 30;
+    for (const Rect& area : {Rect{0, 0, 1920, 1080}, Rect{0, 140, 2880, 1600}, Rect{-1080, 0, 1080, 1920}})
+        for (int n : {2, 4, 8, 17}) {
+            std::vector<Rect> in;  // the two are one above the other or far apart on the desktop, other apps around
+            for (int i = 0; i < n; ++i) in.push_back({double(i % 2) * 900, double(i / 2) * 130, 1200.0 - i % 3 * 300, 750.0 - i % 4 * 120});
+            std::vector<int> g;
+            for (int i = 0; i < n; ++i) g.push_back(i % ((n + 1) / 2));  // i and i + n/2 are one app
+            const auto out = layoutOverview(area, in, p, {}, g);
+            checkGrouped(area, out, g, p);
+            for (std::size_t i = 0; i < in.size(); ++i)
+                for (std::size_t j = i + 1; j < in.size(); ++j) {
+                    if (g[i] != g[j]) continue;
+                    CHECK_NEAR(out[i].cy(), out[j].cy(), 1e-6);
+                    const double gap = std::max(out[j].x - out[i].right(), out[i].x - out[j].right());
+                    CHECK(gap >= p.spacing - 1e-6 && gap < std::max(out[i].w, out[j].w));
+                }
+        }
+}
+
+TEST(layout_without_shared_apps_is_unchanged) {
+    const auto in = mixedWindows(11);
+    std::vector<int> g;
+    for (int i = 0; i < 11; ++i) g.push_back(i);
+    CHECK(layoutOverview({0, 0, 1920, 1080}, in, {}, {}, g) == layoutOverview({0, 0, 1920, 1080}, in, {}));
+}
+
+TEST(layout_new_window_goes_next_to_its_app) {
+    LayoutParams p;
+    p.labelHeight = 30;
+    const Rect area{0, 0, 1920, 1080};
+    auto in = mixedWindows(6);
+    std::vector<int> g{0, 1, 2, 3, 4, 5};
+    auto prev = layoutOverview(area, in, p, {}, g);
+    in.push_back({100, 100, 400, 300});
+    prev.push_back({});
+    g.push_back(0);
+    checkGrouped(area, layoutOverview(area, in, p, prev, g), g, p);
+    p.arranged = true;  // the user's own arrangement is stronger
+    const auto out = layoutOverview(area, in, p, prev, g);
+    for (std::size_t i = 0; i < 6; ++i) CHECK(out[i] == prev[i]);
+}
+
 // ---------- Traffic lights ----------
 TEST(traffic_lights_geometry_and_hit_test) {
     const Rect card{100, 100, 400, 300};

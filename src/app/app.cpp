@@ -35,7 +35,9 @@ constexpr int kHotkeyId = 1, kHotkeyBridgeWin = 2, kHotkeyBridge = 3, kHotkeyApp
 // Lower-case full path of the process that owns `h` ("" when it cannot be read, e.g. an elevated process).
 std::wstring exePathOfWindow(HWND h) {
     DWORD pid = 0;
-    GetWindowThreadProcessId(h, &pid);
+    // The frame of a UWP app belongs to ApplicationFrameHost.exe, the same for all of them; the app is the process of its CoreWindow.
+    const HWND core = FindWindowExW(h, nullptr, L"Windows.UI.Core.CoreWindow", nullptr);
+    GetWindowThreadProcessId(core ? core : h, &pid);
     std::wstring path;
     if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
         wchar_t buf[MAX_PATH * 2];
@@ -521,15 +523,20 @@ std::vector<CardTarget> App::plan() {
         LayoutParams lp = layoutFor(windows_[idx.front()], area);
         std::vector<Rect> rects;
         std::vector<Rect> prev;
+        std::vector<int> groups;                // windows of one app stay together (ADR-015)
+        std::map<std::wstring, int> groupOf;
         for (auto i : idx) {
             rects.push_back(windows_[i].bounds);
+            const std::wstring exe = exePathOfWindow(windows_[i].hwnd);
+            // Unknown app, or a suspended UWP app (only its frame is there): on its own.
+            groups.push_back(exe.empty() || exe.ends_with(L"\\applicationframehost.exe") ? -1 - int(i) : groupOf.try_emplace(exe, int(groupOf.size())).first->second);
             Rect before;
             const auto user = userSlots_.find(windows_[i].hwnd);
             if (user != userSlots_.end() && appFilter_.empty()) { before = user->second; lp.arranged = true; }
             if (const auto it = lastSlots_.find(windows_[i].hwnd); it != lastSlots_.end()) before = it->second;
             prev.push_back(before);
         }
-        const auto out = layoutOverview(area, rects, lp, prev);
+        const auto out = layoutOverview(area, rects, lp, prev, groups);
         for (std::size_t k = 0; k < idx.size(); ++k) slots_[idx[k]] = out[k];
     }
     lastSlots_.clear();

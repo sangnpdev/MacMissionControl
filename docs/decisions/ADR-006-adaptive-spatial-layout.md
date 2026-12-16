@@ -29,7 +29,7 @@ changed shape, the area changed, or closed windows would let cards grow by more 
 Existing animation is unchanged: `relayout` retargets every card with `springTo` from its current
 state, so moved cards glide and unchanged cards do not move.
 
-Rearranging by hand: ADR-012.
+Rearranging by hand: ADR-012. Windows of one app together: ADR-015.
 
 ## Alternatives
 

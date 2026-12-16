@@ -13,7 +13,9 @@ using Idx = std::vector<std::size_t>;
 struct Ctx {
     const std::vector<Rect>& win;
     const LayoutParams& p;
-    std::vector<Rect> cells;     // leaf regions, one per window
+    std::vector<Rect> cells;     // leaf regions, one per item of `win`
+    std::vector<Rect> home{};    // center of each window's group (w = h = 0); its own center without groups
+    std::vector<int> group{};    // one id per window, unique without groups
 };
 
 Rect sizeOf(const Rect& r) { return {0, 0, std::max(r.w, 1.0), std::max(r.h, 1.0)}; }
@@ -27,14 +29,22 @@ void readingOrder(const std::vector<Rect>& win, Idx& v) {
     });
 }
 
-// Sort along one axis by original position, ties by the other axis, then index (deterministic).
-void sortAlong(const std::vector<Rect>& win, Idx& v, int axis) {
+// Sort along one axis by original position, ties by the other axis, then index (deterministic). Groups stay together,
+// ordered by their common center.
+void sortAlong(const Ctx& c, Idx& v, int axis) {
+    auto compare = [axis](const Rect& a, const Rect& b) {
+        const double pa = axis == 0 ? a.cx() : a.cy(), pb = axis == 0 ? b.cx() : b.cy();
+        if (pa != pb) return pa < pb ? -1 : 1;
+        const double qa = axis == 0 ? a.cy() : a.cx(), qb = axis == 0 ? b.cy() : b.cx();
+        return qa == qb ? 0 : qa < qb ? -1 : 1;
+    };
     std::stable_sort(v.begin(), v.end(), [&](std::size_t a, std::size_t b) {
-        const Rect &ra = win[a], &rb = win[b];
-        const double pa = axis == 0 ? ra.cx() : ra.cy(), pb = axis == 0 ? rb.cx() : rb.cy();
-        if (pa != pb) return pa < pb;
-        const double qa = axis == 0 ? ra.cy() : ra.cx(), qb = axis == 0 ? rb.cy() : rb.cx();
-        return qa != qb ? qa < qb : a < b;
+        if (c.group[a] != c.group[b]) {
+            const int byHome = compare(c.home[a], c.home[b]);
+            return byHome != 0 ? byHome < 0 : c.group[a] < c.group[b];
+        }
+        const int own = compare(c.win[a], c.win[b]);
+        return own != 0 ? own < 0 : a < b;
     });
 }
 
@@ -74,6 +84,7 @@ double fitScale(const Ctx& c, Idx idx, double W, double H) {
 // Recursive binary partition (guillotine cuts). Each cut sorts the windows along one axis by their
 // original position, so neighbours on the real desktop stay neighbours, and gives each side a share
 // of the region chosen so both can reach the same scale. Axis and cut index maximise that scale. Cells are disjoint by construction, so cards cannot overlap.
+// A cut never goes through a group while the region holds more than one.
 void partition(Ctx& c, Idx idx, const Rect& region) {
     if (idx.size() == 1) { c.cells[idx[0]] = region; return; }
     const std::size_t n = idx.size();
@@ -84,8 +95,10 @@ void partition(Ctx& c, Idx idx, const Rect& region) {
 
     const int axes[2] = {region.w >= region.h ? 0 : 1, region.w >= region.h ? 1 : 0};  // longer side first
     for (int axis : axes) {
-        sortAlong(c.win, idx, axis);
+        sortAlong(c, idx, axis);
+        const bool oneGroup = c.group[idx.front()] == c.group[idx.back()];
         for (std::size_t k = 1; k < n; ++k) {
+            if (!oneGroup && c.group[idx[k - 1]] == c.group[idx[k]]) continue;
             const Idx left(idx.begin(), idx.begin() + k), right(idx.begin() + k, idx.end());
             // Cut position f: bisect until both sides can reach the same scale (left grows with f,
             // right shrinks), so no side is squeezed into a thin strip.
@@ -103,7 +116,7 @@ void partition(Ctx& c, Idx idx, const Rect& region) {
             }
         }
     }
-    sortAlong(c.win, idx, bestAxis);
+    sortAlong(c, idx, bestAxis);
     Rect a = region, b = region;
     if (bestAxis == 0) { a.w = region.w * bestF; b.x = region.x + a.w; b.w = region.w - a.w; }
     else               { a.h = region.h * bestF; b.y = region.y + a.h; b.h = region.h - a.h; }
@@ -111,18 +124,71 @@ void partition(Ctx& c, Idx idx, const Rect& region) {
     partition(c, Idx(idx.begin() + bestK, idx.end()), b);
 }
 
-// Full layout from scratch.
-std::vector<Rect> layoutFresh(const Rect& inner, const std::vector<Rect>& windows, const LayoutParams& p) {
+// Disjoint cells, one per window.
+std::vector<Rect> cellsFor(const Rect& region, const std::vector<Rect>& windows, const LayoutParams& p, const std::vector<int>& group) {
     const std::size_t n = windows.size();
-    Ctx c{windows, p, std::vector<Rect>(n)};
-    Idx all(n);
+    // Exactly two windows of one app are laid out as one wide window and split afterwards, so they are always side by side.
+    std::vector<Rect> items;
+    std::vector<Idx> members;  // of each item, left to right
+    Ctx c{items, p, {}};
+    for (std::size_t i = 0; i < n; ++i) {
+        Idx mates;
+        double x = 0.0, y = 0.0;
+        for (std::size_t j = 0; j < n; ++j)
+            if (group[j] == group[i]) { mates.push_back(j); x += windows[j].cx(); y += windows[j].cy(); }
+        const double count = double(mates.size());
+        const Rect home{x / count, y / count, 0, 0};
+        if (mates.size() == 2) {
+            if (i != mates[0]) continue;
+            const Rect a = sizeOf(windows[mates[0]]), b = sizeOf(windows[mates[1]]);
+            const double w = a.w + b.w, h = std::max(a.h, b.h);
+            if (windows[mates[1]].cx() < windows[mates[0]].cx()) std::swap(mates[0], mates[1]);
+            items.push_back({home.x - w / 2, home.y - h / 2, w, h});
+            members.push_back(mates);
+        } else {
+            items.push_back(windows[i]);
+            members.push_back({i});
+        }
+        c.home.push_back(home);
+        c.group.push_back(group[i]);
+    }
+    c.cells.resize(items.size());
+    Idx all(items.size());
     std::iota(all.begin(), all.end(), std::size_t{0});
+    partition(c, all, region);
+
+    std::vector<Rect> cells(n);
+    for (std::size_t k = 0; k < items.size(); ++k) {
+        Rect cell = c.cells[k];
+        if (members[k].size() == 2) {
+            // No wider than the two need, so they stay next to each other instead of in the middle of each half.
+            const double sc = std::min((cell.h - p.spacing - p.labelHeight) / items[k].h, p.maxScale);
+            const double w = std::min(cell.w, std::max(sc, 0.0) * items[k].w + 2 * p.spacing);
+            cell = {cell.cx() - w / 2, cell.y, w, cell.h};
+            const double wl = sizeOf(windows[members[k][0]]).w, left = p.spacing + std::max(0.0, w - 2 * p.spacing) * wl / items[k].w;
+            const double cut = std::clamp(left, w * 0.1, w * 0.9);
+            cells[members[k][1]] = {cell.x + cut, cell.y, w - cut, cell.h};
+            cell.w = cut;
+        }
+        cells[members[k][0]] = cell;
+    }
+    return cells;
+}
+
+// Full layout from scratch.
+std::vector<Rect> layoutFresh(const Rect& inner, const std::vector<Rect>& windows, const LayoutParams& p, const std::vector<int>& groups) {
+    const std::size_t n = windows.size();
+    std::vector<int> group = groups;
+    if (group.size() != n) {
+        group.resize(n);
+        std::iota(group.begin(), group.end(), 0);
+    }
     // Cells cover the inner area grown by half a gap; insetting each card by half a gap keeps the margin.
-    partition(c, all, {inner.x - p.spacing / 2, inner.y - p.spacing / 2, inner.w + p.spacing, inner.h + p.spacing});
+    const auto cells = cellsFor({inner.x - p.spacing / 2, inner.y - p.spacing / 2, inner.w + p.spacing, inner.h + p.spacing}, windows, p, group);
 
     std::vector<double> scale(n);
     for (std::size_t i = 0; i < n; ++i) {
-        const Rect s = sizeOf(windows[i]), &cell = c.cells[i];
+        const Rect s = sizeOf(windows[i]), &cell = cells[i];
         // shortcut: a cell too small for gap + label falls back to 20% of itself (gap shrinks there), upgrade if 100+ windows matter.
         const double availW = std::max(cell.w - p.spacing, cell.w * 0.2);
         const double availH = std::max(cell.h - p.spacing - p.labelHeight, cell.h * 0.2);
@@ -134,7 +200,7 @@ std::vector<Rect> layoutFresh(const Rect& inner, const std::vector<Rect>& window
     const double cap = sorted[n / 2] * 1.5;
     std::vector<Rect> out(n);
     for (std::size_t i = 0; i < n; ++i) {
-        const Rect s = sizeOf(windows[i]), &cell = c.cells[i];
+        const Rect s = sizeOf(windows[i]), &cell = cells[i];
         const double sc = std::min(scale[i], cap);
         const double w = s.w * sc, h = s.h * sc;
         out[i] = {cell.cx() - w / 2, cell.cy() - (h + p.labelHeight) / 2, w, h};
@@ -173,8 +239,12 @@ std::vector<Rect> freeRects(const Rect& inner, const std::vector<Rect>& blocked)
 // (nullopt) when that would look clearly worse than a fresh layout.
 std::optional<std::vector<Rect>> keepPrevious(const Rect& inner, const std::vector<Rect>& windows,
                                               const std::vector<Rect>& previous, const std::vector<Rect>& fresh,
-                                              const LayoutParams& p) {
+                                              const LayoutParams& p, const std::vector<int>& groups) {
     const std::size_t n = windows.size();
+    // A new window belongs next to the others of its app, and free space can be anywhere. With one app everything is next to it.
+    if (!p.arranged && groups.size() == n && std::any_of(groups.begin(), groups.end(), [&](int g) { return g != groups[0]; }))
+        for (std::size_t i = 0; i < n; ++i)
+            if (previous[i].empty() && std::count(groups.begin(), groups.end(), groups[i]) > 1) return std::nullopt;
     Idx added;
     std::size_t kept = 0;
     double keptScale = 0.0, freshScale = 0.0;
@@ -228,14 +298,14 @@ std::optional<std::vector<Rect>> keepPrevious(const Rect& inner, const std::vect
 }  // namespace
 
 std::vector<Rect> layoutOverview(const Rect& area, const std::vector<Rect>& windows, const LayoutParams& p,
-                                 const std::vector<Rect>& previous) {
+                                 const std::vector<Rect>& previous, const std::vector<int>& groups) {
     const std::size_t n = windows.size();
     if (n == 0) return {};
     const Rect inner{area.x + p.padding, area.y + p.padding, area.w - 2 * p.padding, area.h - 2 * p.padding};
     if (inner.empty()) return std::vector<Rect>(n);
-    auto fresh = layoutFresh(inner, windows, p);
+    auto fresh = layoutFresh(inner, windows, p, groups);
     if (previous.size() == n)
-        if (auto kept = keepPrevious(inner, windows, previous, fresh, p)) return std::move(*kept);
+        if (auto kept = keepPrevious(inner, windows, previous, fresh, p, groups)) return std::move(*kept);
     return fresh;
 }
 
