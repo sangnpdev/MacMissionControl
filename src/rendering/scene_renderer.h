@@ -43,6 +43,7 @@ struct StripContent {
     Rect plus;                       // empty = no button
     std::vector<Rect> closes;        // "remove desktop" buttons, one per tile (empty = none)
     int hot = -1;                    // tile under the mouse: shows its close button
+    int drop = -1;                   // tile a dragged card would go to: highlighted
     int current = -1;
     float dpiScale = 1.0f;
     bool operator==(const StripContent&) const = default;
@@ -63,7 +64,7 @@ public:
 
     // Static content; each call is cheap when its inputs did not change.
     void setBackdrops(const std::vector<BackdropSpec>& specs, const BackdropStyle& style);
-    void setStrip(const StripContent& strip);  // a change of `hot` or `current` alone does not redraw
+    void setStrip(const StripContent& strip);  // a change of `hot`, `drop` or `current` alone does not redraw
     // Close button of the hovered card (overlay coordinates; empty = hidden), brighter while the mouse is on it.
     void setCardClose(const Rect& r, float dpiScale, bool over);
     Label createLabel(const std::wstring& title, HICON icon, float width, float height, float dpiScale);
@@ -128,8 +129,8 @@ private:
     StripContent strip_;
     ComPtr<ID2D1Bitmap1> stripPreview_;  // wallpaper at tile size
     std::wstring stripPreviewPath_;
-    ComPtr<IDCompositionVisual2> stripVisual_, stripRing_, stripClose_;
-    ComPtr<IDCompositionVisual3> stripVisual3_, stripClose3_;
+    ComPtr<IDCompositionVisual2> stripVisual_, stripRing_, stripClose_, stripDrop_;
+    ComPtr<IDCompositionVisual3> stripVisual3_, stripClose3_, stripDrop3_;
     ComPtr<IDCompositionVisual2> cardClose_;   // built on first use, rebuilt when its size changes
     ComPtr<IDCompositionVisual3> cardClose3_;
     UINT cardCloseSize_ = 0;

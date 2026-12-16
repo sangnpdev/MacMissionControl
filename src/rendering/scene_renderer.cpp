@@ -66,7 +66,7 @@ void SceneRenderer::reset() {
     labelFormat_.Reset();
     focus_.Reset(); focus3_.Reset(); focusRaster_ = {};
     traffic_.Reset(); traffic3_.Reset(); trafficRaster_ = {}; trafficHot_ = -2;
-    stripVisual_.Reset(); stripVisual3_.Reset(); stripRing_.Reset(); stripClose_.Reset(); stripClose3_.Reset(); strip_ = {};
+    stripVisual_.Reset(); stripVisual3_.Reset(); stripRing_.Reset(); stripClose_.Reset(); stripClose3_.Reset(); stripDrop_.Reset(); stripDrop3_.Reset(); strip_ = {};
     stripPreview_.Reset();
     cardClose_.Reset(); cardClose3_.Reset(); cardCloseSize_ = 0;
     backdropLayer_.Reset(); focusLayer_.Reset(); labelLayer_.Reset(); trafficLayer_.Reset(); stripLayer_.Reset(); root_.Reset();
@@ -431,8 +431,9 @@ void SceneRenderer::setStrip(const StripContent& s) {
     if (!device_) return;
     StripContent same = s;
     same.hot = strip_.hot;
+    same.drop = strip_.drop;
     same.current = strip_.current;
-    if (same == strip_ && stripVisual_) {  // hover or desktop switch: only the close button and the ring move, no re-raster
+    if (same == strip_ && stripVisual_) {  // hover, drag or desktop switch: only the close button and the rings move, no re-raster
         strip_ = s;
         placeStripClose();
         return;
@@ -441,7 +442,8 @@ void SceneRenderer::setStrip(const StripContent& s) {
     if (stripVisual_) stripLayer_->RemoveVisual(stripVisual_.Get());
     if (stripRing_) stripLayer_->RemoveVisual(stripRing_.Get());
     if (stripClose_) stripLayer_->RemoveVisual(stripClose_.Get());
-    stripVisual_.Reset(); stripVisual3_.Reset(); stripRing_.Reset(); stripClose_.Reset(); stripClose3_.Reset();
+    if (stripDrop_) stripLayer_->RemoveVisual(stripDrop_.Get());
+    stripVisual_.Reset(); stripVisual3_.Reset(); stripRing_.Reset(); stripClose_.Reset(); stripClose3_.Reset(); stripDrop_.Reset(); stripDrop3_.Reset();
     if (s.band.empty() || s.tiles.empty()) return;
 
     const float d = s.dpiScale, radius = 8.f * d;
@@ -521,6 +523,13 @@ void SceneRenderer::setStrip(const StripContent& s) {
     if (!stripRing_) return;
     stripRing_->SetContent(ringSurface.Get());
     stripRing_->SetOffsetY(float(t0.y) - stripRingPad_);
+    stripDrop_ = visual(stripLayer_.Get());  // same ring, on the tile a dragged card would go to
+    if (stripDrop_) {
+        stripDrop_->SetContent(ringSurface.Get());
+        stripDrop_->SetOffsetY(float(t0.y) - stripRingPad_);
+        stripDrop_.As(&stripDrop3_);
+        placeStripClose();
+    }
 
     // Close button: one visual, moved to the hovered tile (macOS style: dark disc with a light cross).
     if (s.closes.empty()) return;
@@ -547,6 +556,11 @@ void SceneRenderer::setStrip(const StripContent& s) {
 }
 
 void SceneRenderer::placeStripClose() {
+    if (stripDrop_ && stripDrop3_) {
+        const bool drop = strip_.drop >= 0 && strip_.drop < int(strip_.tiles.size());
+        stripDrop3_->SetVisible(drop);
+        if (drop) stripDrop_->SetOffsetX(float(strip_.tiles[strip_.drop].x) - stripRingPad_);
+    }
     if (!stripClose_ || !stripClose3_) return;
     const bool show = strip_.hot >= 0 && strip_.hot < int(strip_.closes.size());
     stripClose3_->SetVisible(show);

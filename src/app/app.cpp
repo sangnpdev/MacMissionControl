@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstdio>
 #include <map>
+#include <thread>
 #include <utility>
 
 #include "app/autostart.h"
@@ -45,7 +46,8 @@ std::wstring exePathOfWindow(HWND h) {
     for (auto& c : path) c = wchar_t(towlower(c));
     return path;
 }
-constexpr UINT_PTR kTimerBenchOpen = 1, kTimerBenchClose = 2, kTimerRefresh = 3, kTimerScrubEnd = 4, kTimerSwipeLock = 5, kTimerExitSwitch = 6;
+constexpr UINT_PTR kTimerBenchOpen = 1, kTimerBenchClose = 2, kTimerRefresh = 3, kTimerScrubEnd = 4, kTimerSwipeLock = 5, kTimerExitSwitch = 6, kTimerMove = 7;
+constexpr UINT kMoveTimeoutMs = 1000;   // Explorer does not answer: give up on the move
 constexpr double kScrubTravel = 600.0;  // wheel units for a full scrub (5 mouse-wheel notches)
 constexpr int kSwipeThreshold = 240;    // horizontal wheel units for one desktop step
 App* g_app = nullptr;  // single instance; needed by the WinEvent callback
@@ -257,6 +259,7 @@ void App::refreshWindows() {
     const int dir = GetTickCount64() < slideUntil_ ? slideDir_ : 0;
     log::write("windows changed while open: %zu now, slide %d", windows_.size(), dir);
     comp_.relayout(plan(), dir);
+    if (drag_ && std::none_of(windows_.begin(), windows_.end(), [&](const WindowInfo& w) { return w.hwnd == drag_; })) endDrag(false);
 }
 
 EdgePoc::Rules App::overlayRules() const {
@@ -393,6 +396,7 @@ StripContent App::stripContent() {
     s.plus = stripLayout_.plus;
     s.closes = stripLayout_.closes;
     s.hot = stripHot_ < int(s.closes.size()) ? stripHot_ : -1;
+    s.drop = dropTile_;
     s.current = desktopState_->current;
     s.dpiScale = d;
     for (int i = 0; i < int(desktopState_->desktops.size()); ++i) s.names.push_back(desktopState_->displayName(i));
@@ -478,6 +482,75 @@ void App::setFocus(HWND hwnd) {
     if (hwnd == focus_) return;
     focus_ = hwnd;
     comp_.focus(hwnd);
+}
+
+bool App::dragAvailable() const {
+    return cfg_.moveBetweenDesktops && !moveBroken_ && !moving_ && windowMoveSupported() && desktopState_ && desktopState_->current >= 0 &&
+           stripLayout_.tiles.size() >= 2;
+}
+
+void App::dragTo(double x, double y) {
+    if (!drag_) {
+        drag_ = pressed_;
+        log::write("drag: start %p", static_cast<void*>(drag_));
+        setFocus(nullptr);
+        setTrafficHot(-1);
+        updateCardClose(-1, -1);
+    }
+    int tile = stripTileAt(x, y);
+    if (desktopState_ && tile == desktopState_->current) tile = -1;  // already there
+    if (tile != dropTile_ || stripHot_ != -1) {
+        dropTile_ = tile;
+        stripHot_ = -1;
+        comp_.setStrip(stripContent());
+    }
+    for (std::size_t i = 0; i < windows_.size(); ++i) {
+        if (windows_[i].hwnd != drag_ || stripLayout_.tiles.empty()) continue;
+        const Rect& s = slots_[i];
+        comp_.drag(drag_, dragRect(s, std::clamp((pressAt_.x - s.x) / s.w, 0.0, 1.0), std::clamp((pressAt_.y - s.y) / s.h, 0.0, 1.0), x, y,
+                                   stripLayout_.band, stripLayout_.tiles.front()));
+    }
+}
+
+void App::endDrag(bool drop) {
+    const HWND card = std::exchange(drag_, nullptr);
+    pressed_ = nullptr;
+    const int tile = std::exchange(dropTile_, -1);
+    if (GetCapture() == overlay_) ReleaseCapture();
+    if (!card) return;
+    if (state_ == State::Open || state_ == State::Opening) comp_.setStrip(stripContent());
+    const auto state = drop && tile >= 0 ? desktops_.read() : std::nullopt;
+    if (!state || !desktopState_ || tile >= int(desktopState_->desktops.size())) {
+        comp_.drag(nullptr, {});  // springs back to its slot
+        return;
+    }
+    log::write("drag: drop %p on desktop %d", static_cast<void*>(card), tile);
+    moving_ = card;  // the card stays where it was dropped until the answer comes
+    SetTimer(overlay_, kTimerMove, kMoveTimeoutMs, nullptr);
+    // Detached on purpose: if Explorer hangs, the call cannot be cancelled and the overlay must not wait for it.
+    // It holds copies only, never `this`.
+    std::thread([overlay = overlay_, token = ++moveToken_, card, target = desktopState_->desktops[tile].id, state = *state] {
+        const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const MoveResult r = SUCCEEDED(co) ? moveWindowToDesktop(card, target, state) : MoveResult::Refused;
+        if (SUCCEEDED(co)) CoUninitialize();
+        PostMessageW(overlay, kMsgMoveDone, WPARAM(r), token);
+    }).detach();
+}
+
+void App::moveDone(MoveResult r) {
+    KillTimer(overlay_, kTimerMove);
+    ++moveToken_;
+    const HWND card = std::exchange(moving_, nullptr);
+    if (r == MoveResult::Broken) {
+        moveBroken_ = true;
+        log::write("drag: moving windows between desktops is off until the app restarts");
+    }
+    if (r == MoveResult::Moved) {
+        refreshWindows();  // it is on another desktop now: its card goes
+        if (previous_ == card) previous_ = topWindow();  // activating the moved window would switch desktops
+    }
+    // Not moved, or moved and still listed: back to its slot. No card left: this does nothing visible.
+    if (state_ == State::Open || state_ == State::Opening) comp_.drag(nullptr, {});
 }
 
 void App::quickLook(HWND hwnd) {
@@ -577,6 +650,7 @@ void App::open() {
     auto cards = plan();
     focus_ = quickLook_ = nullptr;
     exitAfterSwitch_ = false;
+    pressed_ = drag_ = nullptr;
     scrubbing_ = false;
 
     SetWindowPos(overlay_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
@@ -591,6 +665,7 @@ void App::close(HWND selected, const char* reason, bool fromGesture) {
     if (state_ == State::Idle || state_ == State::Closing) return;
     log::write("close: %s, selected %p", reason, static_cast<void*>(selected));
     state_ = State::Closing;
+    endDrag(false);
     quickLook_ = nullptr;
     exitAfterSwitch_ = false;
     KillTimer(overlay_, kTimerExitSwitch);
@@ -612,7 +687,7 @@ void App::close(HWND selected, const char* reason, bool fromGesture) {
 // fingers directly; when the input stops, the tracker's velocity decides close vs. stay.
 void App::onScroll(int delta) {
     // Opening too: while windows keep appearing the entrance can keep running, and the gesture must still work.
-    if (state_ != State::Open && state_ != State::Opening) return;
+    if ((state_ != State::Open && state_ != State::Opening) || drag_ || moving_) return;
     // QPC-based clock: GetTickCount64's ~16 ms steps are too coarse for a velocity estimate.
     const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     if (!scrubbing_) {
@@ -641,7 +716,7 @@ void App::endScroll() {
 
 // Horizontal scroll switches desktops: one step per swipe, then a short lockout.
 void App::onHScroll(int delta) {
-    if ((state_ != State::Open && state_ != State::Opening) || !desktopState_) return;
+    if ((state_ != State::Open && state_ != State::Opening) || !desktopState_ || drag_ || moving_) return;
     SetTimer(overlay_, kTimerSwipeLock, 300, nullptr);  // gesture ends after 300 ms without input
     if (swipeLocked_) return;
     hAccum_ += delta;
@@ -774,6 +849,10 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_KEYDOWN: {
         const bool ctrl = GetKeyState(VK_CONTROL) < 0;
+        if (drag_) {
+            if (wp == VK_ESCAPE) endDrag(false);
+            return 0;
+        }
         if (wp == VK_ESCAPE && quickLook_) quickLook(nullptr);
         else if (wp == VK_ESCAPE) close(previous_, "esc");
         else if (wp == VK_RETURN) close(focus_ ? focus_ : previous_, "enter");
@@ -804,6 +883,11 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         const POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         if (pt.x == lastMouse_.x && pt.y == lastMouse_.y) return 0;
         lastMouse_ = pt;
+        if (pressed_ && !drag_ && (std::abs(pt.x - pressAt_.x) > GetSystemMetrics(SM_CXDRAG) || std::abs(pt.y - pressAt_.y) > GetSystemMetrics(SM_CYDRAG)) &&
+            dragAvailable())
+            dragTo(pt.x, pt.y);
+        else if (drag_) dragTo(pt.x, pt.y);
+        if (drag_) return 0;
         if (const int hot = stripTileAt(pt.x, pt.y); hot != stripHot_) {
             stripHot_ = hot;
             comp_.setStrip(stripContent());
@@ -848,7 +932,28 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         else if (wp == kDesktopPrev) requestDesktop(desktopState_->current - 1);
         else if (wp >= 1 && wp <= 64) requestDesktop(int(wp) - 1);
         return 0;
+    case WM_LBUTTONDOWN: {
+        if ((state_ != State::Open && state_ != State::Opening) || quickLook_ || moving_) return 0;
+        const double x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        const int i = !cardClose_.empty() && cardClose_.contains(x, y) ? -1 : cardAt(x, y);
+        if (i < 0) return 0;
+        pressed_ = windows_[i].hwnd;
+        pressAt_ = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        SetCapture(overlay_);
+        return 0;
+    }
+    case WM_CAPTURECHANGED:
+        if (drag_) endDrag(false);
+        pressed_ = nullptr;
+        return 0;
+    case kMsgMoveDone:
+        if (moving_ && lp == moveToken_) moveDone(static_cast<MoveResult>(wp));
+        return 0;
     case WM_LBUTTONUP: {
+        const bool dragged = drag_ != nullptr;
+        if (dragged) dragTo(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));  // the tile under the mouse now
+        endDrag(true);
+        if (dragged) return 0;
         if (state_ != State::Open && state_ != State::Opening) return 0;
         const double x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         if (quickLook_) {
@@ -920,6 +1025,10 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == kTimerBenchClose) close(previous_, "bench");
         if (wp == kTimerRefresh) refreshWindows();
         if (wp == kTimerScrubEnd) endScroll();
+        if (wp == kTimerMove && moving_) {
+            log::write("drag: no answer from the shell after %u ms", kMoveTimeoutMs);
+            moveDone(MoveResult::Broken);
+        }
         if (wp == kTimerExitSwitch && exitAfterSwitch_) {
             refreshWindows();
             // Never previous_: it is on the desktop just left, and activating it would switch back.

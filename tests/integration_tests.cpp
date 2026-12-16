@@ -336,7 +336,9 @@ TEST(reduced_motion_and_quick_look_place_the_card) {
                                          ws[0].title, nullptr, 1.0f, 30.0f}};
     CompositorThread comp;
     comp.start(dest, 1200, 800, cfg, dest);
-    comp.enter(cards, {}, {}, true);
+    // An opaque backdrop: the overlay is transparent, and the real window behind it has the probed color too.
+    comp.enter(cards, {{{0, 0, 1200, 800}, L"", 0}}, {}, true);
+    pump(800);
     CHECK(shows(900, 610));   // in the slot, below the centered caption text
     CHECK(!shows(120, 130));  // not where the real window is
     comp.quickLook(ws[0].hwnd, {300, 100, 600, 450});
@@ -344,6 +346,11 @@ TEST(reduced_motion_and_quick_look_place_the_card) {
     comp.quickLook(nullptr, {});
     CHECK(shows(900, 610));
     CHECK(!shows(330, 500));
+    auto leftSlot = [&] { pump(300); return !shows(900, 610); };
+    comp.drag(ws[0].hwnd, {300, 100, 200, 150});
+    CHECK(leftSlot());
+    comp.drag(nullptr, {});
+    CHECK(shows(900, 610));  // not dropped on a desktop: back in the slot
     comp.stop();
     DestroyWindow(dest);
 }

@@ -79,9 +79,37 @@ try {
     Start-Sleep -Milliseconds 1000; Shot '6-home'
     Write-Host 'overview switched to the new desktop and back'
 
-    # A click on a desktop tile goes there and leaves the overview. Posted to the overlay only.
+    # Drag a card: released outside the strip it goes back, released on the other desktop's tile its window moves there.
+    # --class limits the overview to our own test windows. A press that hits no card is cancelled, never released.
     $ov = [Kb]::FindWindow('MissionControlOverlay', [NullString]::Value)
+    function Mouse([uint32]$m, [int]$x, [int]$y, [int]$buttons = 1) {
+        [Kb]::PostMessage($ov, $m, [IntPtr]$buttons, [IntPtr](($y -shl 16) -bor ($x -band 0xFFFF))) | Out-Null; Start-Sleep -Milliseconds 15
+    }
+    function LogCount([string]$text) { @(Get-Content "$env:LOCALAPPDATA\MissionControl\mc.log" | Select-String $text -SimpleMatch).Count }
     $tile = Get-TileCenter ([array]::IndexOf($d.Ids, $created)) $d.Ids.Count
+    $ox = [Kb]::GetSystemMetrics(76); $oy = [Kb]::GetSystemMetrics(77); $work = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    function Start-Drag {
+        $before = LogCount 'drag: start'
+        foreach ($fy in 0.35, 0.5, 0.65, 0.8) { foreach ($fx in 0.15, 0.3, 0.5, 0.7, 0.85) {
+            $x = [int]($work.Left + $work.Width * $fx) - $ox; $y = [int]($work.Top + $work.Height * $fy) - $oy
+            Mouse 0x0201 $x $y; Mouse 0x0200 ($x + 30) ($y + 5); Start-Sleep -Milliseconds 60
+            if ((LogCount 'drag: start') -gt $before) { return @{ X = $x; Y = $y } }
+            Mouse 0x0215 0 0 0   # WM_CAPTURECHANGED: cancel
+        } }
+        throw 'no card found to drag'
+    }
+    $p = Start-Drag
+    Mouse 0x0202 ($p.X + 60) ($p.Y + 20) 0; Start-Sleep -Milliseconds 700; Shot '6a-drag-cancelled'
+    if (LogCount 'drag: drop') { throw 'a drop outside the strip moved something' }
+    $p = Start-Drag
+    foreach ($i in 1..12) { Mouse 0x0200 ([int]($p.X + ($tile.X - $p.X) * $i / 12)) ([int]($p.Y + ($tile.Y - $p.Y) * $i / 12)) }
+    Start-Sleep -Milliseconds 150; Shot '6b-drag-over-tile'
+    Mouse 0x0202 $tile.X $tile.Y 0; Start-Sleep -Milliseconds 1200; Shot '6c-dropped'
+    $moved = (LogCount 'move to desktop:') -eq 1 -and (LogCount ' moved') -ge 1 -and [Kb]::IsWindowVisible($ov) -and (Get-Desktops).Current -eq $home_
+    Write-Host "drag to the other desktop -> window moved, overview open, same desktop: $moved"
+    if (-not $moved) { Write-Warning 'dragging a window to a desktop did not work' }
+
+    # A click on a desktop tile goes there and leaves the overview. Posted to the overlay only.
     [Kb]::PostMessage($ov, 0x0202, [IntPtr]0, [IntPtr](($tile.Y -shl 16) -bor ($tile.X -band 0xFFFF))) | Out-Null
     Wait-Desktop { param($d) $d.Current -eq $created } | Out-Null
     Start-Sleep -Milliseconds 1500; Shot '7-tile-click'

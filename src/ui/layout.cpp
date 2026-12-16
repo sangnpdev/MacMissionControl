@@ -236,6 +236,13 @@ Rect quickLookRect(const Rect& area, const Rect& real, double padding, double la
     return {area.cx() - real.w * s / 2, area.y + padding + (h - real.h * s) / 2, real.w * s, real.h * s};
 }
 
+Rect dragRect(const Rect& slot, double grabX, double grabY, double x, double y, const Rect& band, const Rect& tile) {
+    const double t = std::clamp((band.bottom() + band.h - y) / std::max(1.0, band.h), 0.0, 1.0);
+    const double small = std::min({1.0, 0.8 * tile.w / std::max(1.0, slot.w), 0.8 * tile.h / std::max(1.0, slot.h)});
+    const double s = 1.0 + (small - 1.0) * t, w = slot.w * s, h = slot.h * s;
+    return {x - grabX * w, y - grabY * h, w, h};
+}
+
 StripLayout layoutStrip(const Rect& monitor, int count, double aspect, bool showPlus, const StripParams& p) {
     StripLayout out;
     const double h = std::clamp(monitor.h * p.heightFraction, p.minHeight, p.maxHeight);

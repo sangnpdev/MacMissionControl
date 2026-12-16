@@ -247,9 +247,10 @@ std::vector<std::string> loadAnimationConfig(std::string_view jsonText, Animatio
         r.boolean(*v, "blur", "enabled", c.blurEnabled);
         r.number(*v, "blur", "intensity", c.blurIntensity);
     }
-    if (auto* v = root.find("integration"); r.object(v, "integration", {"takeoverWinTab", "winKeyAlone", "hotkey", "appExposeHotkey"})) {
+    if (auto* v = root.find("integration"); r.object(v, "integration", {"takeoverWinTab", "winKeyAlone", "moveBetweenDesktops", "hotkey", "appExposeHotkey"})) {
         r.boolean(*v, "integration", "takeoverWinTab", c.takeoverWinTab);
         r.boolean(*v, "integration", "winKeyAlone", c.winKeyAlone);
+        r.boolean(*v, "integration", "moveBetweenDesktops", c.moveBetweenDesktops);
         r.text(*v, "integration", "hotkey", c.hotkey);
         r.text(*v, "integration", "appExposeHotkey", c.appExposeHotkey);
         if (Hotkey hk; !parseHotkey(c.hotkey, hk))

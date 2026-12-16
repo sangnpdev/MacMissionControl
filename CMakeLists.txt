@@ -37,6 +37,7 @@ add_executable(MissionControl WIN32
   src/app/overlay_window.cpp
   src/window/window_manager.cpp
   src/desktop/virtual_desktop_provider.cpp
+  src/desktop/window_mover.cpp
   src/preview/thumbnail.cpp
   src/rendering/scene_renderer.cpp
   src/rendering/traffic_lights_draw.cpp
@@ -81,4 +82,4 @@ target_link_libraries(desktop_tests PRIVATE mc_core dwmapi ole32 user32 advapi32
 
 # Probe for ADR-010 (moving windows between desktops). Read-only unless run with --move. Not part of the app.
 add_executable(desktop_move_probe experiments/desktop-move/desktop_move_probe.cpp src/desktop/virtual_desktop_provider.cpp src/diagnostics/log.cpp)
-target_link_libraries(desktop_move_probe PRIVATE mc_core dwmapi ole32 user32 advapi32)
+target_link_libraries(desktop_move_probe PRIVATE mc_core dwmapi ole32 shell32 user32 advapi32)

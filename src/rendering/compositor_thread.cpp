@@ -14,6 +14,7 @@ namespace {
 constexpr int kLabelsPerFrame = 1;            // spread DirectWrite work over the first frames of a transition
 constexpr double kPositionEps = 0.5;          // px
 constexpr double kAlphaEps = 1.0 / 512.0;
+constexpr double kDragOpacity = 0.85;         // the desktop tile stays visible under the dragged card
 constexpr double kQuickLookOthers = 0.15;     // opacity of the other cards during Quick Look
 }  // namespace
 
@@ -84,6 +85,12 @@ void CompositorThread::focus(HWND card) {
 }
 void CompositorThread::quickLook(HWND card, const Rect& r) {
     Command c{Cmd::QuickLook};
+    c.hwnd = card;
+    c.rect = r;
+    post(std::move(c));
+}
+void CompositorThread::drag(HWND card, const Rect& r) {
+    Command c{Cmd::Drag};
     c.hwnd = card;
     c.rect = r;
     post(std::move(c));
@@ -159,11 +166,15 @@ void CompositorThread::dropCard(Card& c) {
 }
 
 Rect CompositorThread::restRect(const Card& c) const {
+    if (drag_ && c.target.hwnd == drag_) return dragRect_;
     if (zoom_ && c.target.hwnd == zoom_) return zoomRect_;
     return c.target.hwnd == focus_ && focus_ && !reduced_ ? scaled(c.target.overview, cfg_.hoverScale) : c.target.overview;
 }
 
-double CompositorThread::restOpacity(const Card& c) const { return zoom_ && c.target.hwnd != zoom_ ? kQuickLookOthers : 1.0; }
+double CompositorThread::restOpacity(const Card& c) const {
+    if (drag_ && c.target.hwnd == drag_) return kDragOpacity;
+    return zoom_ && c.target.hwnd != zoom_ ? kQuickLookOthers : 1.0;
+}
 
 void CompositorThread::settle(Card& c, double now, const anim::SpringParams& spring) {
     if (!reduced_) {
@@ -238,6 +249,15 @@ void CompositorThread::handle(Command& cmd, double now) {
         retargetFocus(now);
         break;
 
+    case Cmd::Drag:
+        if (cmd.hwnd && cmd.hwnd != drag_) raiseCard(cmd.hwnd, now);
+        drag_ = cmd.hwnd;
+        dragRect_ = cmd.rect;
+        if (!drag_) retargetFocus(now);
+        for (auto& c : cards_)
+            if (drag_ && c.target.hwnd == drag_) c.motion.jump(dragRect_, kDragOpacity);  // exactly under the mouse
+        break;
+
     case Cmd::CardClose:
         scene_.setCardClose(cmd.rect, float(cmd.p), cmd.flag);
         break;
@@ -250,7 +270,7 @@ void CompositorThread::handle(Command& cmd, double now) {
     }
 
     case Cmd::Scrub:
-        zoom_ = nullptr;
+        zoom_ = drag_ = nullptr;
         for (auto& c : cards_) {
             if (c.leaving) continue;
             if (reduced_) {  // still follows the fingers, but fades instead of moving
@@ -275,7 +295,7 @@ void CompositorThread::handle(Command& cmd, double now) {
     case Cmd::Exit: {
         selected_ = cmd.hwnd;
         focus_ = nullptr;
-        zoom_ = nullptr;
+        zoom_ = drag_ = nullptr;
         const anim::SpringParams& spring = cmd.flag ? cfg_.gestureSpring : cfg_.exitSpring;
         for (auto& c : cards_)
             if (c.leaving) dropCard(c);
@@ -299,7 +319,7 @@ void CompositorThread::handle(Command& cmd, double now) {
         const bool entering = cmd.cmd == Cmd::Enter;
         if (entering) {
             reduced_ = cmd.flag;
-            zoom_ = nullptr;
+            zoom_ = drag_ = nullptr;
             scene_.setBackdrops(cmd.backdrops, style);
             strip_ = cmd.strip;
             scene_.setStrip(strip_);
@@ -419,6 +439,7 @@ void CompositorThread::applyFrame(double now) {
             if (!traffic_.empty() && cfg_.trafficLights && r.cx() - c.label.groupW / 2 < traffic_.zone.right() + 8.0 * c.target.dpiScale)
                 labelOpacity *= 1.0 - focusAlpha_.value(now);
         }
+        if (drag_ && c.target.hwnd == drag_) labelOpacity = 0.0;  // drawn for the slot width
         scene_.placeLabel(c.label, r, labelOpacity, std::round(6.f * c.target.dpiScale));
         done = done && c.motion.settled(now);
     }

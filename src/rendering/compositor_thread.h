@@ -65,6 +65,7 @@ public:
     void setStrip(StripContent strip);
     void focus(HWND card);  // hover / keyboard selection; null clears
     void quickLook(HWND card, const Rect& r);  // enlarges the card to r and fades the others; null ends it
+    void drag(HWND card, const Rect& r);  // the card follows the mouse at r, on top; null lets it spring back
     void trafficHot(int button);  // hovered traffic-light button of the focused card, -1 none
     void cardClose(const Rect& r, float dpiScale, bool over);  // close button of the hovered card; empty rect = hidden
     // Gesture: p = 0 overview, 1 windows back in place; velocity in p per second.
@@ -75,19 +76,19 @@ public:
     std::vector<FrameSample> takeSamples();
 
 private:
-    enum class Cmd { Prepare, Enter, Exit, Relayout, Strip, Focus, QuickLook, TrafficHot, CardClose, Scrub, CancelScrub };
+    enum class Cmd { Prepare, Enter, Exit, Relayout, Strip, Focus, QuickLook, Drag, TrafficHot, CardClose, Scrub, CancelScrub };
     struct Command {
         Cmd cmd;
         double postedAt = 0;
         std::vector<CardTarget> cards;
         std::vector<BackdropSpec> backdrops;
         StripContent strip;
-        HWND hwnd = nullptr;  // Exit: selected; Focus, QuickLook: card
+        HWND hwnd = nullptr;  // Exit: selected; Focus, QuickLook, Drag: card
         int slideDir = 0;
         bool flag = false;    // Exit: from gesture; Enter: reduced motion
         double p = 0, v = 0;  // Scrub
         int hot = -1;         // TrafficHot
-        Rect rect;            // QuickLook; CardClose (p: dpi scale, flag: mouse on the button)
+        Rect rect;            // QuickLook, Drag; CardClose (p: dpi scale, flag: mouse on the button)
     };
     struct Card {
         CardTarget target;
@@ -102,7 +103,7 @@ private:
     void handle(Command& cmd, double now);
     void applyFrame(double now);
     void dropCard(Card& c);
-    Rect restRect(const Card& c) const;  // overview slot, enlarged when focused; the Quick Look rect
+    Rect restRect(const Card& c) const;  // overview slot, enlarged when focused; the Quick Look or drag rect
     double restOpacity(const Card& c) const;
     void settle(Card& c, double now, const anim::SpringParams& spring);  // to its rest state; only fades under reduced motion
     void raiseCard(HWND hwnd, double now);
@@ -127,6 +128,8 @@ private:
     bool enterPending_ = false;  // an Enter is in flight; a Relayout must not swallow its EnterDone
     HWND selected_ = nullptr, focus_ = nullptr, zoom_ = nullptr;  // zoom_: card in Quick Look
     Rect zoomRect_;
+    HWND drag_ = nullptr;  // card under the mouse
+    Rect dragRect_;
     bool reduced_ = false;  // reduced motion, asked on every open
     double start_ = 0, lastFrame_ = 0, posted_ = 0;
     anim::AnimatedValue presence_;    // backdrop, strip and labels: 0 hidden, 1 shown

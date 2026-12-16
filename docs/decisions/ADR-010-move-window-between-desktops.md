@@ -1,6 +1,6 @@
 # ADR-010: Moving a window to another desktop
 
-- Status: Proposed (the probe works; nothing is in the app yet)
+- Status: Accepted (`src/desktop/window_mover.cpp`, drag handling in `src/app/app.cpp`)
 - Date: 2026-12-16
 - Extends: ADR-003, which left internal COM open "behind a build allow-list" for needs that shortcuts cannot cover
 
@@ -39,7 +39,9 @@ on the slot order. Other slots are declared only as placeholders.
 4. **Confirmation after the move**: the public `IVirtualDesktopManager::GetWindowDesktopId` must report the target.
    Success codes are not enough: users of these interfaces have reported calls that return without doing anything.
 
-Any failure: log it, spring the card back, and turn the feature off until the app restarts. There is no other way to move
+Any failure of these checks: log it, spring the card back, and turn the feature off until the app restarts. A window that
+cannot be moved (gone, or not on the current desktop alone) is refused before anything is changed; its card springs back
+and the feature stays on. There is no other way to move
 the window, so the fallback is that dragging onto a desktop is not offered. The rest of the overview is not affected.
 
 ### Rules for the app
@@ -54,17 +56,20 @@ the window, so the fallback is that dragging onto a desktop is not offered. The 
 
 ## Evidence
 
-`experiments/desktop-move/desktop_move_probe.cpp`, one run on build 26200.9457, with three windows of a separate process:
+`experiments/desktop-move/desktop_move_probe.cpp`, on build 26200.9457:
 
 | Case | To the other desktop | Back | Window state kept |
 |---|---|---|---|
 | Normal | works | works | yes |
 | Minimized | works | works | yes |
 | Maximized | works | works | yes |
+| With an owned dialog | works, the dialog goes with it | works | not checked |
+| Packaged app (Calculator) | works | works | not checked |
 
 - The user stayed on their desktop during each move, and Explorer did not restart.
-- The call took 0.7 to 1.1 ms and the new desktop was visible through the public API within 0.4 ms. This is probe output
-  from six moves, not a benchmark.
+- The call took 0.7 to 1.5 ms. This is probe output from two runs, not a benchmark.
+- In the app, `scripts/desktop-smoke.ps1` drags a card onto another desktop's tile with the overview open: the window
+  moves, its card goes, and the overview stays open on the same desktop. A drop outside the strip moves nothing.
 - A dead `HWND` is refused with `0x8002802B`.
 
 ```powershell
@@ -74,8 +79,9 @@ build\Release\desktop_move_probe.exe --move build\Release\mc_testwin.exe    # ch
 
 ## Not tested yet
 
-- Elevated windows, UWP / packaged apps, windows with owned dialogs, windows pinned to all desktops.
-- Moving while the overview is open, and more than one monitor.
+- Elevated windows, windows pinned to all desktops.
+- Dragging a card from a monitor other than the one with the strip.
+- The 1 s timeout (it needs a hung Explorer).
 - Any Windows build other than 26200.9457.
 
 ## Alternatives

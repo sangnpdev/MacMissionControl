@@ -1055,6 +1055,20 @@ TEST(quick_look_rect) {
     CHECK(small.w == 300 && small.h == 200);
 }
 
+TEST(drag_rect) {
+    const Rect slot{400, 600, 600, 400}, band{0, 0, 1920, 140}, tile{800, 12, 170, 96};
+    const auto low = dragRect(slot, 0.25, 0.5, 700, 800, band, tile);  // away from the strip: slot size, grabbed point under the mouse
+    CHECK_NEAR(low.w, 600, 1e-9);
+    CHECK_NEAR(low.x + 0.25 * low.w, 700, 1e-9);
+    CHECK_NEAR(low.y + 0.5 * low.h, 800, 1e-9);
+    const auto over = dragRect(slot, 0.25, 0.5, 850, 60, band, tile);  // over the strip: fits a tile, aspect kept
+    CHECK(over.w <= tile.w && over.h <= tile.h);
+    CHECK_NEAR(over.w / over.h, 1.5, 1e-9);
+    CHECK_NEAR(over.x + 0.25 * over.w, 850, 1e-9);
+    const auto mid = dragRect(slot, 0.25, 0.5, 850, 210, band, tile);
+    CHECK(mid.w < low.w && mid.w > over.w);
+}
+
 TEST(strip_layout) {
     StripParams sp;
     const Rect mon{0, 0, 1920, 1080};

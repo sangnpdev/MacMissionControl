@@ -2,8 +2,8 @@
 // internal COM interfaces, and can a wrong interface layout be detected before anything is changed?
 //
 //   desktop_move_probe.exe                      read-only: allow-list, interfaces, canary checks
-//   desktop_move_probe.exe --move mc_testwin.exe   CHANGES the session for ~15 s: creates one desktop, moves three
-//                                               windows of its own mc_testwin process there and back, removes only
+//   desktop_move_probe.exe --move mc_testwin.exe   CHANGES the session for ~15 s: creates one desktop, moves its
+//                                               own test windows and a new Calculator there and back, removes only
 //                                               the desktop it created (after checking its id)
 //
 // Interface facts (IIDs, slot order) come from MScholtes/VirtualDesktop (VirtualDesktop11-24H2.cs) and
@@ -12,6 +12,7 @@
 #include <dwmapi.h>
 #include <objbase.h>
 #include <servprov.h>
+#include <shellapi.h>
 #include <shobjidl.h>
 #include <wrl/client.h>
 
@@ -21,43 +22,15 @@
 #include <string>
 #include <vector>
 
+#include "desktop/shell_interfaces.h"
 #include "desktop/virtual_desktop_provider.h"
 #include "diagnostics/log.h"
 
 using Microsoft::WRL::ComPtr;
 using namespace mc;
+using namespace mc::shell;
 
 namespace {
-
-constexpr CLSID kImmersiveShell{0xC2F03A33, 0x21F5, 0x47FA, {0xB4, 0xBB, 0x15, 0x63, 0x62, 0xA2, 0xF2, 0x39}};
-constexpr GUID kManagerInternalService{0xC5E0CDCA, 0x7B6E, 0x41B2, {0x9F, 0xC4, 0xD9, 0x39, 0x75, 0xCC, 0x46, 0x7B}};
-
-// Only the slots we call have a signature. `unused` ones keep the vtable order and must never be called.
-#define UNUSED_SLOT(n) virtual void STDMETHODCALLTYPE unused##n() = 0
-struct __declspec(uuid("3F07F4BE-B107-441A-AF0F-39D82529072C")) IShellDesktop : IUnknown {
-    UNUSED_SLOT(3);  // IsViewVisible
-    virtual HRESULT STDMETHODCALLTYPE GetId(GUID* id) = 0;
-};
-struct __declspec(uuid("1841C6D7-4F9D-42C0-AF41-8747538F10E5")) IShellViews : IUnknown {
-    UNUSED_SLOT(3);  // GetViews
-    UNUSED_SLOT(4);  // GetViewsByZOrder
-    UNUSED_SLOT(5);  // GetViewsByAppUserModelId
-    virtual HRESULT STDMETHODCALLTYPE GetViewForHwnd(HWND hwnd, IUnknown** view) = 0;
-};
-struct __declspec(uuid("53F5CA0B-158F-4124-900C-057158060B27")) IShellDesktops : IUnknown {
-    virtual HRESULT STDMETHODCALLTYPE GetCount(UINT* count) = 0;
-    virtual HRESULT STDMETHODCALLTYPE MoveViewToDesktop(IUnknown* view, IShellDesktop* desktop) = 0;
-    virtual HRESULT STDMETHODCALLTYPE CanViewMoveDesktops(IUnknown* view, BOOL* can) = 0;
-    virtual HRESULT STDMETHODCALLTYPE GetCurrentDesktop(IShellDesktop** desktop) = 0;
-    UNUSED_SLOT(7);   // GetDesktops
-    UNUSED_SLOT(8);   // GetAdjacentDesktop
-    UNUSED_SLOT(9);   // SwitchDesktop
-    UNUSED_SLOT(10);  // SwitchDesktopAndMoveForegroundView
-    UNUSED_SLOT(11);  // CreateDesktop
-    UNUSED_SLOT(12);  // MoveDesktop
-    UNUSED_SLOT(13);  // RemoveDesktop
-    virtual HRESULT STDMETHODCALLTYPE FindDesktop(const GUID* id, IShellDesktop** desktop) = 0;
-};
 
 int g_failed = 0;
 bool check(bool ok, const char* what, HRESULT hr = S_OK) {
@@ -178,6 +151,43 @@ bool moveAndConfirm(const Shell& sh, IVirtualDesktopManager* vdm, HWND h, const 
     return check(SUCCEEDED(hr) && landed >= 0 && shown >= 0, what, hr);
 }
 
+// A window with an owned dialog: does the dialog travel with its owner?
+void ownedDialog(const Shell& sh, IVirtualDesktopManager* vdm, const GUID& there, const GUID& here) {
+    std::printf(" window with an owned dialog\n");
+    const HWND owner = CreateWindowExW(0, L"STATIC", L"Probe owner", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 200, 200, 500, 350, nullptr, nullptr, nullptr, nullptr);
+    const HWND dialog = CreateWindowExW(0, L"STATIC", L"Probe dialog", WS_POPUP | WS_CAPTION | WS_VISIBLE, 300, 300, 250, 150, owner, nullptr, nullptr, nullptr);
+    pump(1500);
+    if (moveAndConfirm(sh, vdm, owner, there, true, "to the other desktop")) {
+        check(waitFor([&] { return cloaked(dialog) != 0; }, 1000) >= 0, "the dialog went with it");
+        moveAndConfirm(sh, vdm, owner, here, false, "and back");
+        check(waitFor([&] { return cloaked(dialog) == 0; }, 1000) >= 0, "the dialog came back");
+    }
+    DestroyWindow(owner);  // destroys the dialog too
+}
+
+// A packaged app: starts Calculator and only ever touches the frame window that appeared because of it.
+void packagedApp(const Shell& sh, IVirtualDesktopManager* vdm, const GUID& there, const GUID& here) {
+    std::printf(" packaged app (Calculator)\n");
+    auto frames = [] {
+        std::vector<HWND> v;
+        for (HWND h = nullptr; (h = FindWindowExW(nullptr, h, L"ApplicationFrameWindow", nullptr));) v.push_back(h);
+        return v;
+    };
+    const auto before = frames();
+    HWND calc = nullptr;
+    ShellExecuteW(nullptr, L"open", L"calc.exe", nullptr, nullptr, SW_SHOWNOACTIVATE);
+    waitFor([&] {
+        for (HWND h : frames())
+            if (std::find(before.begin(), before.end(), h) == before.end() && IsWindowVisible(h) && !cloaked(h)) calc = h;
+        return calc != nullptr;
+    }, 10000);
+    if (!calc) { std::printf("  SKIP: no new Calculator window\n"); return; }
+    pump(1500);
+    if (moveAndConfirm(sh, vdm, calc, there, true, "to the other desktop")) moveAndConfirm(sh, vdm, calc, here, false, "and back");
+    PostMessageW(calc, WM_CLOSE, 0, 0);
+    pump(500);
+}
+
 void liveMove(VirtualDesktopProvider& p, const std::wstring& testwin) {
     const auto start = p.read();
     const DesktopId home = start->desktops[start->current].id;
@@ -227,6 +237,8 @@ void liveMove(VirtualDesktopProvider& p, const std::wstring& testwin) {
                 check(i != 1 || IsIconic(wins[i]), "minimized state kept");
                 check(i != 2 || IsZoomed(wins[i]), "maximized state kept");
             }
+            ownedDialog(sh, vdm.Get(), there, here);
+            packagedApp(sh, vdm.Get(), there, here);
             // The window dies between planning and the move: must fail cleanly.
             ComPtr<IUnknown> view;
             const HRESULT gone = sh.views->GetViewForHwnd(reinterpret_cast<HWND>(0x7FFFFFF0), &view);
@@ -264,7 +276,7 @@ int wmain(int argc, wchar_t** argv) {
         std::printf("Windows build %lu.%lu\n", b.number, b.revision);
         VirtualDesktopProvider p;
         Shell sh;
-        const bool allowed = check(b.number == 26200, "build is on the allow-list (26200)");
+        const bool allowed = check(b.number == kAllowedBuild, "build is on the allow-list (26200)");
         if (allowed && check(p.init(), "registry provider") && openAndVerify(p, sh) && argc > 2 && std::wstring(argv[1]) == L"--move") liveMove(p, argv[2]);
     }
     CoUninitialize();
