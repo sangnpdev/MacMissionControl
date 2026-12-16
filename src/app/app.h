@@ -99,6 +99,7 @@ private:
     void updateCardClose(double x, double y);  // shows the close button of the focused card at (x, y)
     LayoutParams layoutFor(const WindowInfo& w, Rect& area) const;  // of its monitor; area in screen coordinates
     std::vector<CardTarget> cards() const;                          // windows_ at slots_
+    std::vector<Rect> workAreas() const;                            // of every monitor, overlay coordinates
     std::vector<CardTarget> plan();  // layout of windows_ into slots_, in overlay coordinates
     void startCompositor();
     void trimWorkingSet();

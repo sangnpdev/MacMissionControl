@@ -43,6 +43,8 @@ Read `docs/architecture/system-design.md` and `docs/decisions/` before changing 
   label cost up to 28 ms. Keep MMCSS on the compositor thread.
 - **Start the animation clock after the preparation** (thumbnails created, first commit taken in by DWM). Our loop rate does
   not show dropped frames; check `presented_pct` in the benchmark.
+- **Keep previews between opens, and never fade a whole layer** (ADR-013). Creating a thumbnail visual costs DWM frames, and so does
+  opacity on a visual with large children: set it on the pictures.
 - Retarget animations with `AnimatedValue::springTo` / `VisualMotion::springTo` from the current
   state. Never restart a card from a stored start rect: that drops velocity and causes a jolt.
 - Integration tests must pump messages while waiting (`pump()`), and must wait for the product's

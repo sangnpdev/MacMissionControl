@@ -455,6 +455,18 @@ std::vector<BackdropSpec> App::backdrops() const {
     return out;
 }
 
+std::vector<Rect> App::workAreas() const {
+    std::vector<Rect> out;
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR m, HDC, LPRECT, LPARAM lp) -> BOOL {
+        MONITORINFO mi{sizeof mi};
+        if (GetMonitorInfoW(m, &mi))
+            reinterpret_cast<std::vector<Rect>*>(lp)->push_back({double(mi.rcWork.left), double(mi.rcWork.top), double(mi.rcWork.right - mi.rcWork.left), double(mi.rcWork.bottom - mi.rcWork.top)});
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&out));
+    for (auto& r : out) r = toOverlay(r);
+    return out;
+}
+
 LayoutParams App::layoutFor(const WindowInfo& w, Rect& area) const {
     LayoutParams lp = layout_;
     lp.spacing *= w.dpiScale;
@@ -784,7 +796,9 @@ void App::open() {
     SetWindowPos(overlay_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     if (!SetForegroundWindow(overlay_)) log::write("open: overlay could not take foreground (keyboard input unavailable)");
     if (backdropCache_.empty()) backdropCache_ = backdrops();
-    comp_.enter(std::move(cards), backdropCache_, std::move(strip), !systemAnimationsOn());
+    comp_.enter(std::move(cards), backdropCache_, std::move(strip), !systemAnimationsOn(),
+                // App Expose: the windows of other apps have no card, they fade.
+                appFilter_.empty() ? workAreas() : std::vector<Rect>{});
     state_ = State::Opening;
     hookWindowEvents();
     log::write("open: UI thread %.1f ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
@@ -1228,12 +1242,12 @@ void App::collectBenchSamples() {
         QueryPerformanceFrequency(&f);
         refreshMs_ = SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &ti)) ? 1000.0 * double(ti.qpcRefreshPeriod) / double(f.QuadPart) : 0.0;
         if (_wfopen_s(&benchFile_, opt_.benchCsv.c_str(), L"w") || !benchFile_) { log::write("bench: cannot write csv"); benchFile_ = nullptr; return; }
-        fprintf(benchFile_, "cycle,kind,cards,t_ms,interval_ms,work_ms,latency_ms,refresh_ms,presented,refreshes,present_gap_max_ms\n");
+        fprintf(benchFile_, "cycle,kind,cards,t_ms,interval_ms,work_ms,latency_ms,refresh_ms,presented,refreshes,present_gap_max_ms,present_gap_at_ms\n");
     }
     static const char* kinds[] = {"none", "enter", "exit", "relayout", "interaction"};
     for (auto& s : comp_.takeSamples()) {
-        fprintf(benchFile_, "%d,%s,%d,%.3f,%.3f,%.4f,%.3f,%.3f,%u,%u,%.3f\n", benchCycle_, kinds[s.kind], s.cards, s.tMs, s.intervalMs, s.workMs, s.latencyMs, refreshMs_,
-                s.shown.presented, s.shown.refreshes, s.shown.maxGapMs);
+        fprintf(benchFile_, "%d,%s,%d,%.3f,%.3f,%.4f,%.3f,%.3f,%u,%u,%.3f,%.1f\n", benchCycle_, kinds[s.kind], s.cards, s.tMs, s.intervalMs, s.workMs, s.latencyMs, refreshMs_,
+                s.shown.presented, s.shown.refreshes, s.shown.maxGapMs, s.shown.maxGapAtMs);
         ++benchFrames_;
     }
 }

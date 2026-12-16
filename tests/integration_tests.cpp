@@ -406,6 +406,90 @@ TEST(scene_and_cards_come_back_after_a_lost_gpu_device) {
     DestroyWindow(dest);
 }
 
+static bool waitFor(HWND dest, UINT msg) {
+    for (int i = 0; i < 400; ++i) {
+        MSG m;
+        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+            if (m.hwnd == dest && m.message == msg) return true;
+            DispatchMessageW(&m);
+        }
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
+    }
+    return false;
+}
+
+// Previews are kept between opens. They must still be live and complete after whatever happened to the window meanwhile.
+TEST(kept_previews_follow_their_window) {
+    Spawned s(1);
+    WindowManager wm;
+    wm.init();
+    const auto first = wm.enumerate(benchOnly());
+    CHECK(first.size() == 1);
+    if (first.size() != 1) return;
+    const HWND w = first[0].hwnd;
+    HWND dest = makeDest();
+    SetWindowPos(dest, HWND_TOPMOST, 100, 100, 1200, 800, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    CompositorThread comp;
+    comp.start(dest, 1200, 800, {}, dest);
+    CHECK(waitFor(dest, CompositorThread::kMsgReady));
+    const char* steps[] = {"first open", "unchanged", "resized", "minimized and restored", "hidden and shown"};
+    for (int step = 0; step < 5; ++step) {
+        if (step == 2) SetWindowPos(w, nullptr, 0, 0, 900, 420, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        if (step == 3) { ShowWindowAsync(w, SW_SHOWMINNOACTIVE); pump(600); ShowWindowAsync(w, SW_SHOWNOACTIVATE); }
+        if (step == 4) { ShowWindowAsync(w, SW_HIDE); pump(600); ShowWindowAsync(w, SW_SHOWNOACTIVATE); }
+        pump(700);
+        const auto ws = wm.enumerate(benchOnly());
+        CHECK(ws.size() == 1);
+        if (ws.size() != 1) break;
+        const Rect slot{300, 200, 400, 400 * ws[0].bounds.h / ws[0].bounds.w};
+        comp.enter({{w, ws[0].sourceInWindow, {20, 20, 500, 360}, slot, {0, 0, 1200, 800}, false, ws[0].title, nullptr, 1.0f, 30.0f}},
+                   {{{0, 0, 1200, 800}, L"", 0}}, {}, false, {{0, 0, 1200, 800}});
+        CHECK(waitFor(dest, CompositorThread::kMsgEnterDone));
+        const bool whole = showsWindow(ws[0].title, slot.x + 12, slot.bottom() - 12) && showsWindow(ws[0].title, slot.right() - 12, slot.bottom() - 12);
+        if (!whole) std::printf("  incomplete: %s\n", steps[step]);
+        CHECK(whole);
+        CHECK(!showsWindow(ws[0].title, slot.right() + 6, slot.cy()));
+        comp.exit(nullptr);
+        CHECK(waitFor(dest, CompositorThread::kMsgExitDone));
+    }
+    comp.stop();
+    DestroyWindow(dest);
+}
+
+// The real window must not be seen in its old place once its card has left, even while the backdrop is still fading in.
+TEST(wallpaper_hides_the_windows_while_their_cards_fly) {
+    Spawned s(1);
+    WindowManager wm;
+    wm.init();
+    const auto ws = wm.enumerate(benchOnly());
+    CHECK(ws.size() == 1);
+    if (ws.size() != 1) return;
+    HWND dest = makeDest();
+    SetWindowPos(dest, HWND_TOPMOST, 100, 100, 1200, 800, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    SetWindowPos(ws[0].hwnd, nullptr, 120, 120, 500, 360, SWP_NOZORDER | SWP_NOACTIVATE);
+    AnimationConfig cfg;
+    cfg.dimInDuration = 30.0;  // the backdrop is practically still transparent when we look
+    cfg.dimInEasing = {0.9, 0.0, 1.0, 0.1};
+    const COLORREF wallpaper = RGB(10, 200, 30);
+    auto pixel = [](int x, int y) { HDC dc = GetDC(nullptr); const COLORREF c = GetPixel(dc, 100 + x, 100 + y); ReleaseDC(nullptr, dc); return c; };
+    for (bool reduced : {false, true}) {
+        CompositorThread comp;
+        comp.start(dest, 1200, 800, cfg, dest);
+        CHECK(waitFor(dest, CompositorThread::kMsgReady));
+        comp.enter({{ws[0].hwnd, ws[0].sourceInWindow, {20, 20, 500, 360}, {800, 500, 200, 150}, {0, 0, 1200, 800}, false, ws[0].title, nullptr, 1.0f, 30.0f}},
+                   {{{0, 0, 1200, 800}, L"", wallpaper}}, {}, reduced, {{0, 0, 1200, 700}});
+        pump(1000);
+        const COLORREF in = pixel(100, 300), out = pixel(100, 760);  // where the window is; outside the area
+        if (!reduced) CHECK(std::abs(GetGValue(in) - 200) < 12 && GetRValue(in) < 22);
+        CHECK(std::abs(GetGValue(out) - 200) >= 12 || GetRValue(out) >= 22);
+        comp.exit(nullptr);
+        CHECK(waitFor(dest, CompositorThread::kMsgExitDone));
+        CHECK(showsWindow(ws[0].title, 100, 300));  // the overlay is see-through again
+        comp.stop();
+    }
+    DestroyWindow(dest);
+}
+
 // Windows draws a program that is not DPI-aware at 96 DPI and stretches it: the preview has fewer pixels than the window.
 TEST(card_of_a_window_scaled_by_windows_is_complete) {
     HMONITOR scaled = nullptr;

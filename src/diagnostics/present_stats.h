@@ -14,6 +14,7 @@ public:
     struct Result {
         unsigned presented = 0, refreshes = 0;  // on the display that showed the most new frames
         double maxGapMs = 0;                    // longest time without a new frame
+        double maxGapAtMs = 0;                  // when it ended, since begin()
     };
     void begin();          // forget the past
     void poll();           // call at least every few frames
@@ -24,9 +25,10 @@ private:
         COMPOSITION_TARGET_ID id{};
         UINT firstPresent = 0, lastPresent = 0, firstRefresh = 0, lastRefresh = 0;
         UINT64 lastTime = 0;
-        double maxGapMs = 0;
+        double maxGapMs = 0, maxGapAtMs = 0;
     };
     COMPOSITION_FRAME_ID last_ = 0;
+    LONGLONG begin_ = 0;
     std::vector<Target> targets_;
 };
 

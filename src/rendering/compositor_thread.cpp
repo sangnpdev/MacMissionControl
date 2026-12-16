@@ -18,6 +18,8 @@ constexpr double kAlphaEps = 1.0 / 512.0;
 constexpr double kDragOpacity = 0.85;         // the desktop tile stays visible under the dragged card
 constexpr double kMaxThrow = 4000.0;           // px/s a released card keeps at most
 constexpr double kQuickLookOthers = 0.15;     // opacity of the other cards during Quick Look
+constexpr double kBareOut = 0.09;             // s; the wallpaper gives way to the real windows
+constexpr double kLandedDistance = 12.0;      // px left to go: the real window can return without being seen twice
 }  // namespace
 
 void CompositorThread::start(HWND overlay, int width, int height, const AnimationConfig& cfg, HWND notify) {
@@ -55,8 +57,10 @@ void CompositorThread::prepare(std::vector<BackdropSpec> backdrops, StripContent
     c.strip = std::move(strip);
     post(std::move(c));
 }
-void CompositorThread::enter(std::vector<CardTarget> cards, std::vector<BackdropSpec> backdrops, StripContent strip, bool reducedMotion) {
+void CompositorThread::enter(std::vector<CardTarget> cards, std::vector<BackdropSpec> backdrops, StripContent strip, bool reducedMotion,
+                             std::vector<Rect> bareAreas) {
     Command c{Cmd::Enter};
+    c.areas = std::move(bareAreas);
     c.flag = reducedMotion;
     c.cards = std::move(cards);
     c.backdrops = std::move(backdrops);
@@ -166,6 +170,7 @@ void CompositorThread::run() {
     }
 
     dropCards();  // releases thumbnails on the owning thread
+    kept_.clear();
     parked_.clear();
     scene_.reset();
     if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
@@ -219,6 +224,7 @@ void CompositorThread::placeDragged(Card& c, double now) {
 void CompositorThread::rebuildScene() {
     log::write("scene device lost; rebuilding");
     parked_.clear();
+    kept_.clear();
     std::vector<HWND> lost;
     for (auto& c : cards_) {  // visuals died with the device
         c.label = {};
@@ -226,6 +232,7 @@ void CompositorThread::rebuildScene() {
     }
     if (!scene_.init(overlay_, width_, height_)) log::write("scene rebuild failed: continuing without chrome");
     scene_.setBackdrops(backdrops_, {cfg_.dimOpacity, cfg_.blurEnabled, cfg_.blurIntensity, cfg_.desktopParallax});
+    scene_.setBareAreas(bareAreas_);
     scene_.setStrip(strip_);
     for (auto c = cards_.rbegin(); c != cards_.rend(); ++c) {
         if (std::find(lost.begin(), lost.end(), c->target.hwnd) != lost.end()) createThumb(*c);
@@ -235,6 +242,11 @@ void CompositorThread::rebuildScene() {
 }
 
 bool CompositorThread::createThumb(Card& c) {
+    for (auto& k : kept_) {
+        if (!k.reusableFor(c.target.hwnd, c.target.sourceInWindow)) continue;
+        c.thumb = std::move(k);
+        return c.thumb.raise();  // the caller goes from the bottom-most window up
+    }
     const ThumbnailLayer layer = cfg_.compositionThumbnails && scene_.ready() ? scene_.thumbnailLayer() : ThumbnailLayer{};
     if (c.thumb.create(overlay_, c.target.hwnd, c.target.sourceInWindow, layer)) return true;
     log::write("card skipped: no thumbnail for %p", static_cast<void*>(c.target.hwnd));
@@ -294,6 +306,7 @@ void CompositorThread::handle(Command& cmd, double now) {
         backdrops_ = cmd.backdrops;
         strip_ = cmd.strip;
         scene_.setBackdrops(cmd.backdrops, style);
+        scene_.setBareAreas(bareAreas_);
         scene_.setStrip(cmd.strip);
         scene_.commit();
         return;  // no animation
@@ -443,6 +456,8 @@ void CompositorThread::handle(Command& cmd, double now) {
             focusAlpha_.jump(0.0);
             deskQ_.jump(1.0);
             deskDir_ = 0;
+            bareAreas_ = reduced_ ? std::vector<Rect>{} : std::move(cmd.areas);  // reduced motion: cards fade into the real windows
+            scene_.setBareAreas(bareAreas_);
         }
         // Thumbnails first, bottom-most first so the top window is on top. The clock starts after this work: otherwise the
         // first frame shows the cards already on their way, a visible jump away from the real windows.
@@ -462,6 +477,7 @@ void CompositorThread::handle(Command& cmd, double now) {
         }
         for (auto& p : parked_) scene_.destroyLabel(p.label);
         parked_.clear();
+        kept_.clear();  // windows that are gone, resized or on another desktop
         if (entering) {
             // DWM needs a few refreshes to take in many new thumbnails. Let it do that while every card still covers its
             // own window, where a late frame cannot be seen.
@@ -523,6 +539,7 @@ void CompositorThread::handle(Command& cmd, double now) {
         }
         if (entering) {
             presence_.easeTo(1.0, now, cfg_.dimInDuration, cfg_.dimInEasing);
+            bare_.jump(1.0);  // the cards cover their windows now
             enterPending_ = true;
             next = TransitionKind::Enter;
         } else if (next != TransitionKind::Enter && next != TransitionKind::Exit) {
@@ -551,6 +568,7 @@ void CompositorThread::applyFrame(double now) {
     const double presence = std::clamp(presence_.value(now), 0.0, 1.0);
     bool done = presence_.settled(now) && focusAlpha_.settled(now) && deskQ_.settled(now) && stripRingX_.settled(now);
 
+    bool landed = true;  // every card that ends as a window is nearly there
     if (drag_) done = done && dragW_.settled(now) && dragAlpha_.settled(now) && dragDx_.settled(now) && dragDy_.settled(now);
     for (auto& c : cards_) {
         if (drag_ && c.target.hwnd == drag_ && !c.leaving) placeDragged(c, now);
@@ -570,6 +588,9 @@ void CompositorThread::applyFrame(double now) {
                 labelOpacity *= 1.0 - focusAlpha_.value(now);
         }
         placeLabel(c, r, labelOpacity);
+        const Rect& home = c.target.real;
+        if (c.target.hwnd == selected_ || !c.target.minimized)
+            landed = landed && std::abs(r.x - home.x) + std::abs(r.y - home.y) + std::abs(r.w - home.w) + std::abs(r.h - home.h) < kLandedDistance;
         done = done && c.motion.settled(now);
     }
     if (!focus_ && !lastFocusRect_.empty()) {  // fade out in place
@@ -591,7 +612,11 @@ void CompositorThread::applyFrame(double now) {
     std::erase_if(cards_, [&](const Card& c) { return c.leaving && !c.thumb && !c.label.visual; });
 
     if (deskQ_.settled(now)) deskDir_ = 0;
-    scene_.placeBackdrop(presence, deskQ_.value(now), deskDir_);
+    if (kind_ == TransitionKind::Exit && !bareAreas_.empty()) {  // the windows return, with their shadows, as the cards land on them
+        if (landed && bare_.target() > 0) bare_.easeTo(0.0, now, kBareOut, cfg_.dimOutEasing);
+        done = done && landed && bare_.settled(now);
+    }
+    scene_.placeBackdrop(presence, deskQ_.value(now), deskDir_, bare_.value(now));
     scene_.placeStrip(presence, stripRingX_.value(now));
     if (scene_.ready() && (loseDevice_.exchange(false) || !scene_.commit())) {
         rebuildScene();
@@ -619,6 +644,11 @@ void CompositorThread::applyFrame(double now) {
             if (!c.label.visual) continue;
             scene_.parkLabel(c.label);
             parked_.push_back({c.target.hwnd, std::exchange(c.label, {})});
+        }
+        for (auto& c : cards_) {
+            if (!c.thumb.isVisual()) continue;
+            c.thumb.update(c.target.real, 0.0);
+            kept_.push_back(std::move(c.thumb));
         }
         dropCards();
         scene_.commit();

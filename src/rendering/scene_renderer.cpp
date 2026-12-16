@@ -54,8 +54,11 @@ bool SceneRenderer::init(HWND overlay, int width, int height) {
     stripLayer_ = visual(root_.Get());
     cardLayer_ = visual(root_.Get());
     if (!backdropLayer_ || !focusLayer_ || !labelLayer_ || !trafficLayer_ || !stripLayer_ || !cardLayer_) { reset(); return false; }
+    // Fade the strip's parts one by one. The default blends the whole group in a texture of its own, every frame.
+    ComPtr<IDCompositionVisual3> strip3;
+    if (SUCCEEDED(stripLayer_.As(&strip3))) strip3->SetOpacityMode(DCOMPOSITION_OPACITY_MODE_MULTIPLY);
     target_->SetRoot(root_.Get());
-    placeBackdrop(0, 0, 0);
+    placeBackdrop(0, 0, 0, 0);
     placeStrip(0, 0);
     if (!commit()) { reset(); return false; }
     log::write("scene renderer ready");
@@ -84,12 +87,12 @@ ComPtr<IDCompositionVisual2> SceneRenderer::visual(IDCompositionVisual2* parent)
     return v;
 }
 
-ComPtr<IDCompositionSurface> SceneRenderer::beginSurface(UINT w, UINT h, ComPtr<ID2D1DeviceContext>& dc) {
+ComPtr<IDCompositionSurface> SceneRenderer::beginSurface(UINT w, UINT h, ComPtr<ID2D1DeviceContext>& dc, bool opaque) {
     ComPtr<IDCompositionSurface> s;
     POINT offset{};
     w = std::max(w, 1u);
     h = std::max(h, 1u);
-    if (!log::check(device_->CreateSurface(w, h, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED, &s), "CreateSurface") ||
+    if (!log::check(device_->CreateSurface(w, h, DXGI_FORMAT_B8G8R8A8_UNORM, opaque ? DXGI_ALPHA_MODE_IGNORE : DXGI_ALPHA_MODE_PREMULTIPLIED, &s), "CreateSurface") ||
         !log::check(s->BeginDraw(nullptr, __uuidof(ID2D1DeviceContext), reinterpret_cast<void**>(dc.GetAddressOf()), &offset), "BeginDraw"))
         return nullptr;
     dc->SetDpi(96.f, 96.f);  // draw in physical pixels
@@ -195,6 +198,14 @@ void SceneRenderer::setBackdrops(const std::vector<BackdropSpec>& specs, const B
         tmpDc->EndDraw();
         tmpDc->SetTarget(nullptr);
 
+        // Opaque, so DWM can skip the windows below it.
+        ComPtr<ID2D1DeviceContext> bareDc;
+        const auto bareSurface = beginSurface(innerW, h, bareDc, true);
+        if (!bareSurface) continue;
+        bareDc->DrawBitmap(composed.Get(), D2D1::RectF(-float(over), 0, float(w) - float(over), float(h)));
+        bareDc->PopAxisAlignedClip();
+        if (!endSurface(bareSurface.Get())) continue;
+
         ComPtr<ID2D1DeviceContext> dc;
         b.surface = beginSurface(w, h, dc);
         if (!b.surface) continue;
@@ -216,9 +227,10 @@ void SceneRenderer::setBackdrops(const std::vector<BackdropSpec>& specs, const B
         if (!endSurface(b.surface.Get())) continue;
 
         b.container = visual(backdropLayer_.Get());
+        b.bare = visual(b.container.Get());
         b.outgoing = visual(b.container.Get());
         b.incoming = visual(b.container.Get());
-        if (!b.container || !b.outgoing || !b.incoming) continue;
+        if (!b.container || !b.bare || !b.outgoing || !b.incoming) continue;
         b.container->SetOffsetX(float(spec.monitor.x));
         b.container->SetOffsetY(float(spec.monitor.y));
         ComPtr<IDCompositionRectangleClip> clip;
@@ -228,33 +240,56 @@ void SceneRenderer::setBackdrops(const std::vector<BackdropSpec>& specs, const B
         }
         b.outgoing->SetContent(b.surface.Get());
         b.incoming->SetContent(b.surface.Get());  // same pixels: the crossfade only moves it
+        b.bare->SetContent(bareSurface.Get());
+        b.bare->SetTransform(D2D1::Matrix3x2F::Scale(1 / kBackdropScale, 1 / kBackdropScale));
+        b.bare.As(&b.bare3);
         b.outgoing.As(&b.outgoing3);
         b.incoming.As(&b.incoming3);
         backdrops_.push_back(std::move(b));
     }
     strip_ = {};  // the strip's tile previews use the wallpaper: redraw on the next setStrip
     stripPreview_.Reset();
-    placeBackdrop(0, 0, 0);
+    placeBackdrop(0, 0, 0, 0);
 }
 
-void SceneRenderer::placeBackdrop(double presence, double transition, int direction) {
+void SceneRenderer::setBareAreas(const std::vector<Rect>& areas) {
+    for (auto& b : backdrops_) {
+        const auto a = std::find_if(areas.begin(), areas.end(), [&](const Rect& r) { return b.spec.monitor.contains(r.cx(), r.cy()); });
+        ComPtr<IDCompositionRectangleClip> clip;
+        b.hasBareArea = a != areas.end() && SUCCEEDED(device_->CreateRectangleClip(&clip));
+        if (!b.hasBareArea) continue;
+        const double x = a->x - b.spec.monitor.x, y = a->y - b.spec.monitor.y;  // the clip is scaled together with the picture
+        clip->SetLeft(float(x * kBackdropScale)); clip->SetRight(float((x + a->w) * kBackdropScale));
+        clip->SetTop(float(y * kBackdropScale)); clip->SetBottom(float((y + a->h) * kBackdropScale));
+        b.bare->SetClip(clip.Get());
+    }
+}
+
+void SceneRenderer::placeBackdrop(double presence, double transition, int direction, double bare) {
     if (!backdropLayer_) return;
-    ComPtr<IDCompositionVisual3> layer3;
-    if (SUCCEEDED(backdropLayer_.As(&layer3))) setOpacity(layer3.Get(), presence);
+    // Opacity goes on the pictures, not on their layer: a fading group costs DWM a texture as large as the screens, every
+    // frame, and frames were lost to it (ADR-013). Invisible pictures are taken out of the tree.
+    auto show = [](IDCompositionVisual3* v, double opacity) {
+        if (!v) return;
+        setOpacity(v, opacity);
+        v->SetVisible(opacity > 0);
+    };
     const double q = direction == 0 ? 1.0 : std::clamp(transition, 0.0, 1.0);
     for (auto& b : backdrops_) {
         const float scale = 1.0f / kBackdropScale;
         const double maxShift = b.overscan;
+        show(b.bare3.Get(), b.hasBareArea && presence < 1 ? bare : 0);
         auto place = [&](IDCompositionVisual2* v, IDCompositionVisual3* v3, double shift, double opacity) {
             v->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) * D2D1::Matrix3x2F::Translation(float(-b.overscan + shift), 0.f));
-            setOpacity(v3, opacity);
+            show(v3, opacity * presence);
         };
         if (direction == 0) {
             place(b.outgoing.Get(), b.outgoing3.Get(), 0, 1);
             place(b.incoming.Get(), b.incoming3.Get(), 0, 0);
         } else {
-            // Old backdrop drifts away slower than the cards; the new one drifts in and fades up.
-            place(b.outgoing.Get(), b.outgoing3.Get(), -direction * maxShift * q, 1 - q);
+            // Old backdrop drifts away slower than the cards; the new one drifts in and fades up over it. The old one stays
+            // opaque, or the real windows would shine through half way.
+            place(b.outgoing.Get(), b.outgoing3.Get(), -direction * maxShift * q, 1);
             place(b.incoming.Get(), b.incoming3.Get(), direction * maxShift * (1 - q), q);
         }
     }

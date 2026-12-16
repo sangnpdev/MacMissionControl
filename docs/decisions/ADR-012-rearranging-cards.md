@@ -63,7 +63,7 @@ opens the overview, drags one card over five others, drops it and closes. "Real"
 | 17, real | 94.8 % | 99.9 % | 8.3 ms | 5.2 ms |
 
 - With 20 windows ADR-011 measured 99.2 % for opening and closing. The difference comes with the load on the machine: our own loop was on time.
-- In one of ten opens over real windows DWM showed nothing for 46 ms, while our loop kept running. We cannot fix that from here.
+- In one of ten opens over real windows DWM showed nothing for 46 ms, while our loop kept running. Found and fixed in ADR-013.
 - From the command to the first frame: 22.5 ms on average with 20 windows and 28.9 ms with the real ones (worst 58.6 ms), first cycle excluded. Most of
   it is waiting for DWM to take in the thumbnails (ADR-011).
 

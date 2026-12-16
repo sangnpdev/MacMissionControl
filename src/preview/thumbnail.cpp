@@ -36,6 +36,8 @@ void Thumbnail::swap(Thumbnail& o) noexcept {
     std::swap(h_, o.h_);
     std::swap(source_, o.source_);
     std::swap(srcRect_, o.srcRect_);
+    std::swap(sourceInWindow_, o.sourceInWindow_);
+    std::swap(sourceSize_, o.sourceSize_);
     std::swap(last_, o.last_);
     std::swap(applied_, o.applied_);
     visual_.Swap(o.visual_);
@@ -67,6 +69,7 @@ void Thumbnail::cropToSource(const RECT& sourceInWindow) {
 bool Thumbnail::create(HWND dest, HWND source, const RECT& sourceInWindow, const ThumbnailLayer& layer) {
     reset();
     source_ = source;
+    sourceInWindow_ = sourceInWindow;
     if (layer.device && createVisual(dest, layer)) {
         cropToSource(sourceInWindow);
         if (!IsRectEmpty(&srcRect_)) {
@@ -108,12 +111,19 @@ bool Thumbnail::createVisual(HWND dest, const ThumbnailLayer& layer) {
         log::check(DwmUpdateThumbnailProperties(h_, &p), "DwmUpdateThumbnailProperties(visual size)");
     }
     base_ = {p.rcDestination.right, p.rcDestination.bottom};
+    sourceSize_ = size;
     visual_->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR);
     visual_->SetBorderMode(DCOMPOSITION_BORDER_MODE_SOFT);  // anti-aliased edges at sub-pixel positions
     visual3_->SetOpacity(0.0f);                             // until the first update
     parent_ = layer.parent;
     if (!log::check(parent_->AddVisual(visual_.Get(), FALSE, nullptr), "AddVisual(thumbnail)")) { reset(); return false; }
     return true;
+}
+
+bool Thumbnail::reusableFor(HWND source, const RECT& sourceInWindow) const {
+    SIZE size{};
+    return visual_ && source_ == source && EqualRect(&sourceInWindow_, &sourceInWindow) && SUCCEEDED(DwmQueryThumbnailSourceSize(h_, &size)) &&
+           size.cx == sourceSize_.cx && size.cy == sourceSize_.cy;
 }
 
 bool Thumbnail::raise() {

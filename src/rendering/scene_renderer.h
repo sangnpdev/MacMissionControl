@@ -83,12 +83,15 @@ public:
     void destroyLabel(Label& label);
     void parkLabel(Label& label);    // off screen, kept for the next open
     void unparkLabel(Label& label);  // back, still invisible
+    // Parts of the screen that can show the bare wallpaper (placeBackdrop's `bare`): where every window has a card.
+    void setBareAreas(const std::vector<Rect>& areas);
     void setFocusChrome(const Rect& cardRect, float dpiScale);  // rasterize ring + shadow for this size
     // Close/minimize/zoom circles. `hot` = hovered button (-1 none); glyphs show while any is hot.
     void setTrafficLights(const TrafficLights& tl, float dpiScale, int hot);
 
     // Per-frame properties.
-    void placeBackdrop(double presence, double transition, int direction);  // transition 0..1 of a desktop slide
+    // transition: 0..1 of a desktop slide. bare: opacity of the wallpaper that hides the windows in the bare areas.
+    void placeBackdrop(double presence, double transition, int direction, double bare);
     // `rest`: where the card is going to stay. The label lands on whole pixels there (sharp text) and moves in sub-pixels.
     void placeLabel(Label& label, const Rect& cardRect, const Rect& rest, double opacity, float gap);
     void placeFocus(const Rect& cardRect, double opacity);
@@ -105,13 +108,16 @@ private:
         ComPtr<IDCompositionVisual2> container;               // clipped to the monitor
         ComPtr<IDCompositionVisual2> outgoing, incoming;      // same surface, crossfaded during a slide
         ComPtr<IDCompositionVisual3> outgoing3, incoming3;
+        ComPtr<IDCompositionVisual2> bare;                    // below them: the wallpaper, not dimmed, clipped to the bare area
+        ComPtr<IDCompositionVisual3> bare3;
+        bool hasBareArea = false;
         ComPtr<IDCompositionSurface> surface;
         float overscan = 0;  // physical px on each side
     };
 
     ComPtr<ID2D1Bitmap1> loadImage(const std::wstring& path, UINT w, UINT h, bool cover);
     ComPtr<ID2D1Bitmap1> iconBitmap(HICON icon);
-    ComPtr<IDCompositionSurface> beginSurface(UINT w, UINT h, ComPtr<ID2D1DeviceContext>& dc);
+    ComPtr<IDCompositionSurface> beginSurface(UINT w, UINT h, ComPtr<ID2D1DeviceContext>& dc, bool opaque = false);
     bool endSurface(IDCompositionSurface* s);
     ComPtr<IDCompositionVisual2> visual(IDCompositionVisual2* parent);
     void placeStripClose();  // shows the close button on strip_.hot, hides it otherwise

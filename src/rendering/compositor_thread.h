@@ -58,7 +58,10 @@ public:
     // Builds the wallpaper backdrops and the desktop strip ahead of time so the first open does not decode images.
     void prepare(std::vector<BackdropSpec> backdrops, StripContent strip);
     // reducedMotion: until the exit, cards fade in place instead of moving (Windows "Animation effects" off).
-    void enter(std::vector<CardTarget> cards, std::vector<BackdropSpec> backdrops, StripContent strip, bool reducedMotion = false);
+    // bareAreas: parts of the screen where every window has a card. The wallpaper hides the windows there, so none is seen in
+    // its old place while its card flies.
+    void enter(std::vector<CardTarget> cards, std::vector<BackdropSpec> backdrops, StripContent strip, bool reducedMotion = false,
+               std::vector<Rect> bareAreas = {});
     // fromGesture: continue a scrub with the gesture spring instead of the exit spring.
     void exit(HWND selected, bool fromGesture = false);
     // slideDir != 0: a desktop switch. Cards that left slide out toward -slideDir and fade; new cards
@@ -88,6 +91,7 @@ private:
         double postedAt = 0;
         std::vector<CardTarget> cards;
         std::vector<BackdropSpec> backdrops;
+        std::vector<Rect> areas;  // Enter
         StripContent strip;
         HWND hwnd = nullptr;  // Exit: selected; Focus, QuickLook, Drag: card
         int slideDir = 0;
@@ -150,6 +154,8 @@ private:
     bool reduced_ = false;  // reduced motion, asked on every open
     double start_ = 0, lastFrame_ = 0, posted_ = 0;
     anim::AnimatedValue presence_;    // backdrop, strip and labels: 0 hidden, 1 shown
+    anim::AnimatedValue bare_;        // wallpaper over the real windows while their cards are elsewhere
+    std::vector<Rect> bareAreas_;
     anim::AnimatedValue focusAlpha_;  // focus ring + shadow
     anim::AnimatedValue deskQ_{1.0};  // desktop slide progress, 0 -> 1
     int deskDir_ = 0;
@@ -158,6 +164,7 @@ private:
     std::vector<BackdropSpec> backdrops_;  // to rebuild the scene with
     struct ParkedLabel { HWND hwnd; SceneRenderer::Label label; };
     std::vector<ParkedLabel> parked_;      // of the last open: drawing text costs frames
+    std::vector<Thumbnail> kept_;          // of the last open, invisible: creating them costs frames
     std::atomic<bool> loseDevice_{false};
     Rect lastFocusRect_;
     TrafficLights traffic_;  // of the focused card (kept while it fades out)

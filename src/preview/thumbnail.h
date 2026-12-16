@@ -38,6 +38,9 @@ public:
     bool update(const Rect& dest, double opacity);
     // Puts a visual above its siblings. False for a DWM thumbnail: create it again instead.
     bool raise();
+    // Still right for `source`? A visual can be kept and shown again (creating one costs DWM frames, ADR-013), unless the
+    // window was resized, minimized or destroyed since.
+    bool reusableFor(HWND source, const RECT& sourceInWindow) const;
     void reset();
 
     explicit operator bool() const { return h_ != nullptr; }
@@ -52,6 +55,8 @@ private:
     HTHUMBNAIL h_ = nullptr;
     HWND source_ = nullptr;
     RECT srcRect_{};
+    RECT sourceInWindow_{};  // what create() was given
+    SIZE sourceSize_{};      // reported by DWM then
     DWM_THUMBNAIL_PROPERTIES last_{};  // last properties DWM accepted
     bool applied_ = false;
 

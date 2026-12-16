@@ -30,6 +30,9 @@ const Api& api() {
 void PresentStats::begin() {
     targets_.clear();
     last_ = 0;
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    begin_ = now.QuadPart;
     if (api()) api().frameId(COMPOSITION_FRAME_ID_COMPLETED, &last_);
 }
 
@@ -48,13 +51,16 @@ void PresentStats::poll() {
             const auto& c = ts.completedStats;
             auto t = std::find_if(targets_.begin(), targets_.end(), [&](const Target& k) { return k.id == ids[i]; });
             if (t == targets_.end()) {
-                targets_.push_back({ids[i], c.presentCount, c.presentCount, c.refreshCount, c.refreshCount, c.time, 0});
+                targets_.push_back({ids[i], c.presentCount, c.presentCount, c.refreshCount, c.refreshCount, c.time});
                 continue;
             }
             if (c.time <= t->lastTime) continue;
             if (c.presentCount != t->lastPresent) {
                 const double perFrame = double(c.time - t->lastTime) / api().ticksPerMs / double(c.presentCount - t->lastPresent);
-                t->maxGapMs = std::max(t->maxGapMs, perFrame);
+                if (perFrame > t->maxGapMs) {
+                    t->maxGapMs = perFrame;
+                    t->maxGapAtMs = double(LONGLONG(c.time) - begin_) / api().ticksPerMs;
+                }
                 t->lastPresent = c.presentCount;
                 t->lastTime = c.time;
             }
@@ -66,7 +72,7 @@ void PresentStats::poll() {
 PresentStats::Result PresentStats::result() const {
     Result best;
     for (const auto& t : targets_)
-        if (t.lastPresent - t.firstPresent >= best.presented) best = {t.lastPresent - t.firstPresent, t.lastRefresh - t.firstRefresh, t.maxGapMs};
+        if (t.lastPresent - t.firstPresent >= best.presented) best = {t.lastPresent - t.firstPresent, t.lastRefresh - t.firstRefresh, t.maxGapMs, t.maxGapAtMs};
     return best;
 }
 
