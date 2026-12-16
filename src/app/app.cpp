@@ -47,6 +47,7 @@ std::wstring exePathOfWindow(HWND h) {
     return path;
 }
 constexpr UINT_PTR kTimerBenchOpen = 1, kTimerBenchClose = 2, kTimerRefresh = 3, kTimerScrubEnd = 4, kTimerSwipeLock = 5, kTimerExitSwitch = 6, kTimerMove = 7;
+constexpr UINT kNewDesktopTimeoutMs = 4000;  // creating a desktop, or coming back from it
 constexpr UINT kMoveTimeoutMs = 1000;   // Explorer does not answer: give up on the move
 constexpr double kScrubTravel = 600.0;  // wheel units for a full scrub (5 mouse-wheel notches)
 constexpr int kSwipeThreshold = 240;    // horizontal wheel units for one desktop step
@@ -153,7 +154,14 @@ void App::onDesktopChanged() {
     const DesktopId beforeId = before >= 0 ? desktopState_->desktops[before].id : DesktopId{};
     const bool switched = s->current >= 0 && !(s->desktops[s->current].id == beforeId);
     desktopState_ = s;
-    if (state_ == State::Open || state_ == State::Opening) comp_.setStrip(stripContent());  // names, count, current
+    if (newDesktop_ == NewDesktop::Creating && s->current >= 0 && s->desktops.size() > beforeNew_.desktops.size() &&
+        (newHome_.isNull() ? s->current > 0 : beforeNew_.indexOf(s->desktops[s->current].id) < 0)) {
+        newDesktop_ = NewDesktop::Moving;
+        if (newHome_.isNull()) newHome_ = s->desktops.front().id;  // the only desktop had no id until now
+        startMove(moving_, newHome_, s->desktops[s->current].id, *s);
+        return;
+    }
+    if (newDesktop_ == NewDesktop::None && (state_ == State::Open || state_ == State::Opening)) comp_.setStrip(stripContent());  // names, count, current
     if (!switched) return;  // e.g. a rename, or a desktop added elsewhere
     log::write("desktop: now %d of %zu", s->current, s->desktops.size());
 
@@ -174,6 +182,11 @@ void App::onDesktopChanged() {
         } else if (!(s->desktops[s->current].id == removeId_) || s->desktops.size() < 2 || !desktops_.removeCurrent()) {
             removeId_ = returnId_ = {};  // the switch went elsewhere: never remove a desktop we did not aim at
         }
+    }
+    if (newDesktop_ != NewDesktop::None) {
+        // Back home: give the shell a moment to uncloak the windows, then update the overview once.
+        if (newDesktop_ == NewDesktop::Returning && s->desktops[s->current].id == newHome_) SetTimer(overlay_, kTimerMove, 150, nullptr);
+        return;
     }
     if (state_ == State::Open || state_ == State::Opening) {
         const int afterIdx = s->current;
@@ -241,7 +254,7 @@ void App::applyAppFilter(std::vector<WindowInfo>& windows) const {
 
 void App::refreshWindows() {
     KillTimer(overlay_, kTimerRefresh);
-    if (state_ != State::Open && state_ != State::Opening) return;
+    if ((state_ != State::Open && state_ != State::Opening) || newDesktop_ != NewDesktop::None) return;
     auto fresh = wm_.enumerate(rules_);
     applyAppFilter(fresh);
     std::erase_if(fresh, [&](const WindowInfo& w) { return dismissed_.contains(w.hwnd); });
@@ -486,7 +499,7 @@ void App::setFocus(HWND hwnd) {
 
 bool App::dragAvailable() const {
     return cfg_.moveBetweenDesktops && !moveBroken_ && !moving_ && windowMoveSupported() && desktopState_ && desktopState_->current >= 0 &&
-           stripLayout_.tiles.size() >= 2;
+           (stripLayout_.tiles.size() >= 2 || (!stripLayout_.tiles.empty() && !stripLayout_.plus.empty()));
 }
 
 void App::dragTo(double x, double y) {
@@ -499,6 +512,7 @@ void App::dragTo(double x, double y) {
     }
     int tile = stripTileAt(x, y);
     if (desktopState_ && tile == desktopState_->current) tile = -1;  // already there
+    if (stripLayout_.plus.contains(x, y)) tile = int(stripLayout_.tiles.size());
     if (tile != dropTile_ || stripHot_ != -1) {
         dropTile_ = tile;
         stripHot_ = -1;
@@ -520,18 +534,31 @@ void App::endDrag(bool drop) {
     if (!card) return;
     if (state_ == State::Open || state_ == State::Opening) comp_.setStrip(stripContent());
     const auto state = drop && tile >= 0 ? desktops_.read() : std::nullopt;
-    if (!state || !desktopState_ || tile >= int(desktopState_->desktops.size())) {
+    const bool plus = tile == int(stripLayout_.tiles.size());
+    if (!state || state->current < 0 || (!plus && tile >= int(state->desktops.size()))) {
         comp_.drag(nullptr, {});  // springs back to its slot
         return;
     }
-    log::write("drag: drop %p on desktop %d", static_cast<void*>(card), tile);
+    log::write("drag: drop %p on %s %d", static_cast<void*>(card), plus ? "a new desktop," : "desktop", tile);
     moving_ = card;  // the card stays where it was dropped until the answer comes
+    if (!plus) {
+        startMove(card, state->desktops[state->current].id, state->desktops[tile].id, *state);
+        return;
+    }
+    newDesktop_ = NewDesktop::Creating;
+    beforeNew_ = *state;
+    newHome_ = state->desktops[state->current].id;
+    SetTimer(overlay_, kTimerMove, kNewDesktopTimeoutMs, nullptr);
+    if (!desktops_.create()) finishNewDesktop();
+}
+
+void App::startMove(HWND card, const DesktopId& from, const DesktopId& target, const DesktopState& state) {
     SetTimer(overlay_, kTimerMove, kMoveTimeoutMs, nullptr);
     // Detached on purpose: if Explorer hangs, the call cannot be cancelled and the overlay must not wait for it.
     // It holds copies only, never `this`.
-    std::thread([overlay = overlay_, token = ++moveToken_, card, target = desktopState_->desktops[tile].id, state = *state] {
+    std::thread([overlay = overlay_, token = ++moveToken_, card, from, target, state] {
         const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        const MoveResult r = SUCCEEDED(co) ? moveWindowToDesktop(card, target, state) : MoveResult::Refused;
+        const MoveResult r = SUCCEEDED(co) ? moveWindowToDesktop(card, from, target, state) : MoveResult::Refused;
         if (SUCCEEDED(co)) CoUninitialize();
         PostMessageW(overlay, kMsgMoveDone, WPARAM(r), token);
     }).detach();
@@ -540,17 +567,40 @@ void App::endDrag(bool drop) {
 void App::moveDone(MoveResult r) {
     KillTimer(overlay_, kTimerMove);
     ++moveToken_;
-    const HWND card = std::exchange(moving_, nullptr);
     if (r == MoveResult::Broken) {
         moveBroken_ = true;
         log::write("drag: moving windows between desktops is off until the app restarts");
     }
-    if (r == MoveResult::Moved) {
-        refreshWindows();  // it is on another desktop now: its card goes
-        if (previous_ == card) previous_ = topWindow();  // activating the moved window would switch desktops
+    // Activating the moved window on exit would switch desktops.
+    if (r == MoveResult::Moved && previous_ == moving_) previous_ = topWindow(moving_);
+    if (newDesktop_ == NewDesktop::Moving) {
+        newDesktop_ = NewDesktop::Returning;
+        SetTimer(overlay_, kTimerMove, kNewDesktopTimeoutMs, nullptr);
+        const int home = desktopState_->indexOf(newHome_);
+        const DesktopId created = desktopState_->current >= 0 ? desktopState_->desktops[desktopState_->current].id : DesktopId{};
+        // Refused: nothing moved, so the desktop we just made is empty. Remove it, but only while it is the current one.
+        if (r == MoveResult::Refused && !created.isNull() && !(created == newHome_) && beforeNew_.indexOf(created) < 0 && desktops_.removeCurrent()) {
+            removeId_ = created;
+            returnId_ = newHome_;
+        } else {
+            requestDesktop(home);
+        }
+        return;
     }
+    moving_ = nullptr;
+    if (r == MoveResult::Moved) refreshWindows();  // it is on another desktop now: its card goes
     // Not moved, or moved and still listed: back to its slot. No card left: this does nothing visible.
     if (state_ == State::Open || state_ == State::Opening) comp_.drag(nullptr, {});
+}
+
+void App::finishNewDesktop() {
+    KillTimer(overlay_, kTimerMove);
+    newDesktop_ = NewDesktop::None;
+    moving_ = nullptr;
+    if (state_ != State::Open && state_ != State::Opening) return;
+    comp_.setStrip(stripContent());  // first: plan() uses its layout
+    refreshWindows();
+    comp_.drag(nullptr, {});  // not moved: back to its slot
 }
 
 void App::quickLook(HWND hwnd) {
@@ -616,9 +666,9 @@ void App::trafficAction(std::size_t i, int button) {
     }
 }
 
-HWND App::topWindow() const {
+HWND App::topWindow(HWND except) const {
     for (const auto& w : windows_)
-        if (!w.minimized) return w.hwnd;
+        if (!w.minimized && w.hwnd != except) return w.hwnd;
     return nullptr;
 }
 
@@ -666,6 +716,10 @@ void App::close(HWND selected, const char* reason, bool fromGesture) {
     log::write("close: %s, selected %p", reason, static_cast<void*>(selected));
     state_ = State::Closing;
     endDrag(false);
+    if (newDesktop_ != NewDesktop::None) {  // closed half way: activating a window of the home desktop goes back there
+        ++moveToken_;
+        finishNewDesktop();
+    }
     quickLook_ = nullptr;
     exitAfterSwitch_ = false;
     KillTimer(overlay_, kTimerExitSwitch);
@@ -853,6 +907,7 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == VK_ESCAPE) endDrag(false);
             return 0;
         }
+        if (newDesktop_ != NewDesktop::None && wp != VK_ESCAPE && wp != VK_RETURN) return 0;  // no desktop switches in between
         if (wp == VK_ESCAPE && quickLook_) quickLook(nullptr);
         else if (wp == VK_ESCAPE) close(previous_, "esc");
         else if (wp == VK_RETURN) close(focus_ ? focus_ : previous_, "enter");
@@ -926,7 +981,8 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case kMsgDesktopCommand:
         log::write("desktop command %llu", static_cast<unsigned long long>(wp));
-        if (wp == kDesktopNew) desktops_.create();
+        if (newDesktop_ != NewDesktop::None) {}
+        else if (wp == kDesktopNew) desktops_.create();
         else if (!desktopState_) {}
         else if (wp == kDesktopNext) requestDesktop(desktopState_->current + 1);
         else if (wp == kDesktopPrev) requestDesktop(desktopState_->current - 1);
@@ -954,6 +1010,7 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         if (dragged) dragTo(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));  // the tile under the mouse now
         endDrag(true);
         if (dragged) return 0;
+        if (newDesktop_ != NewDesktop::None && stripLayout_.band.contains(GET_X_LPARAM(lp), GET_Y_LPARAM(lp))) return 0;
         if (state_ != State::Open && state_ != State::Opening) return 0;
         const double x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         if (quickLook_) {
@@ -1025,7 +1082,10 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == kTimerBenchClose) close(previous_, "bench");
         if (wp == kTimerRefresh) refreshWindows();
         if (wp == kTimerScrubEnd) endScroll();
-        if (wp == kTimerMove && moving_) {
+        if (wp == kTimerMove && (newDesktop_ == NewDesktop::Creating || newDesktop_ == NewDesktop::Returning)) {
+            if (newDesktop_ == NewDesktop::Creating) log::write("drag: no new desktop after %u ms", kNewDesktopTimeoutMs);
+            finishNewDesktop();
+        } else if (wp == kTimerMove && moving_) {
             log::write("drag: no answer from the shell after %u ms", kMoveTimeoutMs);
             moveDone(MoveResult::Broken);
         }

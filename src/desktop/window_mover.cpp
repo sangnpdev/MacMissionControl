@@ -39,18 +39,18 @@ bool windowMoveSupported() {
     return ok;
 }
 
-MoveResult moveWindowToDesktop(HWND hwnd, const DesktopId& target, const DesktopState& state) {
+MoveResult moveWindowToDesktop(HWND hwnd, const DesktopId& from, const DesktopId& target, const DesktopState& state) {
     if (!windowMoveSupported()) return fail(MoveResult::Broken, "Windows build not on the allow-list", S_OK);
     if (state.current < 0 || state.indexOf(target) < 0) return fail(MoveResult::Refused, "unknown desktop", S_OK);
     const GUID to = toGuid(target), current = toGuid(state.desktops[state.current].id);
 
-    // Public API first: a window that is not on the current desktop alone (pinned, gone) is none of our business.
+    // Public API first: a window that is not on that one desktop (pinned, gone) is none of our business.
     ComPtr<IVirtualDesktopManager> vdm;
     HRESULT hr = CoCreateInstance(CLSID_VirtualDesktopManager, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&vdm));
     if (FAILED(hr)) return fail(MoveResult::Broken, "IVirtualDesktopManager", hr);
     GUID on{};
     hr = vdm->GetWindowDesktopId(hwnd, &on);
-    if (FAILED(hr) || on != current) return fail(MoveResult::Refused, "window is not on the current desktop", hr);
+    if (FAILED(hr) || on != toGuid(from)) return fail(MoveResult::Refused, "window is not on the desktop it was dragged from", hr);
 
     ComPtr<IServiceProvider> sp;
     hr = CoCreateInstance(shell::kImmersiveShell, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&sp));

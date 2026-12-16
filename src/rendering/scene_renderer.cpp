@@ -66,7 +66,7 @@ void SceneRenderer::reset() {
     labelFormat_.Reset();
     focus_.Reset(); focus3_.Reset(); focusRaster_ = {};
     traffic_.Reset(); traffic3_.Reset(); trafficRaster_ = {}; trafficHot_ = -2;
-    stripVisual_.Reset(); stripVisual3_.Reset(); stripRing_.Reset(); stripClose_.Reset(); stripClose3_.Reset(); stripDrop_.Reset(); stripDrop3_.Reset(); strip_ = {};
+    stripVisual_.Reset(); stripVisual3_.Reset(); stripRing_.Reset(); stripClose_.Reset(); stripClose3_.Reset(); stripDrop_.Reset(); stripDrop3_.Reset(); stripDropPlus_.Reset(); stripDropPlus3_.Reset(); strip_ = {};
     stripPreview_.Reset();
     cardClose_.Reset(); cardClose3_.Reset(); cardCloseSize_ = 0;
     backdropLayer_.Reset(); focusLayer_.Reset(); labelLayer_.Reset(); trafficLayer_.Reset(); stripLayer_.Reset(); root_.Reset();
@@ -443,7 +443,8 @@ void SceneRenderer::setStrip(const StripContent& s) {
     if (stripRing_) stripLayer_->RemoveVisual(stripRing_.Get());
     if (stripClose_) stripLayer_->RemoveVisual(stripClose_.Get());
     if (stripDrop_) stripLayer_->RemoveVisual(stripDrop_.Get());
-    stripVisual_.Reset(); stripVisual3_.Reset(); stripRing_.Reset(); stripClose_.Reset(); stripClose3_.Reset(); stripDrop_.Reset(); stripDrop3_.Reset();
+    if (stripDropPlus_) stripLayer_->RemoveVisual(stripDropPlus_.Get());
+    stripVisual_.Reset(); stripVisual3_.Reset(); stripRing_.Reset(); stripClose_.Reset(); stripClose3_.Reset(); stripDrop_.Reset(); stripDrop3_.Reset(); stripDropPlus_.Reset(); stripDropPlus3_.Reset();
     if (s.band.empty() || s.tiles.empty()) return;
 
     const float d = s.dpiScale, radius = 8.f * d;
@@ -508,17 +509,21 @@ void SceneRenderer::setStrip(const StripContent& s) {
 
     // Highlight ring of the current desktop: its own visual so it can glide between tiles.
     stripRingPad_ = std::round(4.f * d);
-    ComPtr<ID2D1DeviceContext> rdc;
-    const UINT rw = UINT(std::ceil(t0.w + 2 * stripRingPad_)), rh = UINT(std::ceil(t0.h + 2 * stripRingPad_));
-    auto ringSurface = beginSurface(rw, rh, rdc);
+    auto makeRing = [&](const Rect& tile) -> ComPtr<IDCompositionSurface> {
+        ComPtr<ID2D1DeviceContext> rdc;
+        const UINT rw = UINT(std::ceil(tile.w + 2 * stripRingPad_)), rh = UINT(std::ceil(tile.h + 2 * stripRingPad_));
+        auto ring = beginSurface(rw, rh, rdc);
+        if (!ring) return nullptr;
+        ComPtr<ID2D1SolidColorBrush> ringBrush;
+        rdc->CreateSolidColorBrush(white(0.95f), &ringBrush);
+        const float stroke = std::max(2.f, std::round(2.5f * d));
+        rdc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(stroke / 2, stroke / 2, rw - stroke / 2, rh - stroke / 2), radius + stripRingPad_, radius + stripRingPad_),
+                                  ringBrush.Get(), stroke);
+        rdc->PopAxisAlignedClip();
+        return endSurface(ring.Get()) ? ring : nullptr;
+    };
+    auto ringSurface = makeRing(t0);
     if (!ringSurface) return;
-    ComPtr<ID2D1SolidColorBrush> ringBrush;
-    rdc->CreateSolidColorBrush(white(0.95f), &ringBrush);
-    const float stroke = std::max(2.f, std::round(2.5f * d));
-    rdc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(stroke / 2, stroke / 2, rw - stroke / 2, rh - stroke / 2), radius + stripRingPad_, radius + stripRingPad_),
-                              ringBrush.Get(), stroke);
-    rdc->PopAxisAlignedClip();
-    if (!endSurface(ringSurface.Get())) return;
     stripRing_ = visual(stripLayer_.Get());
     if (!stripRing_) return;
     stripRing_->SetContent(ringSurface.Get());
@@ -528,8 +533,17 @@ void SceneRenderer::setStrip(const StripContent& s) {
         stripDrop_->SetContent(ringSurface.Get());
         stripDrop_->SetOffsetY(float(t0.y) - stripRingPad_);
         stripDrop_.As(&stripDrop3_);
-        placeStripClose();
     }
+    if (auto plusRing = s.plus.empty() ? nullptr : makeRing(s.plus)) {
+        stripDropPlus_ = visual(stripLayer_.Get());
+        if (stripDropPlus_) {
+            stripDropPlus_->SetContent(plusRing.Get());
+            stripDropPlus_->SetOffsetX(float(s.plus.x) - stripRingPad_);
+            stripDropPlus_->SetOffsetY(float(s.plus.y) - stripRingPad_);
+            stripDropPlus_.As(&stripDropPlus3_);
+        }
+    }
+    placeStripClose();
 
     // Close button: one visual, moved to the hovered tile (macOS style: dark disc with a light cross).
     if (s.closes.empty()) return;
@@ -561,6 +575,7 @@ void SceneRenderer::placeStripClose() {
         stripDrop3_->SetVisible(drop);
         if (drop) stripDrop_->SetOffsetX(float(strip_.tiles[strip_.drop].x) - stripRingPad_);
     }
+    if (stripDropPlus3_) stripDropPlus3_->SetVisible(strip_.drop >= 0 && strip_.drop == int(strip_.tiles.size()));
     if (!stripClose_ || !stripClose3_) return;
     const bool show = strip_.hot >= 0 && strip_.hot < int(strip_.closes.size());
     stripClose3_->SetVisible(show);

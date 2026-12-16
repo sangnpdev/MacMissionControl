@@ -39,7 +39,7 @@ function Wait-Desktop([scriptblock]$cond, [int]$ms = 4000) {
     while ($sw.ElapsedMilliseconds -lt $ms) { $d = Get-Desktops; if (& $cond $d) { return $d }; Start-Sleep -Milliseconds 50 }
     throw "timeout waiting for desktop state"
 }
-# Center of a strip tile in overlay client coordinates; same arithmetic as layoutStrip (src/ui/layout.cpp).
+# Center of a strip tile (index = count: the "+" button) in overlay client coordinates; same arithmetic as layoutStrip (src/ui/layout.cpp).
 # shortcut: assumes the tiles fit without shrinking, mirror that branch to run with a dozen desktops or more.
 [Kb]::SetProcessDpiAwarenessContext([IntPtr]-4) | Out-Null  # physical pixels, like the app
 Add-Type -AssemblyName System.Windows.Forms
@@ -48,7 +48,8 @@ function Get-TileCenter([int]$index, [int]$count) {
     $h = [math]::Min([math]::Max($w.Height * 0.13, 90 * $k), 190 * $k)
     $tileH = $h - 2 * 12 * $k - 22 * $k; $tileW = $tileH * $scr.Bounds.Width / $scr.Bounds.Height; $gap = 18 * $k
     $left = $w.Left + $w.Width / 2 - ($count * $tileW + 0.6 * $tileH + $gap * $count) / 2
-    @{ X = [int]($left + $index * ($tileW + $gap) + $tileW / 2) - [Kb]::GetSystemMetrics(76)   # SM_XVIRTUALSCREEN
+    $half = $(if ($index -eq $count) { 0.3 * $tileH } else { $tileW / 2 })
+    @{ X = [int]($left + $index * ($tileW + $gap) + $half) - [Kb]::GetSystemMetrics(76)   # SM_XVIRTUALSCREEN
        Y = [int]($w.Top + 12 * $k + $tileH / 2) - [Kb]::GetSystemMetrics(77) }
 }
 function Shot([string]$name) { if ($Shots) { & "$PSScriptRoot\screenshot.ps1" -Out (Join-Path $Shots "$name.png") } }
@@ -109,6 +110,23 @@ try {
     Write-Host "drag to the other desktop -> window moved, overview open, same desktop: $moved"
     if (-not $moved) { Write-Warning 'dragging a window to a desktop did not work' }
 
+    # Released on "+": a new desktop with that window, and the user is back where they were.
+    $plus = Get-TileCenter $d.Ids.Count $d.Ids.Count
+    $p = Start-Drag
+    foreach ($i in 1..12) { Mouse 0x0200 ([int]($p.X + ($plus.X - $p.X) * $i / 12)) ([int]($p.Y + ($plus.Y - $p.Y) * $i / 12)) }
+    Start-Sleep -Milliseconds 150; Shot '6d-drag-over-plus'
+    Mouse 0x0202 $plus.X $plus.Y 0
+    $idsBefore = $d.Ids   # not $d inside the block: Wait-Desktop has its own $d
+    $n = Wait-Desktop { param($n) $n.Ids.Count -eq $idsBefore.Count + 1 }
+    $created2 = $n.Ids | Where-Object { $idsBefore -notcontains $_ }
+    Start-Sleep -Milliseconds 400; Shot '6e-in-between'
+    Wait-Desktop { param($n) $n.Current -eq $home_ } | Out-Null
+    Start-Sleep -Milliseconds 1200; Shot '6f-dropped-on-plus'
+    $ok = (LogCount ' moved') -eq 2 -and [Kb]::IsWindowVisible($ov) -and (Get-Desktops).Current -eq $home_
+    Write-Host "drag to + -> new desktop with the window, overview open, same desktop: $ok"
+    if (-not $ok) { Write-Warning 'dragging a window to + did not work' }
+    $d = Get-Desktops; $tile = Get-TileCenter ([array]::IndexOf($d.Ids, $created)) $d.Ids.Count
+
     # A click on a desktop tile goes there and leaves the overview. Posted to the overlay only.
     [Kb]::PostMessage($ov, 0x0202, [IntPtr]0, [IntPtr](($tile.Y -shl 16) -bor ($tile.X -band 0xFFFF))) | Out-Null
     Wait-Desktop { param($d) $d.Current -eq $created } | Out-Null
@@ -120,8 +138,8 @@ try {
     Start-Process $mc -ArgumentList '--quit' -Wait
     $procs | ForEach-Object { if (-not $_.HasExited) { Stop-Process -Id $_.Id } }
     Start-Sleep -Milliseconds 500
-    # Remove only the desktop this script created.
-    if ($created) {
+    # Remove only the desktops this script created.
+    foreach ($created in @($created2, $created | Where-Object { $_ })) {
         for ($guard = 0; $guard -lt 10 -and (Get-Desktops).Current -ne $created; $guard++) {
             $d = Get-Desktops
             $right = [array]::IndexOf($d.Ids, $created) -gt [array]::IndexOf($d.Ids, $d.Current)

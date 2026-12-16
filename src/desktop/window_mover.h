@@ -15,7 +15,8 @@ enum class MoveResult {
 
 bool windowMoveSupported();  // Windows build on the allow-list
 
-// Blocks on calls into Explorer: never on the UI thread. Needs COM on the calling thread. `state`: the registry state now.
-MoveResult moveWindowToDesktop(HWND hwnd, const DesktopId& target, const DesktopState& state);
+// Blocks on calls into Explorer: never on the UI thread. Needs COM on the calling thread. `from`: the desktop the window
+// must be on. `state`: the registry state now.
+MoveResult moveWindowToDesktop(HWND hwnd, const DesktopId& from, const DesktopId& target, const DesktopState& state);
 
 }  // namespace mc

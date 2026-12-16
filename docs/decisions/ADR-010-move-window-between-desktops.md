@@ -50,6 +50,10 @@ the window, so the fallback is that dragging onto a desktop is not offered. The 
 - Call from a short-lived worker thread, not the UI thread. These are calls into Explorer: if it hangs, a topmost
   full-screen overlay must still close. After 1 s without an answer, treat it as a failure.
 - One move at a time.
+- **Drop on "+"**: the desktop is created with Ctrl+Win+D (ADR-003), not with the internal `CreateDesktop`, so
+  `MoveViewToDesktop` stays the only internal call that changes anything. The shortcut also switches to the new desktop:
+  the window is moved from there and the user is taken back, one shortcut per desktop in between. The overview ignores
+  these switches and updates once at the end. If the window is refused, the new, empty desktop is removed again.
 - Never call the internal switch functions. The Explorer freezes reported for these interfaces were traced to
   simultaneous animated switches.
 - Off switch in the config: `integration.moveBetweenDesktops`.
@@ -69,7 +73,8 @@ the window, so the fallback is that dragging onto a desktop is not offered. The 
 - The user stayed on their desktop during each move, and Explorer did not restart.
 - The call took 0.7 to 1.5 ms. This is probe output from two runs, not a benchmark.
 - In the app, `scripts/desktop-smoke.ps1` drags a card onto another desktop's tile with the overview open: the window
-  moves, its card goes, and the overview stays open on the same desktop. A drop outside the strip moves nothing.
+  moves, its card goes, and the overview stays open on the same desktop. A drop outside the strip moves nothing. A drop on "+"
+  creates a desktop with the window and ends on the starting desktop.
 - A dead `HWND` is refused with `0x8002802B`.
 
 ```powershell

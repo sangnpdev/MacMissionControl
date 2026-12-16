@@ -63,12 +63,14 @@ private:
     std::vector<BackdropSpec> backdrops() const;
     void setFocus(HWND hwnd);
     int cardAt(double x, double y) const;
-    HWND topWindow() const;  // top window that is not minimized, or null
+    HWND topWindow(HWND except = nullptr) const;  // top window that is not minimized, or null
     // Dragging a card onto a desktop tile moves its window there (ADR-010).
     bool dragAvailable() const;
     void dragTo(double x, double y);
     void endDrag(bool drop);
+    void startMove(HWND card, const DesktopId& from, const DesktopId& target, const DesktopState& state);
     void moveDone(MoveResult r);
+    void finishNewDesktop();
     void quickLook(HWND hwnd);                      // enlarges that card; null ends it
     int focusIndex() const;                         // index in windows_ of focus_, or -1
     TrafficLights trafficFor(std::size_t i) const;  // buttons under card i (empty if disabled or too narrow)
@@ -111,8 +113,13 @@ private:
     HWND pressed_ = nullptr;        // card under the pressed left button: a drag candidate
     POINT pressAt_{};
     HWND drag_ = nullptr;           // card being dragged
-    int dropTile_ = -1;             // desktop tile it would go to, -1 none
+    int dropTile_ = -1;             // desktop tile it would go to, number of tiles = the "+" button, -1 none
     HWND moving_ = nullptr;         // dropped; the worker is moving its window
+    // A drop on "+": Ctrl+Win+D creates a desktop but also switches to it, so the window is moved from there and the
+    // user is taken back. The overview does not follow these switches: it keeps its picture until the end.
+    enum class NewDesktop { None, Creating, Moving, Returning } newDesktop_ = NewDesktop::None;
+    DesktopState beforeNew_;        // when it was dropped
+    DesktopId newHome_;             // desktop to come back to
     LPARAM moveToken_ = 0;          // a late answer of a worker we gave up on is ignored
     bool moveBroken_ = false;       // the shell interfaces misbehaved: no dragging until the app restarts
     POINT lastMouse_{-1, -1};
