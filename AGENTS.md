@@ -53,6 +53,15 @@ Read `docs/architecture/system-design.md` and `docs/decisions/` before changing 
 - Pure modules (`animation`, `ui/layout`, `ui/tile_menu_layout`, `window/layout_engine`, `window/window_filter`, `config`) must stay free of
   `<windows.h>` and must have unit tests in `tests/unit_tests.cpp`.
 
+## Velora Effects development
+
+`docs/docs-effects/` is the authoritative specification for Velora Effects (45 effect ideas: 41 planned, 4 POC-only `E38`–`E41`, plus Dynamic Effects and Effect Studio). Before any Effects design or code change, read `docs/docs-effects/README.md`, `00-PRODUCT-VISION.md`, `01-MANDATORY-RULES.md`, `02-ARCHITECTURE-AUDIT.md`, `19-MISSION-CONTROL-INTEGRATION.md`, `20-SECURITY-AND-PRIVACY.md`, `21-PERFORMANCE-STANDARDS.md`, `22-TESTING-STRATEGY.md`, `23-ACCEPTANCE-CRITERIA.md`, and `24-IMPLEMENTATION-ROADMAP.md`, plus the relevant technical/effect specifications and Phase 01 audit deliverables (`docs/architecture/velora-effects-architecture-audit.md`, `docs/architecture/velora-effects-integration-proposal.md`, `docs/technical-research/velora-effects-feasibility.md`, `docs/benchmarks/velora-effects-performance-baseline.md`).
+
+- **Preserve existing Mission Control.** Follow binding rules `M-01`–`M-20` alongside all rules above. Preserve existing Mission Control behavior, UI, C++20/Win32/D3D11/D2D1/DirectComposition stack, design language, gestures, shortcuts, animations, and measured performance. Do not replace the language/framework (do not introduce Rust or Electron/WebView) or perform unrelated refactors.
+- **Phase-by-phase execution only.** Work strictly within the currently approved roadmap phase (`24-IMPLEMENTATION-ROADMAP.md`). Do not implement unapproved phases or bulk-implement the catalog. `E02` Golden Mai is `P0` and must have distinct assets and material profiles from `E03` Peach Blossom and `E04` Sakura. `E38`–`E41` are POC-only research items until separately approved.
+- **Native, safe, bounded, opt-in.** Reuse verified existing services where compatible; keep effects off by default (feature-flagged, zero idle simulation/rendering when disabled), click-through, non-activating, bounded in CPU/RAM/GPU/queues, and suppressed cleanly across Mission Control transitions. Never use DLL injection, DWM/Explorer patching, privilege escalation, application content capture/OCR, input history recording, executable preset scripts, arbitrary user shaders, or undisclosed network traffic.
+- **Evidence-based reporting and gates.** Audit actual source before editing; never invent file paths, APIs, findings, test results, or performance numbers. Every phase requires functional, regression, security/privacy, and paired performance validation against the measured baseline. Report explicit statuses (`VERIFIED`, `PROPOSED`, `UNVERIFIED`, `PASS`, `FAIL`, `BLOCKED`, `NOT TESTED`) with commands and evidence; never claim completion while mandatory gates are failing or untested. If a supported Windows API cannot satisfy a requirement, stop at the gate, document the limitation, and request a scoped decision.
+
 ## Verify before claiming done
 
 ```powershell

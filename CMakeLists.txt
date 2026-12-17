@@ -27,7 +27,11 @@ add_library(mc_core STATIC
   src/window/titlebar_profile.cpp
   src/window/compat_engine.cpp
   src/window/app_registry.cpp
-  src/config/animation_config.cpp)
+  src/config/animation_config.cpp
+  src/effects/effects_catalog.cpp
+  src/effects/effects_collision.cpp
+  src/effects/effects_rules.cpp
+  src/effects/effects_simulation.cpp)
 target_include_directories(mc_core PUBLIC src)
 
 # Native application.
@@ -51,9 +55,15 @@ add_executable(MissionControl WIN32
   src/app/settings_window.cpp
   src/app/window_tiler.cpp
   src/app/tiling_menu.cpp
+  src/effects/effects_assets.cpp
+  src/effects/effects_window_tracker.cpp
+  src/effects/effects_renderer.cpp
+  src/effects/weather_client.cpp
+  src/effects/effects_manager.cpp
+  src/effects/effects_settings_window.cpp
   resources/version.rc
   resources/app.manifest)
-target_link_libraries(MissionControl PRIVATE mc_core dwmapi dcomp avrt d3d11 d2d1 dwrite windowscodecs dxgi dxguid dbghelp ole32 shell32 shcore user32 comctl32 comdlg32 version)
+target_link_libraries(MissionControl PRIVATE mc_core dwmapi dcomp avrt d3d11 d2d1 dwrite windowscodecs dxgi dxguid dbghelp ole32 shell32 shcore user32 comctl32 comdlg32 version wtsapi32 winhttp)
 target_compile_definitions(MissionControl PRIVATE MC_VERSION_MAJOR=${PROJECT_VERSION_MAJOR} MC_VERSION_MINOR=${PROJECT_VERSION_MINOR} MC_VERSION_PATCH=${PROJECT_VERSION_PATCH})
 
 # Benchmark helper: creates N plain top-level windows of class MCBenchWindow.
@@ -72,8 +82,9 @@ add_test(NAME unit_tests COMMAND unit_tests)
 
 # Needs an interactive desktop (real DWM). Run with: ctest -L integration
 add_executable(integration_tests tests/integration_tests.cpp src/window/window_manager.cpp src/preview/thumbnail.cpp
-  src/rendering/compositor_thread.cpp src/rendering/scene_renderer.cpp src/rendering/traffic_lights_draw.cpp src/app/autostart.cpp src/diagnostics/log.cpp src/diagnostics/present_stats.cpp)
-target_link_libraries(integration_tests PRIVATE mc_core dwmapi dcomp avrt d3d11 d2d1 dwrite windowscodecs dxgi dxguid ole32 shcore user32 advapi32)
+  src/rendering/compositor_thread.cpp src/rendering/scene_renderer.cpp src/rendering/traffic_lights_draw.cpp src/app/autostart.cpp src/diagnostics/log.cpp src/diagnostics/present_stats.cpp
+  src/effects/effects_assets.cpp src/effects/effects_window_tracker.cpp src/effects/effects_renderer.cpp src/effects/weather_client.cpp src/effects/effects_manager.cpp src/app/edge_poc.cpp src/app/tiling_menu.cpp src/app/window_tiler.cpp)
+target_link_libraries(integration_tests PRIVATE mc_core dwmapi dcomp avrt d3d11 d2d1 dwrite windowscodecs dxgi dxguid ole32 shell32 shcore user32 advapi32 wtsapi32 winhttp)
 add_test(NAME integration_tests COMMAND integration_tests $<TARGET_FILE:mc_testwin>)
 set_tests_properties(integration_tests PROPERTIES LABELS integration)
 

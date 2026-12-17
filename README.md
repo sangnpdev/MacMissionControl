@@ -84,6 +84,17 @@ Copy `resources\config.default.json` to `%LOCALAPPDATA%\MissionControl\config.js
 (springs, easings, durations, stagger, dim, hover, desktop transition, gesture, blur). Restart the
 app to apply. Any error rejects the whole file; the log lists each error with its key path.
 
+### Velora Effects
+
+Opt-in native GPU desktop effects (`D3D11 + Direct2D 1.1 + DirectComposition` click-through per-monitor overlays, off by default with zero idle overhead).
+Right-click the notification-area icon for **Velora Effects** (quick toggle) and **Velora Effects Settings & Studio...**, or launch with:
+
+```powershell
+build\Release\MissionControl.exe --effects-settings
+```
+
+Settings and user presets persist atomically in `%LOCALAPPDATA%\MissionControl\effects.json`. Effects suspend automatically during Mission Control transitions, session lock, fullscreen apps, and battery saver.
+
 ### Animation demo
 
 ```powershell

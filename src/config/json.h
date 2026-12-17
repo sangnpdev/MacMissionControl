@@ -26,6 +26,7 @@ struct ParseResult {
     std::string error;  // "line L, column C: message" when value is empty
 };
 
-ParseResult parse(std::string_view text);
+ParseResult parse(std::string_view text, int maxDepth = 64, std::size_t maxBytes = 0);
+std::string stringify(const Value& v, int indent = 2);
 
 }  // namespace mc::json

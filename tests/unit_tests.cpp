@@ -8,6 +8,10 @@
 #include "config/animation_config.h"
 #include "config/json.h"
 #include "desktop/desktop_state.h"
+#include "effects/effects_collision.h"
+#include "effects/effects_rules.h"
+#include "effects/effects_simulation.h"
+#include "effects/effects_types.h"
 #include "input/wintab_detector.h"
 #include "app/autostart.h"
 #include "ui/layout.h"
@@ -1430,6 +1434,285 @@ TEST(desktop_switch_steps) {
     CHECK(switchSteps(3, 1) == -2);
     CHECK(switchSteps(2, 2) == 0);
     CHECK(switchSteps(-1, 2) == 0);  // unknown current: do nothing rather than guess
+}
+
+// ---------- Velora Effects pure tests (catalog, validation, collision, physics, accumulation, rules) ----------
+
+TEST(effects_catalog_has_all_45_ids_and_defaults) {
+    using namespace mc::effects;
+    const auto& cat = effectCatalog();
+    CHECK(cat.size() == 45);
+    CHECK(descriptorOf(EffectId::E01_WinterSnow).priority == EffectPriority::P0);
+    CHECK(descriptorOf(EffectId::E02_GoldenMai).priority == EffectPriority::P0);
+    CHECK(descriptorOf(EffectId::E03_PeachBlossom).priority == EffectPriority::P0);
+    CHECK(descriptorOf(EffectId::E04_Sakura).priority == EffectPriority::P0);
+    CHECK(descriptorOf(EffectId::E10_Thunderstorm).defaults.flashOptIn == false);  // M-11
+    CHECK(descriptorOf(EffectId::E38_ElasticWindow).priority == EffectPriority::POC);
+    CHECK(descriptorOf(EffectId::E41_WorkspaceTransition).priority == EffectPriority::POC);
+    for (int i = 1; i <= 45; ++i) {
+        const auto id = EffectId(i);
+        const auto parsed = parseEffectId(effectCode(id));
+        CHECK(parsed.has_value() && *parsed == id);
+    }
+    const auto cfg = defaultEffectsConfig();
+    CHECK(!cfg.masterEnabled);     // M-08 / UX-02
+    CHECK(!cfg.weather.enabled);   // M-18 / DYN-03
+    CHECK(!cfg.allowPocEffects);
+}
+
+TEST(effects_config_and_preset_validation_security) {
+    using namespace mc::effects;
+    EffectsConfig cfg = defaultEffectsConfig();
+    cfg.masterEnabled = true;
+    cfg.fpsLimit = 120;
+    cfg.excludedApps = {"vlc.exe", "game.exe"};
+    cfg.birthdayMonth = 5;
+    cfg.birthdayDay = 20;
+    const std::string text = serializeEffectsConfigJson(cfg);
+    EffectsConfig roundtrip;
+    CHECK(parseEffectsConfigJson(text, roundtrip).empty());
+    CHECK(roundtrip.masterEnabled == true && roundtrip.fpsLimit == 120 && roundtrip.excludedApps.size() == 2);
+    CHECK(roundtrip.birthdayMonth == 5 && roundtrip.birthdayDay == 20);
+
+    // Preset JSON roundtrip
+    const auto presets = builtInPresets();
+    CHECK(presets.size() >= 10);
+    EffectsPreset prOut;
+    CHECK(parsePresetJson(serializePresetJson(presets[1]), prOut).empty());
+    CHECK(prOut.id == presets[1].id && prOut.layers.size() == presets[1].layers.size());
+
+    // Security rejections: oversized JSON, path traversal, unknown script field, deep nesting, future schema
+    EffectsPreset bad;
+    std::string huge(kMaxPresetJsonBytes + 64, ' ');
+    CHECK(!parsePresetJson(huge, bad).empty());
+    CHECK(!parsePresetJson(R"({"schemaVersion":99,"id":"a","name":"b","layers":[]})", bad).empty());
+    CHECK(!parsePresetJson(R"({"schemaVersion":1,"id":"a","name":"b","script":"rm -rf","layers":[]})", bad).empty());
+    CHECK(!parsePresetJson(R"({"schemaVersion":1,"id":"a","name":"b","layers":[{"effectId":"E02","params":{"customTextureId":"../secret"}}]})", bad).empty());
+    CHECK(!isSafeManagedAssetId("../escape"));
+    CHECK(!isSafeManagedAssetId("C:\\windows\\a.png"));
+    CHECK(isSafeManagedAssetId("tex_0123456789abcdef"));
+    std::string deep;
+    for (int i = 0; i < 24; ++i) deep += "{\"a\":";
+    deep += "1";
+    for (int i = 0; i < 24; ++i) deep += "}";
+    CHECK(!parsePresetJson(deep, bad).empty());
+}
+
+TEST(effects_occlusion_and_mixed_dpi_geometry) {
+    using namespace mc::effects;
+    // Interval subtraction invariants
+    const auto spans = subtractIntervals(100, 500, {{200, 320}, {300, 360}, {50, 120}});
+    CHECK(spans.size() == 2);
+    CHECK_NEAR(spans[0].a, 120.0, 1e-6);
+    CHECK_NEAR(spans[0].b, 200.0, 1e-6);
+    CHECK_NEAR(spans[1].a, 360.0, 1e-6);
+    CHECK_NEAR(spans[1].b, 500.0, 1e-6);
+
+    // Dual-monitor negative-origin mixed-DPI scene with foreground overlapping background & excluded app
+    SceneSnapshot snap;
+    snap.revision = 1;
+    snap.desktopValid = true;
+    snap.monitors = {
+        {"DISPLAY1", {-2880, 0, 2880, 1800}, {-2880, 0, 2880, 1740}, 2.0f, 120, false, true},
+        {"DISPLAY2", {0, 0, 1920, 1080}, {0, 0, 1920, 1042}, 1.0f, 240, true, true},
+    };
+    // Foreground excluded app covers right half of background window (zOrder 0)
+    WindowGeom fg;
+    fg.id = {10, 1}; fg.bounds = {400, 150, 400, 300}; fg.zOrder = 0; fg.monitorIndex = 1; fg.isExcluded = true;
+    // Background eligible window (zOrder 1)
+    WindowGeom bg;
+    bg.id = {20, 1}; bg.bounds = {200, 200, 400, 300}; bg.zOrder = 1; bg.monitorIndex = 1;
+    // Taskbar (zOrder 2)
+    WindowGeom tb;
+    tb.id = {30, 1}; tb.bounds = {0, 1042, 1920, 38}; tb.zOrder = 2; tb.monitorIndex = 1; tb.isTaskbar = true;
+    snap.windows = {fg, bg, tb};
+
+    CollisionScene col;
+    col.rebuild(snap, true, 12.0);
+    CHECK(col.isExcludedPoint(500, 250));
+    CHECK(!col.isExcludedPoint(250, 250));
+    // Background window ledge [206..594] minus foreground [400..800] => exposed [206..400] only!
+    bool foundBgClipped = false;
+    for (const auto& seg : col.topSegments()) {
+        CHECK(seg.surface != fg.id);  // Excluded window never produces collision ledge
+        if (seg.surface == bg.id) {
+            CHECK(seg.end <= 400.0 + 1e-6);
+            CHECK(seg.start >= 200.0);
+            foundBgClipped = true;
+        }
+    }
+    CHECK(foundBgClipped);
+    // Sweeping onto occluded right half must NOT hit bg!
+    CHECK(!col.sweep(500, 180, 500, 220, 2.0, 1.0 / 60.0).hit);
+    // Sweeping onto exposed left half MUST hit bg!
+    const auto hit = col.sweep(280, 180, 280, 220, 2.0, 1.0 / 60.0);
+    CHECK(hit.hit && hit.segment && hit.segment->surface == bg.id);
+}
+
+TEST(effects_snow_growth_melt_shedding_and_hwnd_reuse) {
+    using namespace mc::effects;
+    SceneSnapshot snap;
+    snap.revision = 1;
+    snap.desktopValid = true;
+    snap.desktopToken = 100;
+    snap.monitors = {{"M0", {0, 0, 1280, 720}, {0, 0, 1280, 680}, 1.0f, 60, true, true}};
+    WindowGeom topWin;
+    topWin.id = {101, 1}; topWin.bounds = {200, 180, 500, 180}; topWin.zOrder = 0;
+    WindowGeom botWin;
+    botWin.id = {102, 1}; botWin.bounds = {100, 480, 900, 180}; botWin.zOrder = 1;
+    snap.windows = {topWin, botWin};
+
+    EffectsSimulation sim(42);
+    PerformancePolicy perf;
+    perf.configure(QualityLevel::High, 60, false);
+    EffectLayerConfig snow{EffectId::E01_WinterSnow, true, descriptorOf(EffectId::E01_WinterSnow).defaults};
+    snow.params.density = 1.0;
+    snow.params.speed = 1.4;
+    snow.params.meltRate = 0.0;
+    sim.setEffectiveLayers({snow}, false, false);
+
+    // 1. Run 4 seconds of snowfall -> snowbank visibly grows and remains bounded <= maxDepthPx.
+    for (int f = 0; f < 240; ++f) sim.update(1.0 / 60.0, snap, {}, perf);
+    CHECK(!sim.snowBanks().empty());
+    float peakMass = 0.0f;
+    for (const auto& b : sim.snowBanks())
+        for (float m : b.mass) { CHECK(m >= 0.0f && m <= float(b.maxDepthPx) + 0.01f); peakMass = std::max(peakMass, m); }
+    CHECK(peakMass > 1.0f);
+
+    // 2. Fast drag sheds deposits into falling particles!
+    snap.revision = 2;
+    snap.windows[0].vx = 1400.0;
+    snap.windows[0].ax = 6000.0;
+    const auto shedBefore = sim.shedDeposits();
+    for (int f = 0; f < 30; ++f) sim.update(1.0 / 60.0, snap, {}, perf);
+    CHECK(sim.shedDeposits() > shedBefore);
+
+    // 3. Melt with spawning disabled (density = 0) reduces snowbank mass cleanly.
+    snap.revision = 3;
+    snap.windows[0].vx = 0.0; snap.windows[0].ax = 0.0;
+    snow.params.density = 0.0;
+    snow.params.meltRate = 1.0;
+    sim.setEffectiveLayers({snow}, false, false);
+    float sumBeforeMelt = 0.0f;
+    for (const auto& b : sim.snowBanks()) for (float m : b.mass) sumBeforeMelt += m;
+    for (int f = 0; f < 120; ++f) sim.update(1.0 / 60.0, snap, {}, perf);
+    float sumAfterMelt = 0.0f;
+    for (const auto& b : sim.snowBanks()) for (float m : b.mass) { CHECK(m >= 0.0f); sumAfterMelt += m; }
+    CHECK(sumAfterMelt < sumBeforeMelt);
+
+    // 4. Reused HWND with incremented generation must NOT inherit old snowbank (COL-04, SEC-01).
+    snap.revision = 4;
+    snap.windows[0].id = {101, 2};
+    sim.update(1.0 / 60.0, snap, {}, perf);
+    for (const auto& b : sim.snowBanks()) CHECK(!(b.surface.handle == 101 && b.surface.generation == 1));
+}
+
+TEST(effects_distinct_botanical_profiles_and_all_45_effects_bounded) {
+    using namespace mc::effects;
+    SceneSnapshot snap;
+    snap.revision = 1;
+    snap.desktopValid = true;
+    snap.desktopToken = 1;
+    snap.monitors = {{"M0", {0, 0, 1280, 720}, {0, 0, 1280, 680}, 1.0f, 60, true, true}};
+    WindowGeom w;
+    w.id = {500, 1}; w.bounds = {160, 220, 640, 260}; w.zOrder = 0; w.focused = true;
+    snap.windows = {w};
+
+    PerformancePolicy perf;
+    perf.configure(QualityLevel::High, 60, false);
+
+    // Verify E02 Golden Mai produces distinct whole+petal sprites and discrete deposits (not snowbanks).
+    {
+        EffectsSimulation sim(77);
+        EffectLayerConfig mai{EffectId::E02_GoldenMai, true, descriptorOf(EffectId::E02_GoldenMai).defaults};
+        mai.params.density = 1.0; mai.params.speed = 1.4;
+        sim.setEffectiveLayers({mai}, false, false);
+        bool sawWhole = false, sawPetal = false;
+        for (int f = 0; f < 240; ++f) {
+            sim.update(1.0 / 60.0, snap, {480, 350, true, false, false}, perf);
+            for (const auto& p : sim.particlePool()) {
+                if (!p.active) continue;
+                if (p.sprite == SpriteKind::GoldenMaiWhole) sawWhole = true;
+                if (p.sprite == SpriteKind::GoldenMaiPetal) sawPetal = true;
+            }
+        }
+        CHECK(sawWhole && sawPetal);
+        CHECK(sim.snowBanks().empty());
+        CHECK(!sim.discreteDeposits().empty());
+    }
+
+    // Verify every single effect E01..E45 runs cleanly with finite coordinates, bounded pools, and zero NaN on coincident cursor.
+    for (int id = 1; id <= 45; ++id) {
+        EffectsSimulation sim(1000u + std::uint32_t(id));
+        EffectLayerConfig layer{EffectId(id), true, descriptorOf(EffectId(id)).defaults};
+        layer.params.density = 0.8;
+        sim.setEffectiveLayers({layer}, false, true);
+        // Simulate a 10-second post-sleep clock jump: must cap to kMaxStepsPerTick (PHY-01)
+        const int steps = sim.update(10.0, snap, {480, 350, true, true, false}, perf);
+        CHECK(steps == EffectsSimulation::kMaxStepsPerTick);
+        for (int f = 0; f < 20; ++f) {
+            sim.update(1.0 / 60.0, snap, {480, 350, true, false, false}, perf);
+        }
+        CHECK(sim.activeParticleCount() <= kHardMaxParticlesGlobal);
+        CHECK(sim.activeDepositCount() <= kHardMaxDepositsGlobal);
+        for (const auto& p : sim.particlePool()) {
+            if (!p.active) continue;
+            CHECK(std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.vx) && std::isfinite(p.vy));
+        }
+        // Reduce Motion must unconditionally disable thunderstorm lightning glow (M-11, T18)
+        if (EffectId(id) == EffectId::E10_Thunderstorm) {
+            layer.params.flashOptIn = true;
+            sim.setEffectiveLayers({layer}, true, false);
+            for (int f = 0; f < 30; ++f) sim.update(1.0 / 60.0, snap, {}, perf);
+            CHECK(sim.buildRenderPacket(snap).ambient.stormGlow == 0.0);
+        }
+    }
+}
+
+TEST(effects_dynamic_rules_calendar_lunar_and_suppression) {
+    using namespace mc::effects;
+    CHECK(isVietnameseTetWindow(2026, 2, 17));
+    CHECK(!isVietnameseTetWindow(2026, 7, 17));
+    CHECK(isVietnameseMidAutumnWindow(2026, 9, 25));
+    CHECK(!isVietnameseMidAutumnWindow(2026, 3, 10));
+
+    DynamicRuleEngine engine;
+    EffectsConfig cfg = defaultEffectsConfig();
+    cfg.masterEnabled = true;
+    cfg.automationEnabled = true;
+
+    // Tet wins over time-of-day
+    RuleContext ctx;
+    ctx.wall = {2026, 2, 17, 20, 0};
+    ctx.monotonicSec = 100.0;
+    auto ev = engine.evaluate(cfg, ctx);
+    CHECK(!ev.suppressed && ev.ruleMatched && ev.automatedEffect == EffectId::E26_VietnameseTet);
+
+    // Master off ALWAYS overrides automation (M-20)
+    cfg.masterEnabled = false;
+    ev = engine.evaluate(cfg, ctx);
+    CHECK(ev.suppressed && !ev.ruleMatched);
+    cfg.masterEnabled = true;
+
+    // Overview suppression overrides automation (MC-02)
+    ctx.suppressionMask = SuppressOverviewOpen;
+    ev = engine.evaluate(cfg, ctx);
+    CHECK(ev.suppressed && (ev.suppressionMask & SuppressOverviewOpen));
+
+    // Manual override pauses automation
+    ctx.suppressionMask = SuppressNone;
+    cfg.manualOverride = true;
+    ev = engine.evaluate(cfg, ctx);
+    CHECK(!ev.suppressed && !ev.ruleMatched);
+    cfg.manualOverride = false;
+
+    // Explicit task completion triggers burst once, then respects monotonic cooldown (DYN-04)
+    ctx.explicitTaskCompleted = true;
+    ev = engine.evaluate(cfg, ctx);
+    CHECK(ev.burstTriggered && ev.automatedEffect == EffectId::E29_NewYear);
+    ctx.monotonicSec = 105.0;  // within 15 s cooldown
+    ev = engine.evaluate(cfg, ctx);
+    CHECK(!ev.burstTriggered);
 }
 
 int main() {

@@ -5,6 +5,7 @@
 
 #include <shellscalingapi.h>
 #include <shobjidl.h>
+#include <wtsapi32.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -102,7 +103,12 @@ int App::run(HINSTANCE inst, const Options& opt) {
     loadUserApps();
     // The user's own switch (settings window / tray) wins over config.json.
     if (userApps_.featureEnabled.value_or(cfg_.edgePocEnabled) && opt_.benchCycles == 0) edgeOverlays_.start(inst, widen(cfg_.edgePocTitle), overlayRules());
+    if (opt_.benchCycles == 0) {
+        WTSRegisterSessionNotification(overlay_, NOTIFY_FOR_THIS_SESSION);
+        effects_.init(inst);
+    }
     if (opt_.settings) openSettings();
+    if (opt_.effectsSettings) effectsSettings_.show(inst, &effects_);
 
     benchStart_ = GetTickCount64();
     if (opt_.benchCycles > 0 || opt_.show) open();
@@ -120,6 +126,7 @@ int App::run(HINSTANCE inst, const Options& opt) {
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) { quit = true; break; }
             if (settings_.preTranslate(&msg)) continue;  // Tab / Esc inside the settings window
+            if (effectsSettings_.preTranslate(&msg)) continue;  // Tab / Esc inside Velora Effects Settings
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -129,6 +136,8 @@ int App::run(HINSTANCE inst, const Options& opt) {
     // Shutdown order: keyboard hook (Win+Tab back to Windows first) -> compositor (thumbnails, GPU) -> hooks.
     // The overlay is already destroyed.
     settings_.close();
+    effectsSettings_.close();
+    effects_.shutdown();
     edgeOverlays_.stop();
     hook_.stop();
     comp_.stop();
@@ -200,6 +209,16 @@ void App::onDesktopChanged() {
         slideDir_ = beforeIdx < 0 ? 1 : (afterIdx > beforeIdx ? 1 : -1);
         slideUntil_ = GetTickCount64() + ULONGLONG(cfg_.desktopDuration * 1000.0) + 400;  // windows uncloak during this window
         refreshWindows();
+    }
+    // Notify Velora Effects of verified virtual desktop change for strict desktop isolation & E41 veil.
+    if (s->current >= 0 && s->current < int(s->desktops.size())) {
+        std::uint64_t tok = 14695981039346656037ull;
+        for (std::uint8_t b : s->desktops[s->current].id.bytes) { tok ^= b; tok *= 1099511628211ull; }
+        const int beforeIdx = s->indexOf(beforeId);
+        const int dir = beforeIdx < 0 ? 1 : (s->current > beforeIdx ? 1 : -1);
+        effects_.onDesktopChanged(tok, true, dir);
+    } else {
+        effects_.onDesktopChanged(0, false, 0);
     }
 }
 
@@ -846,6 +865,8 @@ void App::open(bool keepSlots) {
     pressed_ = drag_ = nullptr;
     scrubbing_ = false;
 
+    // Suppress Velora Effects before Mission Control's first frame (MC-02).
+    effects_.setOverviewSuppressed(true, ++overviewGen_);
     SetWindowPos(overlay_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     if (!SetForegroundWindow(overlay_)) log::write("open: overlay could not take foreground (keyboard input unavailable)");
     if (backdropCache_.empty()) backdropCache_ = backdrops();
@@ -965,7 +986,7 @@ LRESULT CALLBACK App::wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 void App::showTrayMenu(int x, int y) {
-    enum : UINT { kOpen = 1, kAutostart, kEdgePoc, kEdgeOff, kEdgeVerifiedOnly, kQuit, kSettings, kEdgeOnBase = 100 };
+    enum : UINT { kOpen = 1, kAutostart, kEdgePoc, kEdgeOff, kEdgeVerifiedOnly, kQuit, kSettings, kEffectsToggle, kEffectsSettings, kEdgeOnBase = 100 };
     const autostart::State as = autostart::state();
     HMENU menu = CreatePopupMenu();
     AppendMenuW(menu, MF_STRING, kOpen, L"Open Mission Control\tWin+Tab");
@@ -977,6 +998,9 @@ void App::showTrayMenu(int x, int y) {
         AppendMenuW(menu, MF_STRING | (as == autostart::State::On ? MF_CHECKED : 0), kAutostart, L"Start with Windows");
     AppendMenuW(menu, MF_STRING | (edgeOverlays_.running() ? MF_CHECKED : 0), kEdgePoc, L"Traffic lights on app windows (experimental)");
     AppendMenuW(menu, MF_STRING, kSettings, L"    Traffic lights settings...");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | (effects_.masterEnabled() ? MF_CHECKED : 0), kEffectsToggle, L"Velora Effects");
+    AppendMenuW(menu, MF_STRING, kEffectsSettings, L"    Velora Effects Settings & Studio...");
     std::vector<std::wstring> offApps;  // apps the user turned off from here: a click turns them back on
     if (edgeOverlays_.running()) {
         const std::wstring last = edgeOverlays_.lastApp();
@@ -1014,6 +1038,12 @@ void App::showTrayMenu(int x, int y) {
         break;
     case kSettings:
         openSettings();
+        break;
+    case kEffectsToggle:
+        effects_.setMasterEnabled(!effects_.masterEnabled());
+        break;
+    case kEffectsSettings:
+        effectsSettings_.show(GetModuleHandleW(nullptr), &effects_);
         break;
     case kEdgeOff: {
         userApps_.apps[edgeOverlays_.lastApp()].enabled = false;
@@ -1145,6 +1175,9 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case kMsgOpenSettings:
         openSettings();
         return 0;
+    case kMsgOpenEffectsSettings:
+        effectsSettings_.show(GetModuleHandleW(nullptr), &effects_);
+        return 0;
     case kMsgDesktopCommand:
         log::write("desktop command %llu", static_cast<unsigned long long>(wp));
         if (newDesktop_ != NewDesktop::None) {}
@@ -1238,6 +1271,8 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         }
         hook_.reinstall();  // re-arm in case Windows dropped the hook (it does so silently on a timeout)
         trimWorkingSet();
+        // Release overview suppression only after Mission Control is fully hidden & idle (MC-02).
+        effects_.setOverviewSuppressed(false, overviewGen_);
         if (opt_.benchCycles > 0) {
             collectBenchSamples();
             const bool timeUp = opt_.benchSeconds > 0 && GetTickCount64() - benchStart_ >= ULONGLONG(opt_.benchSeconds) * 1000;
@@ -1281,19 +1316,30 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         // (cards would fly to wrong places) and rebuild the scene for the new virtual screen once idle.
         log::write("display change (msg 0x%X)", msg);
         hook_.reinstall();
+        effects_.onDisplayChanged();
         if (state_ == State::Idle) startCompositor();
         else { rebuildPending_ = true; close(previous_, "display change"); }
         return 0;
+    case WM_WTSSESSION_CHANGE:
+        if (wp == WTS_SESSION_LOCK) effects_.setSessionLocked(true);
+        else if (wp == WTS_SESSION_UNLOCK) effects_.setSessionLocked(false);
+        return 0;
     case WM_POWERBROADCAST:
-        if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND) {
+        if (wp == PBT_APMSUSPEND) {
+            effects_.onPowerSuspend();
+        } else if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND) {
             // After sleep the GPU device may be gone and Windows may have dropped the hook.
             log::write("resume from sleep (0x%llX)", static_cast<unsigned long long>(wp));
             hook_.reinstall();
+            effects_.onPowerResume();
             if (state_ == State::Idle) startCompositor();
             else { rebuildPending_ = true; close(previous_, "resume"); }
         }
         return TRUE;
     case WM_DESTROY:
+        WTSUnRegisterSessionNotification(overlay_);
+        effectsSettings_.close();
+        effects_.shutdown();
         hook_.stop();  // give Win+Tab back to Windows first
         tray_.remove();
         comp_.stop();  // thumbnails must be unregistered while their destination window still exists

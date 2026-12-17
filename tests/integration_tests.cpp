@@ -10,6 +10,8 @@
 
 #include "app/autostart.h"
 #include "diagnostics/log.h"
+#include "effects/effects_assets.h"
+#include "effects/effects_manager.h"
 #include "preview/thumbnail.h"
 #include "rendering/compositor_thread.h"
 #include "test_main.h"
@@ -646,6 +648,106 @@ TEST(autostart_enable_disable_roundtrip) {
     CHECK(autostart::disable());  // removing twice is fine
 
     if (hadValue) RegSetKeyValueW(HKEY_CURRENT_USER, kRun, L"MissionControl", REG_SZ, saved, savedSize);
+}
+
+// Live GPU/D2D verification that E02 Golden Mai, E03 Peach Blossom, E04 Sakura, and E06 Autumn Leaves
+// author distinct non-null GPU sprite bitmaps (M-13, T05, G07).
+TEST(effects_gpu_assets_distinct_botanical_textures) {
+    using namespace mc::effects;
+    Microsoft::WRL::ComPtr<ID3D11Device> d3d;
+    Microsoft::WRL::ComPtr<IDXGIDevice> dxgi;
+    Microsoft::WRL::ComPtr<ID2D1Factory1> f;
+    Microsoft::WRL::ComPtr<ID2D1Device> d2d;
+    const D3D_FEATURE_LEVEL lv[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+    CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, lv, 2, D3D11_SDK_VERSION, &d3d, nullptr, nullptr)));
+    CHECK(SUCCEEDED(d3d.As(&dxgi)));
+    CHECK(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), nullptr, reinterpret_cast<void**>(f.GetAddressOf()))));
+    CHECK(SUCCEEDED(f->CreateDevice(dxgi.Get(), &d2d)));
+
+    EffectAssets assets;
+    CHECK(assets.init(d2d.Get(), f.Get()));
+    auto* maiW = assets.spriteFor(SpriteKind::GoldenMaiWhole, 0);
+    auto* maiP = assets.spriteFor(SpriteKind::GoldenMaiPetal, 0);
+    auto* peachW = assets.spriteFor(SpriteKind::PeachBlossomWhole, 0);
+    auto* peachP = assets.spriteFor(SpriteKind::PeachBlossomPetal, 0);
+    auto* sakura = assets.spriteFor(SpriteKind::SakuraPetal, 0);
+    auto* leaf = assets.spriteFor(SpriteKind::AutumnLeaf, 0);
+    CHECK(maiW && maiP && peachW && peachP && sakura && leaf);
+    CHECK(maiW != peachW && maiP != peachP && maiP != sakura && peachP != sakura && maiW != leaf);
+    assets.reset();
+}
+
+// Live native DirectComposition overlay verification: click-through, non-activating, overview suppression
+// handshake with generation token, GPU device-loss recovery, and clean disable (T01-T03, T14, T15, G02, G04, G13).
+TEST(effects_native_overlay_clickthrough_suppression_and_recovery) {
+    using namespace mc::effects;
+    EffectsManager mgr;
+    EffectsConfig cfg = defaultEffectsConfig();
+    cfg.masterEnabled = true;
+    cfg.pauseOnFullscreen = false;  // deterministic during automated test
+    cfg.pauseOnBatterySaver = false;
+    cfg.layers = {
+        {EffectId::E01_WinterSnow, true, descriptorOf(EffectId::E01_WinterSnow).defaults},
+        {EffectId::E02_GoldenMai, true, descriptorOf(EffectId::E02_GoldenMai).defaults},
+    };
+    const HWND fgBefore = GetForegroundWindow();
+    mgr.init(GetModuleHandleW(nullptr));
+    mgr.applyConfig(cfg, false);
+
+    // Wait up to 2.5 s for live GPU rendering to enter Running state and spawn particles.
+    for (int i = 0; i < 50 && mgr.metrics().state != LifecycleState::Running; ++i) pump(50);
+    pump(350);
+    const auto mRun = mgr.metrics();
+    CHECK(mRun.state == LifecycleState::Running);
+    CHECK(mRun.activeParticles > 0);
+    CHECK(GetForegroundWindow() == fgBefore);  // Overlay MUST NOT steal focus (M-05)
+
+    // Verify native overlay HWND extended styles and HTTRANSPARENT / MA_NOACTIVATE responses.
+    HWND ov = FindWindowW(kEffectsOverlayClass, nullptr);
+    CHECK(ov != nullptr);
+    if (ov) {
+        const LONG_PTR ex = GetWindowLongPtrW(ov, GWL_EXSTYLE);
+        CHECK((ex & WS_EX_LAYERED) != 0);
+        CHECK((ex & WS_EX_TRANSPARENT) != 0);
+        CHECK((ex & WS_EX_NOACTIVATE) != 0);
+        CHECK((ex & WS_EX_TOOLWINDOW) != 0);
+        CHECK((ex & WS_EX_NOREDIRECTIONBITMAP) != 0);
+        CHECK(SendMessageW(ov, WM_NCHITTEST, 0, MAKELPARAM(100, 100)) == HTTRANSPARENT);
+        CHECK(SendMessageW(ov, WM_MOUSEACTIVATE, 0, 0) == MA_NOACTIVATE);
+        // Real OS hit-test: WindowFromPoint inside the overlay MUST pass through to windows underneath.
+        RECT ovRc{};
+        GetWindowRect(ov, &ovRc);
+        const POINT mid{(ovRc.left + ovRc.right) / 2, (ovRc.top + ovRc.bottom) / 2};
+        CHECK(WindowFromPoint(mid) != ov);
+    }
+
+    // Overview suppression handshake with generation token (MC-02, T14)
+    mgr.setOverviewSuppressed(true, 10);
+    for (int i = 0; i < 30 && mgr.metrics().state != LifecycleState::Suspended; ++i) pump(30);
+    CHECK(mgr.metrics().state == LifecycleState::Suspended);
+    CHECK((mgr.metrics().suppressionMask & SuppressOverviewOpen) != 0);
+    // Stale generation release must NOT resume
+    mgr.setOverviewSuppressed(false, 9);
+    pump(80);
+    CHECK(mgr.metrics().state == LifecycleState::Suspended);
+    // Matching generation restores cleanly
+    mgr.setOverviewSuppressed(false, 10);
+    for (int i = 0; i < 40 && mgr.metrics().state != LifecycleState::Running; ++i) pump(40);
+    CHECK(mgr.metrics().state == LifecycleState::Running);
+
+    // Simulated GPU device loss recovery (REN-04, T15, G13)
+    mgr.simulateDeviceLoss();
+    pump(900);
+    CHECK(mgr.metrics().state == LifecycleState::Running);
+
+    // Clean disable releases worker thread & overlays without modifying user effects.json (T01, M-08)
+    cfg.masterEnabled = false;
+    mgr.applyConfig(cfg, false);
+    pump(150);
+    CHECK(mgr.metrics().state == LifecycleState::Disabled);
+    CHECK(mgr.metrics().activeParticles == 0);
+    CHECK(FindWindowW(kEffectsOverlayClass, nullptr) == nullptr);
+    mgr.shutdown();
 }
 
 int main(int argc, char** argv) {

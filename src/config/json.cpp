@@ -2,6 +2,7 @@
 
 #include <charconv>
 #include <cmath>
+#include <cstdio>
 
 namespace mc::json {
 
@@ -13,11 +14,9 @@ const Value* Value::find(std::string_view key) const {
 
 namespace {
 
-constexpr int kMaxDepth = 64;
-
 class Parser {
 public:
-    explicit Parser(std::string_view s) : s_(s) {}
+    explicit Parser(std::string_view s, int maxDepth) : s_(s), maxDepth_(maxDepth) {}
 
     ParseResult run() {
         // Tolerate a UTF-8 BOM: Windows editors often write one.
@@ -53,7 +52,7 @@ private:
     }
 
     bool value(Value& out, int depth) {
-        if (depth > kMaxDepth) return error("nesting too deep");
+        if (depth > maxDepth_) return error("nesting too deep");
         ws();
         if (pos_ >= s_.size()) return error("unexpected end of input");
         switch (s_[pos_]) {
@@ -193,12 +192,103 @@ private:
     }
 
     std::string_view s_;
+    int maxDepth_ = 64;
     std::size_t pos_ = 0;
     std::string error_;
 };
 
+void writeEscaped(std::string& out, std::string_view s) {
+    out += '"';
+    for (unsigned char c : s) {
+        switch (c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\b': out += "\\b"; break;
+        case '\f': out += "\\f"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (c < 0x20) {
+                char buf[8];
+                std::snprintf(buf, sizeof buf, "\\u%04x", unsigned(c));
+                out += buf;
+            } else {
+                out += char(c);
+            }
+            break;
+        }
+    }
+    out += '"';
+}
+
+void writeVal(std::string& out, const Value& v, int indent, int level) {
+    auto pad = [&](int lv) {
+        if (indent > 0) out.append(std::size_t(lv * indent), ' ');
+    };
+    switch (v.type) {
+    case Value::Type::Null: out += "null"; break;
+    case Value::Type::Bool: out += v.boolean ? "true" : "false"; break;
+    case Value::Type::Number: {
+        if (!std::isfinite(v.number)) { out += "0"; break; }
+        double ip = 0;
+        if (std::modf(v.number, &ip) == 0.0 && std::abs(v.number) < 9e15) {
+            char buf[32];
+            std::snprintf(buf, sizeof buf, "%.0f", v.number);
+            out += buf;
+        } else {
+            char buf[48];
+            std::snprintf(buf, sizeof buf, "%.6g", v.number);
+            out += buf;
+        }
+        break;
+    }
+    case Value::Type::String: writeEscaped(out, v.string); break;
+    case Value::Type::Array: {
+        out += '[';
+        if (!v.array.empty()) {
+            for (std::size_t i = 0; i < v.array.size(); ++i) {
+                if (i > 0) out += ',';
+                if (indent > 0) { out += '\n'; pad(level + 1); }
+                writeVal(out, v.array[i], indent, level + 1);
+            }
+            if (indent > 0) { out += '\n'; pad(level); }
+        }
+        out += ']';
+        break;
+    }
+    case Value::Type::Object: {
+        out += '{';
+        if (!v.object.empty()) {
+            for (std::size_t i = 0; i < v.object.size(); ++i) {
+                if (i > 0) out += ',';
+                if (indent > 0) { out += '\n'; pad(level + 1); }
+                writeEscaped(out, v.object[i].first);
+                out += indent > 0 ? ": " : ":";
+                writeVal(out, v.object[i].second, indent, level + 1);
+            }
+            if (indent > 0) { out += '\n'; pad(level); }
+        }
+        out += '}';
+        break;
+    }
+    }
+}
+
 }  // namespace
 
-ParseResult parse(std::string_view text) { return Parser(text).run(); }
+ParseResult parse(std::string_view text, int maxDepth, std::size_t maxBytes) {
+    if (maxBytes > 0 && text.size() > maxBytes)
+        return {std::nullopt, "input exceeds maximum size of " + std::to_string(maxBytes) + " bytes"};
+    return Parser(text, maxDepth).run();
+}
+
+std::string stringify(const Value& v, int indent) {
+    std::string out;
+    out.reserve(512);
+    writeVal(out, v, indent, 0);
+    if (indent > 0) out += '\n';
+    return out;
+}
 
 }  // namespace mc::json

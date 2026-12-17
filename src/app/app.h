@@ -18,6 +18,8 @@
 
 #include "app/edge_poc.h"
 #include "app/settings_window.h"
+#include "effects/effects_manager.h"
+#include "effects/effects_settings_window.h"
 #include "ui/layout.h"
 #include "ui/traffic_lights.h"
 #include "window/window_filter.h"
@@ -36,6 +38,7 @@ struct Options {
     int benchSeconds = 0;       // >0: stop the benchmark after this many seconds (soak)
     bool noTakeover = false;    // leave Win+Tab to Windows regardless of config
     bool settings = false;      // open the settings window at startup
+    bool effectsSettings = false;  // open the Velora Effects Settings & Studio window at startup
     bool hookAcceptInjected = false;  // tests only: let synthetic Win+Tab trigger the hook
 };
 
@@ -46,6 +49,7 @@ public:
     static constexpr UINT kMsgDesktopCommand = WM_APP + 11;
     static constexpr UINT kMsgOpenSettings = WM_APP + 12;  // `MissionControl.exe --settings` on a running instance
     static constexpr UINT kMsgMoveDone = WM_APP + 13;  // from the move worker. wParam: MoveResult, lParam: moveToken_
+    static constexpr UINT kMsgOpenEffectsSettings = WM_APP + 14;  // `MissionControl.exe --effects-settings`
     static constexpr WPARAM kDesktopNext = 1000, kDesktopPrev = 1001, kDesktopNew = 1002;
 
     int run(HINSTANCE inst, const Options& opt);
@@ -182,6 +186,9 @@ private:
     RegistryData userApps_;           // changed from the tray menu, saved to %LOCALAPPDATA%\MissionControl\apps.json
     SettingsWindow settings_;
     EdgeOverlays edgeOverlays_;       // experimental, off unless enabled in config or the tray menu
+    effects::EffectsManager effects_; // Velora Effects (opt-in, off by default; zero idle cost when disabled)
+    effects::EffectsSettingsWindow effectsSettings_;
+    std::uint64_t overviewGen_ = 0;   // generation token for Mission Control <-> Effects suppression handshake
     std::map<HWND, Rect> lastSlots_;  // screen coordinates; keeps cards in place when windows come and go
     WindowManager wm_;
     CompositorThread comp_;

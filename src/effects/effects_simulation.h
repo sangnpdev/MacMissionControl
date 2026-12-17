@@ -1,0 +1,363 @@
+#pragma once
+// Shared deterministic fixed-step simulation engine for all Velora Effects (E01-E45).
+// Pure C++20 (no <windows.h>): drives both production desktop overlay rendering and Effect Studio preview.
+#include <cstdint>
+#include <map>
+#include <unordered_map>
+#include <vector>
+
+#include "effects/effects_collision.h"
+#include "effects/effects_types.h"
+
+namespace mc::effects {
+
+enum class SpriteKind : std::uint8_t {
+    Snowflake = 0,
+    GoldenMaiWhole,
+    GoldenMaiPetal,
+    PeachBlossomWhole,
+    PeachBlossomPetal,
+    SakuraPetal,
+    AutumnLeaf,
+    RainStreak,
+    RainSplash,
+    WaterDroplet,
+    HailPellet,
+    Firefly,
+    StarPoint,
+    ShootingStar,
+    Ember,
+    Bubble,
+    SeaCreature,
+    MagicMote,
+    DigitalGlyph,
+    DustMote,
+    Confetti,
+    RosePetal,
+    Heart,
+    Balloon,
+    DissolveSpark,
+    CursorSpark,
+    // Entities & Festive decor
+    PetCat,
+    PetDog,
+    Butterfly,
+    Penguin,
+    Snowman,
+    TetLantern,
+    StarLantern,
+    Pumpkin,
+    FestiveLight,
+};
+
+struct Particle {
+    bool active = false;
+    EffectId owner = EffectId::E01_WinterSnow;
+    SpriteKind sprite = SpriteKind::Snowflake;
+    std::uint8_t variant = 0;
+    int monitorIndex = 0;
+    double x = 0.0, y = 0.0;
+    double prevX = 0.0, prevY = 0.0;
+    double vx = 0.0, vy = 0.0;
+    double angle = 0.0, omega = 0.0;
+    double sizePx = 8.0;
+    double opacity = 1.0;
+    double glow = 0.0;
+    double age = 0.0, lifetime = 10.0;
+    double phase = 0.0;
+    double adhesion = 0.6;
+    std::uint32_t seed = 0;
+    std::uint32_t colorRgb = 0xFFFFFF;
+    std::uint8_t bouncesLeft = 0;
+    bool canCollide = false;
+    bool canAccumulate = false;
+    bool sideCollide = false;
+};
+
+struct SnowBankState {
+    SurfaceId surface;
+    int monitorIndex = 0;
+    int zOrder = 0;
+    float dpiScale = 1.0f;
+    double originX = 0.0, originY = 0.0;
+    double width = 0.0;
+    double binWidthPx = 6.0;
+    double maxDepthPx = 12.0;
+    bool isTaskbar = false;
+    bool visible = true;
+    std::vector<float> mass;       // bounded <= kHardMaxSnowBinsPerSegment
+    std::vector<float> roughSeed;  // deterministic per-bin irregular crest factor [0.82, 1.18]
+};
+
+struct DiscreteDeposit {
+    SurfaceId surface;
+    EffectId owner = EffectId::E02_GoldenMai;
+    SpriteKind sprite = SpriteKind::GoldenMaiWhole;
+    std::uint8_t variant = 0;
+    int monitorIndex = 0;
+    int zOrder = 0;
+    float dpiScale = 1.0f;
+    double localX = 0.0;  // relative to window originX
+    double localY = 0.0;  // relative to window originY (<= 0 sits on top ledge)
+    double sizePx = 14.0;
+    double angle = 0.0;
+    double opacity = 1.0;
+    double age = 0.0, maxAge = 28.0;
+    double adhesion = 0.6;
+    std::uint32_t colorRgb = 0xFFD329;
+    bool visible = true;
+};
+
+struct WaterDropletState {
+    SurfaceId surface;
+    int monitorIndex = 0;
+    int zOrder = 0;
+    float dpiScale = 1.0f;
+    double localX = 0.0;
+    double localY = 0.0;  // slides downward along exposed window border
+    double volume = 1.0;  // merges conservatively; radius = k * cbrt(volume)
+    double vy = 0.0;
+    double age = 0.0, maxAge = 16.0;
+    bool visible = true;
+};
+
+struct FrostSurfaceState {
+    SurfaceId surface;
+    int monitorIndex = 0;
+    int zOrder = 0;
+    float dpiScale = 1.0f;
+    Rect bounds;
+    double progress = 0.0;  // [0, 1]
+    double maxDepthPx = 42.0;
+    std::uint32_t seed = 1;
+    bool visible = true;
+};
+
+enum class EntityKind : std::uint8_t {
+    PetCat,
+    PetDog,
+    Butterfly,
+    Penguin,
+    Snowman,
+    BloomingMaiBranch,
+    LivingVine,
+    TetLantern,
+    StarLantern,
+    Pumpkin,
+    SeaCreature,
+};
+
+enum class EntityState : std::uint8_t { Idle, Walk, Sleep, Jump, Fall, Fly, Perch, Grow, Hidden };
+
+struct DesktopEntity {
+    std::uint32_t id = 0;
+    EntityKind kind = EntityKind::PetCat;
+    EntityState state = EntityState::Idle;
+    SurfaceId anchorSurface;
+    int monitorIndex = 0;
+    int zOrder = 0;
+    float dpiScale = 1.0f;
+    double x = 0.0, y = 0.0;
+    double localX = 0.0, localY = 0.0;
+    double vx = 0.0, vy = 0.0;
+    double stateTimer = 0.0;
+    double animPhase = 0.0;
+    double growth = 0.0;     // [0, 1] for BloomingMai (E23) & LivingNature (E22)
+    double scale = 1.0;
+    double opacity = 1.0;
+    int facing = 1;          // -1 left, +1 right
+    std::uint32_t seed = 0;
+    bool visible = true;
+};
+
+struct MotionOutline {
+    EffectId owner = EffectId::E33_WindowTrail;
+    Rect rect;
+    int zOrder = 0;
+    float dpiScale = 1.0f;
+    double opacity = 0.5;
+    double radiusDip = 8.0;
+    double strokeDip = 2.0;
+    std::uint32_t colorRgb = 0x38BDF8;
+    double age = 0.0, lifetime = 0.35;
+};
+
+struct RingRipple {
+    EffectId owner = EffectId::E43_ClickRipple;
+    double x = 0.0, y = 0.0;
+    double startRadius = 6.0, endRadius = 48.0;
+    double opacity = 0.7;
+    std::uint32_t colorRgb = 0x38BDF8;
+    double age = 0.0, lifetime = 0.45;
+};
+
+struct CursorTrailNode {
+    double x = 0.0, y = 0.0;
+    double age = 0.0, lifetime = 0.32;
+};
+
+struct AmbientOverlayState {
+    double summerWarmth = 0.0;
+    double summerPhase = 0.0;
+    double fogOpacity = 0.0;
+    double fogPhase = 0.0;
+    double stormGlow = 0.0;       // Always 0 unless E10 flashOptIn && !reduceMotion
+    double rainbowOpacity = 0.0;
+    double auroraOpacity = 0.0;
+    double auroraPhase = 0.0;
+    double underwaterOpacity = 0.0;
+    double tetGlow = 0.0;
+    double moonGlow = 0.0;
+    double workspaceVeil = 0.0;
+    int workspaceDir = 0;
+    bool spotlightActive = false;
+    double spotlightRadiusDip = 140.0;
+    double spotlightDim = 0.35;
+    double cursorX = 0.0, cursorY = 0.0;
+    bool cursorValid = false;
+};
+
+struct EphemeralCursorInput {
+    double x = 0.0, y = 0.0;
+    bool valid = false;
+    bool clickedLeft = false;
+    bool clickedRight = false;
+};
+
+// Immutable render packet consumed by EffectsRenderer on each frame (ARC-03, ARC-04).
+struct RenderPacket {
+    std::uint64_t snapshotRevision = 0;
+    double simTimeSec = 0.0;
+    SceneSnapshot scene;
+    std::vector<Rect> excludedRegions;
+    std::vector<Particle> particles;
+    std::vector<SnowBankState> snowBanks;
+    std::vector<DiscreteDeposit> discreteDeposits;
+    std::vector<WaterDropletState> waterDroplets;
+    std::vector<FrostSurfaceState> frostSurfaces;
+    std::vector<DesktopEntity> entities;
+    std::vector<MotionOutline> motionOutlines;
+    std::vector<RingRipple> ripples;
+    std::vector<CursorTrailNode> cursorTrail;
+    AmbientOverlayState ambient;
+};
+
+// Adaptive quality manager with hysteresis (PERF-02).
+class PerformancePolicy {
+public:
+    void configure(QualityLevel userQuality, int userFpsCap, bool batterySaver);
+    void recordFrameCostMs(double totalMs);
+    QualityLevel effectiveQuality() const { return effective_; }
+    int effectiveFpsCap() const { return fpsCap_; }
+    double spawnScale() const;
+    int globalParticleCap() const;
+
+private:
+    QualityLevel userQuality_ = QualityLevel::Balanced;
+    QualityLevel effective_ = QualityLevel::Balanced;
+    int userFpsCap_ = 60;
+    int fpsCap_ = 60;
+    bool batterySaver_ = false;
+    int highPressureFrames_ = 0;
+    int lowPressureFrames_ = 0;
+};
+
+class EffectsSimulation {
+public:
+    static constexpr double kFixedDt = 1.0 / 60.0;
+    static constexpr double kMaxElapsedInput = 0.100;
+    static constexpr int kMaxStepsPerTick = 4;
+
+    explicit EffectsSimulation(std::uint32_t seed = 0x5EED1234u);
+
+    void resetAll();
+    void clearRuntimeDeposits();
+    void resetClock() { accumulator_ = 0.0; }
+
+    void setEffectiveLayers(const std::vector<EffectLayerConfig>& layers, bool reduceMotion, bool allowPoc);
+    void triggerCelebrationBurst(EffectId id = EffectId::E29_NewYear, const SceneSnapshot* snap = nullptr);
+    void notifyDesktopSwitch(int direction);
+
+    // Advances fixed-step simulation by `elapsedSec` (monotonic delta, clamped to kMaxElapsedInput).
+    // Returns number of fixed steps executed.
+    int update(double elapsedSec, const SceneSnapshot& snap, const EphemeralCursorInput& cursor, const PerformancePolicy& perf);
+
+    // Builds an immutable render packet snapshot for the GPU renderer.
+    RenderPacket buildRenderPacket(const SceneSnapshot& snap) const;
+
+    // Aggregate counters (M-06: strictly aggregate, never raw user/window data).
+    int activeParticleCount() const { return activeParticleCount_; }
+    int activeDepositCount() const;
+    int activeEntityCount() const;
+    int snowBinCount() const;
+    std::uint64_t droppedSpawns() const { return droppedSpawns_; }
+    std::uint64_t shedDeposits() const { return shedDeposits_; }
+    double simTime() const { return simTime_; }
+
+    // Exposed for deterministic unit testing of collision scene and surface states.
+    const CollisionScene& collision() const { return collision_; }
+    const std::vector<SnowBankState>& snowBanks() const { return snowBanks_; }
+    const std::vector<DiscreteDeposit>& discreteDeposits() const { return discreteDeposits_; }
+    const std::vector<WaterDropletState>& waterDroplets() const { return waterDroplets_; }
+    const std::vector<Particle>& particlePool() const { return particles_; }
+
+private:
+    struct PrevWinState {
+        Rect bounds;
+        int monitorIndex = 0;
+        float dpiScale = 1.0f;
+        bool minimized = false;
+        bool focused = false;
+        std::uint64_t lastSeenRev = 0;
+    };
+
+    double rand01();
+    double randRange(double lo, double hi);
+    bool layerActive(EffectId id, const EffectLayerConfig** out = nullptr) const;
+    Particle* allocParticle(int globalCap);
+
+    void syncSceneChanges(const SceneSnapshot& snap);
+    void stepFixed(double h, const SceneSnapshot& snap, const EphemeralCursorInput& cursor, const PerformancePolicy& perf);
+    void spawnLayerParticles(const EffectLayerConfig& layer, double h, const SceneSnapshot& snap, const PerformancePolicy& perf, int& burstBudget);
+    void depositSnow(const ExposedSegment& seg, double hitX, double massAmt, double maxDepthDip);
+    void depositDiscrete(const ExposedSegment& seg, double hitX, const Particle& p);
+    void depositWaterDroplet(const ExposedSegment& seg, double hitX, double dpiScale);
+    void updateSurfaces(double h, const SceneSnapshot& snap, const PerformancePolicy& perf);
+    void updateEntities(double h, const SceneSnapshot& snap, const EphemeralCursorInput& cursor);
+    void updateAmbientAndMotion(double h, const SceneSnapshot& snap, const EphemeralCursorInput& cursor);
+    void spawnDissolveBurst(const Rect& bounds, int monitorIndex, float dpiScale, const EffectParams& p);
+
+    std::uint32_t rng_ = 0x5EED1234u;
+    double accumulator_ = 0.0;
+    double simTime_ = 0.0;
+    bool reduceMotion_ = false;
+    bool allowPoc_ = false;
+
+    std::vector<EffectLayerConfig> layers_;
+    std::map<EffectId, double> spawnAccum_;
+    CollisionScene collision_;
+    std::uint64_t lastSceneRev_ = 0;
+    std::uint64_t lastDesktopToken_ = 0;
+
+    std::vector<Particle> particles_;
+    int activeParticleCount_ = 0;
+    std::vector<SnowBankState> snowBanks_;
+    std::vector<DiscreteDeposit> discreteDeposits_;
+    std::vector<WaterDropletState> waterDroplets_;
+    std::vector<FrostSurfaceState> frostSurfaces_;
+    std::vector<DesktopEntity> entities_;
+    std::vector<MotionOutline> motionOutlines_;
+    std::vector<RingRipple> ripples_;
+    std::vector<CursorTrailNode> cursorTrail_;
+    AmbientOverlayState ambient_;
+
+    std::map<SurfaceId, PrevWinState> prevWindows_;
+    std::uint32_t nextEntityId_ = 1;
+    double lastClickRippleTime_ = -10.0;
+    double lastStormFlashTime_ = -10.0;
+    double lastBurstTime_ = -10.0;
+    std::uint64_t droppedSpawns_ = 0;
+    std::uint64_t shedDeposits_ = 0;
+};
+
+}  // namespace mc::effects
