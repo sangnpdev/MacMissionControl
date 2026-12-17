@@ -4,8 +4,18 @@ A native Windows 11 overview of open windows, inspired by how macOS Mission Cont
 windows and spaces. C++20, Win32, DWM thumbnails, DirectComposition. No Electron, no WebView,
 no Explorer changes.
 
-**Status: 0.6.0 — Phases 0–6 done.** See `docs/benchmarks/phase-1.md` … `phase-6.md` for what
+**Status: 0.7.0 — Phases 0–6 done.** See `docs/benchmarks/phase-1.md` … `phase-6.md` for what
 works, what was measured and the known issues.
+
+## Download
+
+Get the zip from [Releases](https://github.com/sangnpdev/MacMissionControl/releases), extract it anywhere and run
+`MissionControl.exe`. Windows 11 x64; nothing to install. The exe is not signed, so SmartScreen may warn: click
+**More info**, then **Run anyway**. Moving windows between desktops and the smoothest previews need Windows build 26200;
+on other builds those parts fall back or stay off (ADR-010, ADR-011).
+
+To publish a release: set the version in `CMakeLists.txt`, commit, then push a tag with that version, for example
+`git tag v0.7.0 && git push origin v0.7.0`. `.github/workflows/build.yml` builds, runs the unit tests and attaches the zip.
 
 ## Build
 
@@ -120,3 +130,7 @@ The overlay takes over the screen while the benchmark runs.
 | `src/rendering` | DComp chrome and the compositor-clock frame thread |
 | `src/app` | Lifecycle, overlay window, input, CLI |
 | `docs/` | Research, architecture, ADRs, benchmark reports |
+
+## License
+
+MIT, see `LICENSE`.

@@ -13,10 +13,12 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item $exe $stage
 Copy-Item (Join-Path $root 'resources\config.default.json') $stage
 Copy-Item (Join-Path $root 'README.md') $stage
+Copy-Item (Join-Path $root 'LICENSE') $stage
 @"
 Mission Control for Windows $version
 
-Run MissionControl.exe. It stays in the background with an icon in the notification area
+Run MissionControl.exe. It is not signed: if Windows shows "Windows protected your PC", click
+More info, then Run anyway. It stays in the background with an icon in the notification area
 (click: open the overview; right-click: Start with Windows, Quit).
   Win+Tab          open / close the overview (Ctrl+Alt+Space always works too)
   MissionControl.exe --autostart on|off   start with Windows (per-user Run entry)
