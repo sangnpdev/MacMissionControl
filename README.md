@@ -4,7 +4,7 @@ A native Windows 11 overview of open windows, inspired by how macOS Mission Cont
 windows and spaces. C++20, Win32, DWM thumbnails, DirectComposition. No Electron, no WebView,
 no Explorer changes.
 
-**Status: 0.7.0 — Phases 0–6 done.** See `docs/benchmarks/phase-1.md` … `phase-6.md` for what
+**Status: 0.8.0 — Phases 0–6 done.** See `docs/benchmarks/phase-1.md` … `phase-6.md` for what
 works, what was measured and the known issues.
 
 ## Download
@@ -15,7 +15,7 @@ Get the zip from [Releases](https://github.com/sangnpdev/MacMissionControl/relea
 on other builds those parts fall back or stay off (ADR-010, ADR-011).
 
 To publish a release: set the version in `CMakeLists.txt`, commit, then push a tag with that version, for example
-`git tag v0.7.0 && git push origin v0.7.0`. `.github/workflows/build.yml` builds, runs the unit tests and attaches the zip.
+`git tag v0.8.0 && git push origin v0.8.0`. `.github/workflows/build.yml` builds, runs the unit tests and attaches the zip.
 
 ## Build
 
