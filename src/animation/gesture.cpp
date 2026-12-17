@@ -8,10 +8,14 @@ namespace mc::anim {
 
 namespace {
 constexpr double kWindow = 0.1;  // seconds of history used for the velocity estimate
+constexpr double kMinSpan = 0.005; // s; messages that waited in the queue arrive together and say nothing about speed
+constexpr double kMaxVelocity = 12.0; // progress per second; a fast swipe has about 8, more comes from messages bunched together
+constexpr double kPullBack = 0.15;    // travel that keeps a closing overview open; less than one mouse-wheel notch
 }
 
 void GestureTracker::begin(double t, double rawProgress) {
     samples_.clear();
+    start_ = rawProgress;
     update(t, rawProgress);
 }
 
@@ -25,7 +29,7 @@ double GestureTracker::progress() const { return rubberBand(raw_, 0.0, 1.0, rang
 
 double GestureTracker::velocity() const {
     const std::size_t n = samples_.size();
-    if (n < 2) return 0.0;
+    if (n < 2 || samples_.back().t - samples_.front().t < kMinSpan) return 0.0;
     double mt = 0, mp = 0;
     for (auto& s : samples_) { mt += s.t; mp += s.p; }
     mt /= double(n);
@@ -35,13 +39,16 @@ double GestureTracker::velocity() const {
         num += (s.t - mt) * (s.p - mp);
         den += (s.t - mt) * (s.t - mt);
     }
-    return den > 1e-12 ? num / den : 0.0;
+    return den > 1e-12 ? std::clamp(num / den, -kMaxVelocity, kMaxVelocity) : 0.0;
 }
 
-GestureTracker::Release GestureTracker::release(double projection) const {
+GestureTracker::Release GestureTracker::release(double projection, std::optional<double> heading) const {
     const double v = velocity();
     const double projected = raw_ + v * projection;
-    return {progress(), projected >= 0.5 ? 1.0 : 0.0, v};
+    double target = projected >= 0.5 ? 1.0 : 0.0;
+    if (heading && *heading < 0.5) target = projected - start_ >= 0.5 ? 1.0 : 0.0;  // the same effort as from rest
+    else if (heading) target = projected - start_ > -kPullBack ? 1.0 : 0.0;
+    return {progress(), target, v};
 }
 
 }  // namespace mc::anim

@@ -34,6 +34,10 @@ overlay's own content (`windows-apis.md` §1.1), so nothing we draw can sit on t
   separate ring visual that springs to the current tile. The tile preview is cached and the strip is built in
   `prepare`: decoding a 4K wallpaper on every desktop switch froze the animation for about 120 ms
   (`desktop_switch_does_not_stall_the_animation` in `tests/integration_tests.cpp`).
+- **A scroll during the entrance or the exit** starts from where the cards are (`exitProgress`), not from the open overview. What
+  is left between a card and the line from its slot to its window goes away over a quarter of the gesture. It only counts
+  against the direction the cards are going. A closing overview can be pulled back only if a scroll closed it: after a
+  click or Esc the next scroll is meant for the window.
 - **Gestures**: vertical scroll scrubs the exit (progress = scroll distance / 600 units, with rubber
   band); 140 ms without input = release; `GestureTracker` velocity + projection decide close vs. stay;
   the spring continues with the finger velocity. Horizontal scroll switches one desktop per swipe.

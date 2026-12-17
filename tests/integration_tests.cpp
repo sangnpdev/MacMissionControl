@@ -490,6 +490,53 @@ TEST(wallpaper_hides_the_windows_while_their_cards_fly) {
     DestroyWindow(dest);
 }
 
+// A scroll during the entrance or the exit takes the cards from where they are.
+TEST(gesture_catches_the_cards_where_they_are) {
+    Spawned s(1);
+    WindowManager wm;
+    wm.init();
+    const auto ws = wm.enumerate(benchOnly());
+    CHECK(ws.size() == 1);
+    if (ws.size() != 1) return;
+    HWND dest = makeDest();
+    AnimationConfig cfg;
+    cfg.entranceSpring = cfg.exitSpring = {10.0, 1.0, 1.0, 0.0};  // slow: about 2 s
+    for (bool reduced : {false, true}) {
+        cfg.dimInDuration = cfg.dimOutDuration = 1.5;
+        CompositorThread comp;
+        comp.start(dest, 1200, 800, cfg, dest);
+        CHECK(waitFor(dest, CompositorThread::kMsgReady));
+        auto enter = [&] {
+            comp.enter({{ws[0].hwnd, ws[0].sourceInWindow, {20, 20, 500, 360}, {800, 500, 200, 144}, {0, 0, 1200, 800}, false, ws[0].title, nullptr, 1.0f, 30.0f}}, {}, {}, reduced);
+        };
+        auto hold = [&] {
+            const double p = comp.exitProgress();
+            CHECK(p > 0.1 && p < 0.9);
+            comp.scrub(p, 0.0, p);
+            pump(150);
+            CHECK_NEAR(comp.exitProgress(), p, 0.06);  // the cards went on for a frame or two
+            return p;
+        };
+        enter();
+        pump(500);
+        const double p = hold();
+        comp.scrub(p + 0.05, 0.0);
+        pump(50);
+        CHECK(comp.exitProgress() > p - 0.02);
+        comp.cancelScrub();
+        pump(1500);
+        CHECK(comp.exitProgress() < 0.02);
+        comp.exit(nullptr);
+        pump(500);
+        enter();  // what a scroll back does while closing
+        hold();
+        comp.exit(nullptr, true);
+        CHECK(waitFor(dest, CompositorThread::kMsgExitDone));
+        comp.stop();
+    }
+    DestroyWindow(dest);
+}
+
 TEST(closed_card_fades_and_its_button_is_above_it) {
     Spawned s(1);
     WindowManager wm;

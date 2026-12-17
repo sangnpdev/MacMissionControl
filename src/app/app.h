@@ -57,7 +57,7 @@ private:
     static void CALLBACK winEventProc(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
     LRESULT onMessage(UINT msg, WPARAM wp, LPARAM lp);
 
-    void open();
+    void open(bool keepSlots = false);  // keepSlots: every card returns to the slot it had
     void close(HWND selected, const char* reason, bool fromGesture = false);
     Rect toOverlay(Rect screenRect) const;
     StripContent stripContent();             // also updates stripLayout_ (hit-testing, layout area)
@@ -155,6 +155,8 @@ private:
     StripLayout stripLayout_;       // overlay coordinates
     bool scrubbing_ = false;
     double scrubAccum_ = 0;
+    double scrubHeading_ = 0;      // where the cards were going when the gesture began: 0 overview, 1 their windows
+    bool closedByScroll_ = false;  // only such a close can be pulled back by scrolling
     anim::GestureTracker tracker_;
     int hAccum_ = 0;
     bool swipeLocked_ = false;

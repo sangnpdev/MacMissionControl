@@ -4,6 +4,7 @@
 #include <atomic>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -77,8 +78,10 @@ public:
     void drag(HWND card, const Rect& r, double x = 0, double y = 0);
     void trafficHot(int button);  // hovered traffic-light button of the focused card, -1 none
     void cardClose(const Rect& r, float dpiScale, bool over);  // close button of the hovered card; empty rect = hidden
-    // Gesture: p = 0 overview, 1 windows back in place; velocity in p per second.
-    void scrub(double p, double velocity);
+    // Gesture: p = 0 overview, 1 windows back in place; velocity in p per second. `grab`, with the first call of a gesture:
+    // the progress it starts from (see exitProgress). Cards that are elsewhere join the line as the fingers move.
+    void scrub(double p, double velocity, std::optional<double> grab = {});
+    double exitProgress() const { return exitProgress_; }  // any thread: where the cards were in the last frame, as p of scrub()
     void cancelScrub();     // spring back to the overview
 
     bool recordSamples = false;  // set before start(); only bench runs drain takeSamples()
@@ -98,6 +101,7 @@ private:
         int slideDir = 0;
         bool flag = false;    // Exit: from gesture; Enter: reduced motion; Relayout: gentle
         double p = 0, v = 0;  // Scrub; Drag: mouse x, y
+        std::optional<double> grab;  // Scrub
         int hot = -1;         // TrafficHot
         Rect rect;            // QuickLook, Drag; CardClose (p: dpi scale, flag: mouse on the button)
     };
@@ -116,6 +120,8 @@ private:
     void dropCard(Card& c);
     Rect restRect(const Card& c) const;  // overview slot, enlarged when focused; the Quick Look or drag rect
     double restOpacity(const Card& c) const;
+    Rect exitRect(const Card& c) const;  // where a gesture takes it at p = 1
+    double measureExit(double now) const;
     void settle(Card& c, double now, const anim::SpringParams& spring);  // to its rest state; only fades under reduced motion
     void raiseCard(HWND hwnd, double now);
     bool createThumb(Card& c);
@@ -157,6 +163,9 @@ private:
     anim::AnimatedValue presence_;    // backdrop, strip and labels: 0 hidden, 1 shown
     anim::AnimatedValue bare_;        // wallpaper over the real windows while their cards are elsewhere
     std::vector<Rect> bareAreas_;
+    std::atomic<double> exitProgress_{0.0};
+    double grabP_ = 0, grabPresence_ = 0;  // the gesture started here; how far presence_ was from it
+    bool regrab_ = false;                  // the cards were moved by something else in the middle of a gesture
     anim::AnimatedValue closeAlpha_, closeHot_;  // close button of the hovered card: shown, under the mouse
     Rect closeRect_;
     float closeDpi_ = 1.f;

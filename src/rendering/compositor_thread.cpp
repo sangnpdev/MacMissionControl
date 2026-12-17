@@ -13,6 +13,7 @@
 namespace mc {
 
 namespace {
+constexpr double kJoinTravel = 0.25;  // gesture progress over which a caught card joins the line between its slot and its window
 constexpr double kPositionEps = 0.5;          // px
 constexpr double kAlphaEps = 1.0 / 512.0;
 constexpr double kDragOpacity = 0.85;         // the desktop tile stays visible under the dragged card
@@ -118,8 +119,9 @@ void CompositorThread::cardClose(const Rect& r, float dpiScale, bool over) {
     c.flag = over;
     post(std::move(c));
 }
-void CompositorThread::scrub(double p, double velocity) {
+void CompositorThread::scrub(double p, double velocity, std::optional<double> grab) {
     Command c{Cmd::Scrub};
+    c.grab = grab;
     c.p = p;
     c.v = velocity;
     post(std::move(c));
@@ -412,22 +414,26 @@ void CompositorThread::handle(Command& cmd, double now) {
         break;
     }
 
-    case Cmd::Scrub:
+    case Cmd::Scrub: {
         zoom_ = drag_ = nullptr;
-        for (auto& c : cards_) {
-            if (c.leaving) continue;
-            if (reduced_) {  // still follows the fingers, but fades instead of moving
-                c.motion.jump(c.target.overview, std::clamp(1.0 - cmd.p, 0.0, 1.0));
-                continue;
-            }
-            const bool toReal = !c.target.minimized;
-            const Rect end = toReal ? c.target.real : scaled(c.target.overview, cfg_.minimizedStartScale);
-            c.motion.scrub(c.target.overview, end, cmd.p, cmd.v, toReal ? 1.0 : std::clamp(1.0 - cmd.p, 0.0, 1.0));
+        auto shown = [](double p) { return std::clamp(1.0 - p, 0.0, 1.0); };
+        // Under reduced motion it still follows the fingers, but fades instead of moving.
+        auto opacityAt = [&](const Card& c, double p) { return reduced_ || c.target.minimized ? shown(p) : 1.0; };
+        if (cmd.grab || regrab_) {
+            grabP_ = cmd.grab.value_or(cmd.p);
+            grabPresence_ = presence_.value(now) - shown(grabP_);
+            for (auto& c : cards_)
+                if (!c.leaving) c.motion.grab(c.target.overview, exitRect(c), grabP_, opacityAt(c, grabP_), now);
+            regrab_ = false;
         }
-        presence_.jump(std::clamp(1.0 - cmd.p, 0.0, 1.0), -cmd.v);
+        const double keep = std::max(0.0, 1.0 - std::abs(cmd.p - grabP_) / kJoinTravel);
+        for (auto& c : cards_)
+            if (!c.leaving) c.motion.scrub(c.target.overview, exitRect(c), cmd.p, cmd.v, opacityAt(c, cmd.p), keep);
+        presence_.jump(std::clamp(shown(cmd.p) + grabPresence_ * keep, 0.0, 1.0), -cmd.v);
         focusAlpha_.jump(0.0);
         focus_ = nullptr;
         break;
+    }
 
     case Cmd::CancelScrub:
         for (auto& c : cards_)
@@ -462,6 +468,7 @@ void CompositorThread::handle(Command& cmd, double now) {
     case Cmd::Enter:
     case Cmd::Relayout: {
         const bool entering = cmd.cmd == Cmd::Enter;
+        regrab_ = true;
         if (entering) {
             reduced_ = cmd.flag;
             zoom_ = drag_ = nullptr;
@@ -590,6 +597,24 @@ void CompositorThread::handle(Command& cmd, double now) {
     kind_ = next;
 }
 
+Rect CompositorThread::exitRect(const Card& c) const {
+    if (reduced_) return c.target.overview;
+    return c.target.minimized ? scaled(c.target.overview, cfg_.minimizedStartScale) : c.target.real;
+}
+
+double CompositorThread::measureExit(double now) const {
+    // How far all cards together are on their way to their windows. Not the enlarged ones: those are off the line at rest.
+    double along = 0.0, length = 0.0;
+    for (const auto& c : cards_) {
+        if (reduced_ || c.leaving || c.target.minimized || c.target.hwnd == focus_ || c.target.hwnd == zoom_ || c.target.hwnd == drag_) continue;
+        const Rect &a = c.target.overview, b = exitRect(c), r = c.motion.rect(now);
+        const double dx = b.cx() - a.cx(), dy = b.cy() - a.cy(), dw = b.w - a.w;
+        along += (r.cx() - a.cx()) * dx + (r.cy() - a.cy()) * dy + (r.w - a.w) * dw;
+        length += dx * dx + dy * dy + dw * dw;
+    }
+    return std::clamp(length > 1.0 ? along / length : 1.0 - presence_.value(now), 0.0, 1.0);
+}
+
 void CompositorThread::applyFrame(double now) {
     const double t = now - start_;
     const double presence = std::clamp(presence_.value(now), 0.0, 1.0);
@@ -661,6 +686,7 @@ void CompositorThread::applyFrame(double now) {
                             first ? (now + work - posted_) * 1000.0 : 0.0, done ? presents_.result() : PresentStats::Result{}});
     }
     lastFrame_ = now;
+    exitProgress_ = measureExit(now);
 
     if (!done) return;
     if (kind_ != TransitionKind::Interaction)

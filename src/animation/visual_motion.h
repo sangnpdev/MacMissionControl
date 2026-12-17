@@ -22,14 +22,23 @@ public:
         opacity_.jump(opacity);
     }
 
-    // Gesture scrub: place at lerp(a, b, p) moving with dp/dt = pVelocity, so a following springTo
-    // continues the finger's motion.
-    void scrub(const Rect& a, const Rect& b, double p, double pVelocity, double opacity) {
+    // A gesture catches the motion at progress p between a and b: remember how far off that line it is, for scrub().
+    void grab(const Rect& a, const Rect& b, double p, double opacity, double now) {
         const Rect r = lerp(a, b, p);
-        cx_.jump(r.cx(), (b.cx() - a.cx()) * pVelocity);
-        cy_.jump(r.cy(), (b.cy() - a.cy()) * pVelocity);
-        scale_.jump(r.w / baseW_, (b.w - a.w) / baseW_ * pVelocity);
-        opacity_.jump(opacity);
+        offX_ = cx_.value(now) - r.cx();
+        offY_ = cy_.value(now) - r.cy();
+        offScale_ = scale_.value(now) - r.w / baseW_;
+        offOpacity_ = opacity_.value(now) - opacity;
+    }
+
+    // Gesture scrub: place at lerp(a, b, p) moving with dp/dt = pVelocity, so a following springTo
+    // continues the finger's motion. `keep` (0..1): share of the offset from grab() that is left.
+    void scrub(const Rect& a, const Rect& b, double p, double pVelocity, double opacity, double keep = 0.0) {
+        const Rect r = lerp(a, b, p);
+        cx_.jump(r.cx() + offX_ * keep, (b.cx() - a.cx()) * pVelocity);
+        cy_.jump(r.cy() + offY_ * keep, (b.cy() - a.cy()) * pVelocity);
+        scale_.jump(r.w / baseW_ + offScale_ * keep, (b.w - a.w) / baseW_ * pVelocity);
+        opacity_.jump(opacity + offOpacity_ * keep);
     }
 
     // Retargets all channels; current velocities carry over. Only r's width sets the scale.
@@ -61,6 +70,7 @@ private:
     static constexpr double kPositionEps = 0.25;        // px: the last step to the target; cards move in sub-pixels, half a pixel was a visible tick
     static constexpr double kOpacityEps = 1.0 / 512.0;  // half of one 8-bit opacity step
     double baseW_ = 1, baseH_ = 1;
+    double offX_ = 0, offY_ = 0, offScale_ = 0, offOpacity_ = 0;
     AnimatedValue cx_, cy_, scale_, opacity_;
 };
 

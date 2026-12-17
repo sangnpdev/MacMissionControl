@@ -75,13 +75,22 @@ try {
     $stayed = (Log | Select-String 'gesture release' | Select-Object -Last 1) -match 'stay'
     Write-Host "slow small scroll -> stayed open: $stayed"
 
+    # Fast scroll, then back while the cards are on their way to their windows: the overview stays.
+    function Scroll([int]$delta, [int]$times) { foreach ($i in 1..$times) { [Ov]::PostMessage($ov, 0x020A, [IntPtr]($delta -shl 16), (Client 960 540)) | Out-Null; Start-Sleep -Milliseconds 16 } }
+    Scroll 120 4
+    foreach ($i in 1..100) { if (Count 'close: gesture') { break }; Start-Sleep -Milliseconds 5 }
+    Scroll -120 2; Shot '4b-pulled-back'
+    Start-Sleep -Milliseconds 900; Shot '4c-open-again'
+    $pulled = (Count 'reopen: gesture') -eq 1 -and (Log | Select-String 'gesture release' | Select-Object -Last 1) -match 'stay'
+    Write-Host "scroll back while closing -> open again: $pulled"
+
     # Fast scroll: must close with the gesture spring.
     foreach ($i in 1..4) { [Ov]::PostMessage($ov, 0x020A, [IntPtr](120 -shl 16), (Client 960 540)) | Out-Null; Start-Sleep -Milliseconds 16 }
     Shot '5-scrub-fast'
     Start-Sleep -Milliseconds 1200
-    $closed = (Log | Select-String 'close: gesture').Count -gt 0
+    $closed = (Count 'close: gesture') -eq 2
     Write-Host "fast scroll -> closed by gesture: $closed"
-    if (-not ($cancelled -and $arranged -and $quick -and $stayed -and $closed)) { Write-Warning 'behaviour not as expected' }
+    if (-not ($cancelled -and $arranged -and $quick -and $stayed -and $pulled -and $closed)) { Write-Warning 'behaviour not as expected' }
 } finally {
     Start-Process $mc -ArgumentList '--quit' -Wait
     if (-not $tw.HasExited) { Stop-Process -Id $tw.Id }

@@ -971,6 +971,49 @@ TEST(gesture_velocity_and_release) {
     CHECK(slow.release().target == 1.0);
 }
 
+TEST(gesture_that_catches_a_transition) {
+    auto release = [](double start, double end, double heading) {
+        GestureTracker g;
+        g.begin(0, start);
+        for (int i = 1; i <= 12; ++i) g.update(i * 0.02, i < 5 ? start + (end - start) * i / 5 : end);  // then holds still
+        return g.release(0.15, heading).target;
+    };
+    CHECK(release(0.9, 0.95, 0.0) == 0.0);  // just started opening: a touch does not close it
+    CHECK(release(0.9, 1.1, 0.0) == 0.0);   // one wheel notch, or the rest of a scroll in another app
+    CHECK(release(0.4, 1.0, 0.0) == 1.0);
+    CHECK(release(0.2, 0.4, 0.0) == 0.0);   // still mostly open
+    CHECK(release(0.9, 0.85, 1.0) == 1.0);
+    CHECK(release(0.9, 0.7, 1.0) == 0.0);   // pulled back
+    CHECK(release(0.4, 0.38, 1.0) == 1.0);
+    CHECK(release(0.0, 0.6, 0.0) == 1.0);   // from rest: as without a heading
+    CHECK(release(0.0, 0.4, 0.0) == 0.0);
+    GestureTracker late;  // two messages that waited in the queue
+    late.begin(1.0, 0.9);
+    late.update(1.0, 0.7);
+    late.update(1.00003, 0.5);
+    CHECK(late.velocity() == 0.0);
+    late.update(1.006, 0.3);
+    CHECK(std::abs(late.velocity()) <= 12.0);
+}
+
+TEST(visual_motion_caught_by_a_gesture_does_not_jump) {
+    const Rect slot{100, 100, 400, 300}, window{900, 500, 1200, 900};
+    VisualMotion m(400, 300);
+    m.jump({300, 900, 600, 450}, 0.5);  // not on the line between the two
+    m.springTo(slot, 1.0, 0.0, {420, 0.94, 1, 0});
+    const Rect before = m.rect(0.05);
+    const double opacity = m.opacity(0.05);
+    m.grab(slot, window, 0.4, 1.0, 0.05);
+    m.scrub(slot, window, 0.4, 0.0, 1.0, 1.0);
+    const Rect after = m.rect(0.05);
+    CHECK_NEAR(after.x, before.x, 1e-9);
+    CHECK_NEAR(after.y, before.y, 1e-9);
+    CHECK_NEAR(after.w, before.w, 1e-9);
+    CHECK_NEAR(m.opacity(0.05), opacity, 1e-9);
+    m.scrub(slot, window, 0.7, 0.0, 1.0, 0.0);  // joined the line
+    CHECK_NEAR(m.rect(0.06).x, lerp(slot, window, 0.7).x, 1e-9);
+}
+
 TEST(gesture_rubber_band) {
     CHECK_NEAR(rubberBand(0.5, 0, 1, 0.15), 0.5, 1e-12);
     double prev = 1.0;

@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstdio>
 #include <map>
+#include <optional>
 #include <thread>
 #include <utility>
 
@@ -819,7 +820,7 @@ void App::updateBackdrops(bool force) {
     if (state_ != State::Idle) comp_.setStrip(stripContent());  // a frame, so that the new backdrop gets its opacity
 }
 
-void App::open() {
+void App::open(bool keepSlots) {
     if (state_ == State::Open || state_ == State::Opening) return;
     const auto t0 = std::chrono::steady_clock::now();
     if (state_ == State::Idle) previous_ = GetForegroundWindow();
@@ -836,7 +837,7 @@ void App::open() {
     trafficHot_ = -1;
     cardClose_ = {};
     cardCloseOver_ = false;
-    lastSlots_.clear();           // a fresh open lays out from scratch
+    if (!keepSlots) lastSlots_.clear();  // a fresh open lays out from scratch
     stripHot_ = -1;
     auto strip = stripContent();  // first: plan() leaves room for the strip
     auto cards = plan();
@@ -860,6 +861,7 @@ void App::close(HWND selected, const char* reason, bool fromGesture) {
     if (state_ == State::Idle || state_ == State::Closing) return;
     log::write("close: %s, selected %p", reason, static_cast<void*>(selected));
     state_ = State::Closing;
+    closedByScroll_ = fromGesture;
     sendCloses();
     endDrag(false);
     if (newDesktop_ != NewDesktop::None) {  // closed half way: activating a window of the home desktop goes back there
@@ -886,21 +888,36 @@ void App::close(HWND selected, const char* reason, bool fromGesture) {
 // Vertical scroll (two-finger touchpad swipe or wheel) scrubs the exit: progress follows the
 // fingers directly; when the input stops, the tracker's velocity decides close vs. stay.
 void App::onScroll(int delta) {
-    // Opening too: while windows keep appearing the entrance can keep running, and the gesture must still work.
-    if ((state_ != State::Open && state_ != State::Opening) || drag_ || moving_) return;
+    if (state_ == State::Idle || drag_ || moving_) return;
+    // Opening and closing too, but only against the direction the cards are going: they get there anyway, and the rest of a
+    // scroll in another app must not hold them up.
+    if (!scrubbing_) {
+        if ((state_ == State::Opening && delta < 0) || (state_ == State::Closing && delta > 0)) return;
+        // After a click or Esc the next scroll is meant for the window underneath.
+        if (state_ == State::Closing && !closedByScroll_) return;
+        scrubHeading_ = state_ == State::Closing ? 1.0 : 0.0;
+        if (state_ == State::Closing) {
+            log::write("reopen: gesture");
+            open(true);
+        }
+    }
     // QPC-based clock: GetTickCount64's ~16 ms steps are too coarse for a velocity estimate.
     const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    std::optional<double> grab;
     if (!scrubbing_) {
         scrubbing_ = true;
         quickLook(nullptr);
-        scrubAccum_ = 0;
+        double from = comp_.exitProgress();  // where the cards are now
+        if (from < 0.01) from = 0.0;
+        scrubAccum_ = from * kScrubTravel;
         tracker_ = anim::GestureTracker(cfg_.gestureRubberBand);
-        tracker_.begin(now, 0.0);
+        tracker_.begin(now, from);
+        grab = from;
         setFocus(nullptr);
     }
     scrubAccum_ += delta;
     tracker_.update(now, scrubAccum_ / kScrubTravel);
-    comp_.scrub(tracker_.progress(), tracker_.velocity());
+    comp_.scrub(tracker_.progress(), tracker_.velocity(), grab);
     SetTimer(overlay_, kTimerScrubEnd, 140, nullptr);  // no input for 140 ms = fingers lifted
 }
 
@@ -908,7 +925,7 @@ void App::endScroll() {
     KillTimer(overlay_, kTimerScrubEnd);
     if (!scrubbing_) return;
     scrubbing_ = false;
-    const auto r = tracker_.release(cfg_.gestureProjection);
+    const auto r = tracker_.release(cfg_.gestureProjection, scrubHeading_);
     log::write("gesture release: progress %.2f velocity %.2f -> %s", r.from, r.velocity, r.target >= 1 ? "close" : "stay");
     if (r.target >= 1) close(previous_, "gesture", true);
     else comp_.cancelScrub();
