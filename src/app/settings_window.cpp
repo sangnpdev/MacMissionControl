@@ -75,7 +75,7 @@ void SettingsWindow::show(HINSTANCE inst, SettingsHost host) {
     wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
     RegisterClassExW(&wc);  // fails harmlessly when registered before
     const UINT dpi = GetDpiForSystem();
-    hwnd_ = CreateWindowExW(WS_EX_CONTROLPARENT, kClass, L"Mission Control - Traffic lights", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+    hwnd_ = CreateWindowExW(WS_EX_CONTROLPARENT, kClass, L"VeloraLumina - Traffic lights", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
                             MulDiv(860, dpi, 96), MulDiv(660, dpi, 96), nullptr, nullptr, inst, this);
     if (!hwnd_) { log::lastError("CreateWindow(settings)"); return; }
     ShowWindow(hwnd_, SW_SHOWNORMAL);

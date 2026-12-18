@@ -54,7 +54,7 @@ int probeHotkeys() {
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     SetUnhandledExceptionFilter(&onCrash);
     mc::log::init();
-    mc::log::write("Mission Control %s", MC_VERSION);
+    mc::log::write("VeloraLumina %s", MC_VERSION);
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     mc::Options opt;

@@ -1,4 +1,4 @@
-# Release package: dist\MissionControl-<version>-x64.zip with the app, the default config and docs.
+# Release package: dist\VeloraLumina-<version>-x64.zip with the app, the default config and docs.
 # The exe uses the static CRT, so no redistributable is needed. Build first: scripts\build.ps1
 param([string]$Build = "$PSScriptRoot\..\build\Release", [string]$Out = "$PSScriptRoot\..\dist")
 $ErrorActionPreference = 'Stop'
@@ -6,7 +6,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path (Resolve-Path $Build) 'MissionControl.exe'
 $version = (Get-Item $exe).VersionInfo.FileVersion
 if (-not $version) { throw 'MissionControl.exe has no version resource' }
-$name = "MissionControl-$version-x64"
+$name = "VeloraLumina-$version-x64"
 $stage = Join-Path $Out $name
 Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $stage | Out-Null
@@ -15,7 +15,7 @@ Copy-Item (Join-Path $root 'resources\config.default.json') $stage
 Copy-Item (Join-Path $root 'README.md') $stage
 Copy-Item (Join-Path $root 'LICENSE') $stage
 @"
-Mission Control for Windows $version
+VeloraLumina $version
 
 Run MissionControl.exe. It is not signed: if Windows shows "Windows protected your PC", click
 More info, then Run anyway. It stays in the background with an icon in the notification area

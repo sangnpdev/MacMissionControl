@@ -1,11 +1,12 @@
 <p align="center">
-  <img src="resources/app-icon.png" width="112" alt="Mission Control for Windows icon">
+  <img src="resources/app-icon.png" width="112" alt="VeloraLumina icon">
 </p>
 
-<h1 align="center">Mission Control for Windows</h1>
+<h1 align="center">VeloraLumina</h1>
 
 <p align="center">
-  A native Windows 11 overview of every open window, inspired by macOS Mission Control.<br>
+  A native Windows 11 desktop experience: a Mission Control-style overview of every open window,<br>
+  virtual desktops, window tiling and opt-in GPU desktop effects.<br>
   C++20 · Win32 · DWM thumbnails · DirectComposition. No Electron, no WebView, no Explorer patching.
 </p>
 
@@ -18,8 +19,11 @@
 
 ---
 
-**Status: 0.9.0.** Phases 0–6 done. What works, what was measured and the known issues:
+**Status: 0.9.1.** Phases 0–6 done. What works, what was measured and the known issues:
 [`docs/benchmarks/phase-1.md`](docs/benchmarks/phase-1.md) … [`phase-6.md`](docs/benchmarks/phase-6.md).
+
+The executable is still `MissionControl.exe` and settings stay in `%LOCALAPPDATA%\MissionControl\`, so existing
+installs, configs and Start with Windows keep working.
 
 ## Highlights
 
@@ -35,7 +39,7 @@
 
 ## Download
 
-1. Get `MissionControl-<version>-x64.zip` from [Releases](https://github.com/sangnpdev/VeloraLumina/releases/latest).
+1. Get `VeloraLumina-<version>-x64.zip` from [Releases](https://github.com/sangnpdev/VeloraLumina/releases/latest).
 2. Extract it anywhere and run `MissionControl.exe`. Nothing to install; Windows 11 x64.
 3. The exe is not signed. If SmartScreen warns, click **More info**, then **Run anyway**.
 
@@ -130,7 +134,7 @@ MSVC 14.50, SDK 10.0.26100). CMake and Ninja come with Visual Studio.
 ```powershell
 scripts\build.ps1                 # Release build + unit tests
 scripts\build.ps1 -Config Debug
-scripts\package.ps1               # dist\MissionControl-<version>-x64.zip
+scripts\package.ps1               # dist\VeloraLumina-<version>-x64.zip
 ```
 
 Output in `build\Release\`: `MissionControl.exe`, `mc_testwin.exe`, `unit_tests.exe`, `integration_tests.exe`.
@@ -185,7 +189,7 @@ takes over the screen while the benchmark runs.
 ## Releasing
 
 Set the version in `CMakeLists.txt`, commit, then push a tag with that version, for example
-`git tag v0.9.0 && git push origin v0.9.0`. [`build.yml`](.github/workflows/build.yml) builds, runs the unit tests,
+`git tag v0.9.1 && git push origin v0.9.1`. [`build.yml`](.github/workflows/build.yml) builds, runs the unit tests,
 checks the tag against the version and publishes the zip as a GitHub release.
 
 ## License
