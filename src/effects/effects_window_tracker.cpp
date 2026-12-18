@@ -36,6 +36,7 @@ void EffectsWindowTracker::init() {
 void EffectsWindowTracker::reset() {
     tracked_.clear();
     pidExeCache_.clear();
+    fullscreenCheckedAt_ = -10.0;
     vdm_.Reset();
 }
 
@@ -131,7 +132,12 @@ SceneSnapshot EffectsWindowTracker::capture(double monotonicNowSec) {
         else m.enabled = true;
     }
 
-    snap.fullscreenActive = isOsFullscreenActive();
+    // The shell query took up to 8 ms on the render thread: once a second. Borderless fullscreen is checked every capture below.
+    if (monotonicNowSec - fullscreenCheckedAt_ >= 1.0) {
+        osFullscreen_ = isOsFullscreenActive();
+        fullscreenCheckedAt_ = monotonicNowSec;
+    }
+    snap.fullscreenActive = osFullscreen_;
     const HWND fg = GetForegroundWindow();
     const DWORD ownPid = GetCurrentProcessId();
 
@@ -165,12 +171,6 @@ SceneSnapshot EffectsWindowTracker::capture(double monotonicNowSec) {
 
         const bool isTaskbar = (clsView == L"Shell_TrayWnd" || clsView == L"Shell_SecondaryTrayWnd");
 
-        if (!isTaskbar && c.self->vdm_) {
-            BOOL onCurrent = TRUE;
-            if (SUCCEEDED(c.self->vdm_->IsWindowOnCurrentVirtualDesktop(hwnd, &onCurrent)) && !onCurrent)
-                return TRUE;
-        }
-
         const bool minimized = IsIconic(hwnd) != FALSE;
         RECT efb{};
         if (minimized) {
@@ -190,6 +190,15 @@ SceneSnapshot EffectsWindowTracker::capture(double monotonicNowSec) {
         const bool transparentClick = (ex & WS_EX_TRANSPARENT) != 0 && (ex & WS_EX_LAYERED) != 0;
         const bool transparentWidget = noAct && toolWin && !appWin && ((ex & (WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED)) != 0);
         if ((transparentClick || transparentWidget) && !isTaskbar) return TRUE;  // Ignore click-through overlays & transparent desktop widgets (e.g. Notch/OSD)
+
+        // Once per window: the call goes to Explorer and took up to 27 ms on the render thread. Windows on other
+        // desktops are cloaked by the shell and skipped above; this catches a new window the shell has not adopted yet.
+        if (const auto known = c.self->tracked_.find(hwnd);
+            !isTaskbar && c.self->vdm_ && (known == c.self->tracked_.end() || !known->second.onCurrentDesktop || known->second.cachedPid != pid)) {
+            BOOL onCurrent = TRUE;
+            if (SUCCEEDED(c.self->vdm_->IsWindowOnCurrentVirtualDesktop(hwnd, &onCurrent)) && !onCurrent)
+                return TRUE;
+        }
 
         const Rect bounds = toRect(efb);
         int monIdx = 0;
@@ -263,6 +272,7 @@ SceneSnapshot EffectsWindowTracker::capture(double monotonicNowSec) {
         tr.lastBounds = bounds;
         tr.lastTime = c.now;
         tr.lastSeenRev = c.snap->revision;
+        tr.onCurrentDesktop = true;
 
         bool excluded = false;
         if (!isTaskbar && !c.self->excludedApps_.empty()) {

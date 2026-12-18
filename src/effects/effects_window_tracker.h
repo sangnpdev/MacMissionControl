@@ -46,6 +46,7 @@ private:
         std::uint64_t lastSeenRev = 0;
         std::string cachedExeLower;
         DWORD cachedPid = 0;
+        bool onCurrentDesktop = false;  // asked once: a window that leaves this desktop is cloaked by the shell
     };
 
     std::string exeLowerForPid(DWORD pid);
@@ -58,6 +59,8 @@ private:
     std::uint64_t desktopToken_ = 1;
     bool desktopValid_ = true;
     std::uint64_t revision_ = 0;
+    double fullscreenCheckedAt_ = -10.0;
+    bool osFullscreen_ = false;
     std::uint32_t nextGen_ = 1;
     std::unordered_map<HWND, TrackedWin> tracked_;
     std::unordered_map<DWORD, std::string> pidExeCache_;
