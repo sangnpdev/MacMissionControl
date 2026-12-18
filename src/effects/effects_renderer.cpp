@@ -1,4 +1,5 @@
 #include "effects/effects_renderer.h"
+#include "effects/effects_renderer_themes.h"
 
 #include <d2d1_1helper.h>
 
@@ -591,8 +592,10 @@ void drawPacketContents(ID2D1DeviceContext* dc, ID2D1Factory1* factory, IDWriteF
     dc->SetTransform(D2D1::Matrix3x2F::Translation(float(-viewportRect.x), float(-viewportRect.y)) *
                      D2D1::Matrix3x2F::Scale(previewScale, previewScale));
 
-    // 1. Ambient & lighting background layers
+    // 1. Ambient & lighting background layers, then the E53 sky backdrops
     drawAmbientLayers(dc, pkt.ambient, viewportRect, dpiScale);
+    SpriteRun sprites(dc, assets);
+    drawThemeBackdrops(dc, sprites, assets, pkt.ambient, viewportRect, dpiScale, pkt.simTimeSec);
 
     // 2. Frost corner branches (E08 / E28)
     for (const auto& fs : pkt.frostSurfaces) {
@@ -627,9 +630,14 @@ void drawPacketContents(ID2D1DeviceContext* dc, ID2D1Factory1* factory, IDWriteF
         if (monitorIndex >= 0 && gw.monitorIndex != monitorIndex) continue;
         drawGroundWater(dc, factory, gw, pkt.waterRipples, collision, pkt.scene, pkt.simTimeSec);
     }
+    // 3c. Calm water for floating lanterns and the dragon boat (E48 / E52)
+    if (pkt.ambient.themeWater > 0.01) {
+        const Rect wa = monitorIndex >= 0 && monitorIndex < int(pkt.scene.monitors.size()) ? pkt.scene.monitors[monitorIndex].workArea
+                                                                                             : viewportRect;
+        drawThemeWater(dc, pkt.ambient, wa, dpiScale, pkt.simTimeSec);
+    }
 
     // 4. Discrete Botanical & Leaf Deposits (E02 Golden Mai, E03 Peach Blossom, E04 Sakura, E06 Autumn Leaves, E31 Rose)
-    SpriteRun sprites(dc, assets);
     for (const auto& dep : pkt.discreteDeposits) {
         if (!dep.visible) continue;
         if (monitorIndex >= 0 && dep.monitorIndex != monitorIndex) continue;
@@ -698,6 +706,8 @@ void drawPacketContents(ID2D1DeviceContext* dc, ID2D1Factory1* factory, IDWriteF
         if (!e.visible) continue;
         if (monitorIndex >= 0 && e.monitorIndex != monitorIndex) continue;
         if (e.anchorSurface.valid() && collision.isOccludedForZ(e.x, e.y - 6.0 * e.dpiScale, e.zOrder, pkt.scene)) continue;
+        if (drawThemeEntity(dc, sprites, assets, e, pkt.simTimeSec)) continue;
+        sprites.flush();
         if (e.kind == EntityKind::BloomingMaiBranch || e.kind == EntityKind::LivingVine) {
             drawBloomingMaiOrVine(dc, assets, e, pkt.simTimeSec);
             continue;
@@ -742,6 +752,8 @@ void drawPacketContents(ID2D1DeviceContext* dc, ID2D1Factory1* factory, IDWriteF
                    float(e.opacity), float(e.facing));
     }
 
+    sprites.flush();
+
     // 7. Active Particles (All particle effects E01-E07, E10-E11, E13-E14, E16-E20, E26-E32, E36)
     ComPtr<IDWriteTextFormat> glyphFmt;
     for (const auto& p : pkt.particles) {
@@ -749,7 +761,8 @@ void drawPacketContents(ID2D1DeviceContext* dc, ID2D1Factory1* factory, IDWriteF
         const float fadeOut = float(std::clamp(1.0 - std::max(0.0, p.age - p.lifetime * 0.80) / std::max(0.1, p.lifetime * 0.20), 0.0, 1.0));
         const float fadeIn = float(std::clamp(p.age / 0.25, 0.0, 1.0));
         const float alpha = float(p.opacity) * fadeIn * fadeOut;
-        if (alpha <= 0.01f) continue;
+        if (alpha <= 0.01f && p.role != RoleSpark && p.role != RoleRocket) continue;
+        if (drawThemeParticle(sprites, assets, p, alpha, pkt.simTimeSec)) continue;
 
         const bool textured = !(p.sprite == SpriteKind::RainStreak || p.sprite == SpriteKind::ShootingStar ||
                                 p.sprite == SpriteKind::DigitalGlyph || p.sprite == SpriteKind::Firefly ||
@@ -834,6 +847,17 @@ void drawPacketContents(ID2D1DeviceContext* dc, ID2D1Factory1* factory, IDWriteF
                      squash, 1.f, shade);
     }
     sprites.flush();
+
+    // 7b. Theme overlays: links, music glow, atmosphere, and the banner on the primary monitor (or the preview)
+    {
+        bool bannerHere = monitorIndex < 0 || int(pkt.scene.monitors.size()) <= 1;
+        if (!bannerHere) {
+            int primary = 0;
+            for (int i = 0; i < int(pkt.scene.monitors.size()); ++i) if (pkt.scene.monitors[i].primary) primary = i;
+            bannerHere = primary == monitorIndex;
+        }
+        drawThemeOverlays(dc, dwrite, pkt, viewportRect, monitorIndex, dpiScale, bannerHere);
+    }
 
     // 8. Window Motion Geometry-Only Outlines (E33, E34, E37, E38-E40)
     for (const auto& m : pkt.motionOutlines) {

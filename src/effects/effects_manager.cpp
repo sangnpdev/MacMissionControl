@@ -2,6 +2,9 @@
 #include "effects/effects_themes.h"
 
 #include <objbase.h>
+#include <endpointvolume.h>
+#include <mmdeviceapi.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -404,6 +407,12 @@ void EffectsManager::workerLoop() {
     bool cachedBattery = false;
     bool overlaysShown = false;
     SceneSnapshot snap;
+    // E55 morning greeting: the first active frame of each morning (after a lock or a cold start) shows it for 8 s.
+    int morningDay = -1;
+    double morningUntil = -1.0;
+    // E57: the default output's peak meter, opened only while E57 runs. A level, never the sound itself.
+    Microsoft::WRL::ComPtr<IAudioMeterInformation> meter;
+    double meterRetryAt = 0.0;
 
     while (running_.load()) {
         // Pump messages for this thread's overlay HWNDs & RAWINPUT sink.
@@ -478,6 +487,14 @@ void EffectsManager::workerLoop() {
         rctx.weather = wst.condition;
         rctx.weatherFresh = wst.fresh;
         rctx.explicitTaskCompleted = burstNow;
+        {
+            const int dayKey = rctx.wall.year * 400 + rctx.wall.month * 32 + rctx.wall.day;
+            if (cfg.morningGreeting && sup == SuppressNone && rctx.wall.hour >= 5 && rctx.wall.hour < 11 && morningDay != dayKey) {
+                morningDay = dayKey;
+                morningUntil = now + 8.0;
+            }
+            rctx.morningGreetingDue = now < morningUntil;
+        }
         const RuleEvaluation eval = rules.evaluate(cfg, rctx);
 
         if (eval.suppressed || faulted) {
@@ -523,6 +540,25 @@ void EffectsManager::workerLoop() {
         const auto activeLayers = composeEffectiveLayers(cfg, eval);
         sim.setEffectiveLayers(activeLayers, reduceMotion, cfg.allowPocEffects);
         if (eval.burstTriggered) sim.triggerCelebrationBurst(EffectId::E29_NewYear, &snap);
+        sim.setBanner(eval.bannerText, eval.countdownTargetSec >= 0
+                                           ? std::max(-1LL, eval.countdownTargetSec - localSeconds(rctx.wall))
+                                           : -1LL);
+        if (sim.wantsAudioLevel()) {
+            if (!meter && now >= meterRetryAt) {
+                Microsoft::WRL::ComPtr<IMMDeviceEnumerator> en;
+                Microsoft::WRL::ComPtr<IMMDevice> dev;
+                if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en))) ||
+                    FAILED(en->GetDefaultAudioEndpoint(eRender, eConsole, &dev)) ||
+                    FAILED(dev->Activate(__uuidof(IAudioMeterInformation), CLSCTX_ALL, nullptr, &meter)))
+                    meter.Reset();
+                meterRetryAt = now + 2.0;  // no device, or it went away: try again later, never every frame
+            }
+            float peak = 0.f;
+            if (meter && FAILED(meter->GetPeakValue(&peak))) { meter.Reset(); peak = 0.f; }
+            sim.setAudioLevel(double(peak));
+        } else if (meter) {
+            meter.Reset();
+        }
 
         bool needClickSink = false;
         for (const auto& l : activeLayers)
@@ -666,6 +702,7 @@ void EffectsManager::workerLoop() {
     renderer.shutdown();
     tracker.reset();
     sim.resetAll();
+    meter.Reset();
     if (SUCCEEDED(co)) CoUninitialize();
     log::write("effects worker thread stopped");
 }
