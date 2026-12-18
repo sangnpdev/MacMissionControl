@@ -5,8 +5,8 @@
 
 namespace mc {
 
-// Order = order in the menu. Thirds and two-thirds fit the same table (a new row in kFractions).
-enum class TileLayout { Full, LeftHalf, RightHalf, TopHalf, BottomHalf, TopLeft, TopRight, BottomLeft, BottomRight };
+// Order = order in the menu (first kTileLayoutCount entries). Center is used by keyboard tiling.
+enum class TileLayout { Full, LeftHalf, RightHalf, TopHalf, BottomHalf, TopLeft, TopRight, BottomLeft, BottomRight, Center };
 inline constexpr int kTileLayoutCount = 9;
 
 const char* tileLayoutName(TileLayout l);

@@ -157,6 +157,33 @@ bool parseHotkey(std::string_view text, Hotkey& out) {
     return true;
 }
 
+std::string formatHotkey(const Hotkey& hk) {
+    constexpr unsigned kAlt = 1, kCtrl = 2, kShift = 4, kWin = 8;
+    constexpr unsigned kSpace = 0x20, kLeft = 0x25, kUp = 0x26, kRight = 0x27, kDown = 0x28, kF1 = 0x70;
+    if (hk.mods == 0) return {};
+    std::string key;
+    if (hk.vk == kSpace) key = "Space";
+    else if (hk.vk == kLeft) key = "Left";
+    else if (hk.vk == kUp) key = "Up";
+    else if (hk.vk == kRight) key = "Right";
+    else if (hk.vk == kDown) key = "Down";
+    else if ((hk.vk >= 'A' && hk.vk <= 'Z') || (hk.vk >= '0' && hk.vk <= '9')) key.push_back(char(hk.vk));
+    else if (hk.vk >= kF1 && hk.vk < kF1 + 24) key = "F" + std::to_string(hk.vk - kF1 + 1);
+    else return {};
+
+    std::string out;
+    if (hk.mods & kCtrl) out += "Ctrl+";
+    if (hk.mods & kShift) out += "Shift+";
+    if (hk.mods & kAlt) out += "Alt+";
+    if (hk.mods & kWin) out += "Win+";
+    out += key;
+    return out;
+}
+
+bool isValidHotCornerAction(std::string_view action) {
+    return action == "off" || action == "overview" || action == "appExpose" || action == "showDesktop";
+}
+
 std::vector<std::string> validate(const AnimationConfig& c) {
     std::vector<std::string> errs;
     checkSpring(errs, "entrance.spring", c.entranceSpring);
@@ -181,6 +208,12 @@ std::vector<std::string> validate(const AnimationConfig& c) {
     checkRange(errs, "gesture.projection", c.gestureProjection, 0.0, 1.0);
     checkSpring(errs, "gesture.spring", c.gestureSpring);
     checkRange(errs, "blur.intensity", c.blurIntensity, 0.0, 1.0);
+    if (c.language != "en" && c.language != "vi") errs.push_back("ui.language must be \"en\" or \"vi\"");
+    if (!isValidHotCornerAction(c.hotCornerTopLeft)) errs.push_back("hotCorners.topLeft must be off, overview, appExpose, or showDesktop");
+    if (!isValidHotCornerAction(c.hotCornerTopRight)) errs.push_back("hotCorners.topRight must be off, overview, appExpose, or showDesktop");
+    if (!isValidHotCornerAction(c.hotCornerBottomLeft)) errs.push_back("hotCorners.bottomLeft must be off, overview, appExpose, or showDesktop");
+    if (!isValidHotCornerAction(c.hotCornerBottomRight)) errs.push_back("hotCorners.bottomRight must be off, overview, appExpose, or showDesktop");
+    checkRange(errs, "focusDimmer.opacity", c.focusDimmerOpacity, 0.05, 0.75);
     return errs;
 }
 
@@ -192,7 +225,7 @@ std::vector<std::string> loadAnimationConfig(std::string_view jsonText, Animatio
     AnimationConfig c = out;
     Reader r(errs);
     const json::Value& root = *parsed.value;
-    if (!r.object(&root, "", {"$schemaVersion", "entrance", "exit", "dim", "hover", "trafficLights", "globalTrafficLights", "desktopTransition", "gesture", "blur", "integration"}))
+    if (!r.object(&root, "", {"$schemaVersion", "entrance", "exit", "dim", "hover", "trafficLights", "globalTrafficLights", "desktopTransition", "gesture", "blur", "integration", "ui", "hotCorners", "focusDimmer"}))
         return errs;
     if (const json::Value* ver = root.find("$schemaVersion"); ver && !(ver->type == json::Value::Type::Number && ver->number == 1.0))
         errs.push_back("$schemaVersion must be 1");
@@ -247,11 +280,12 @@ std::vector<std::string> loadAnimationConfig(std::string_view jsonText, Animatio
         r.boolean(*v, "blur", "enabled", c.blurEnabled);
         r.number(*v, "blur", "intensity", c.blurIntensity);
     }
-    if (auto* v = root.find("integration"); r.object(v, "integration", {"takeoverWinTab", "winKeyAlone", "moveBetweenDesktops", "compositionThumbnails", "hotkey", "appExposeHotkey"})) {
+    if (auto* v = root.find("integration"); r.object(v, "integration", {"takeoverWinTab", "winKeyAlone", "moveBetweenDesktops", "compositionThumbnails", "hotkey", "appExposeHotkey", "tilingHotkeys"})) {
         r.boolean(*v, "integration", "takeoverWinTab", c.takeoverWinTab);
         r.boolean(*v, "integration", "winKeyAlone", c.winKeyAlone);
         r.boolean(*v, "integration", "moveBetweenDesktops", c.moveBetweenDesktops);
         r.boolean(*v, "integration", "compositionThumbnails", c.compositionThumbnails);
+        r.boolean(*v, "integration", "tilingHotkeys", c.tilingHotkeys);
         r.text(*v, "integration", "hotkey", c.hotkey);
         r.text(*v, "integration", "appExposeHotkey", c.appExposeHotkey);
         if (Hotkey hk; !parseHotkey(c.hotkey, hk))
@@ -259,6 +293,19 @@ std::vector<std::string> loadAnimationConfig(std::string_view jsonText, Animatio
         if (Hotkey hk; !parseHotkey(c.appExposeHotkey, hk))
             errs.push_back("integration.appExposeHotkey \"" + c.appExposeHotkey + "\" is not a valid chord (example: \"Ctrl+Shift+Alt+Down\")");
         if (c.appExposeHotkey == c.hotkey) errs.push_back("integration.appExposeHotkey must differ from integration.hotkey");
+    }
+    if (auto* v = root.find("ui"); r.object(v, "ui", {"language"})) {
+        r.text(*v, "ui", "language", c.language);
+    }
+    if (auto* v = root.find("hotCorners"); r.object(v, "hotCorners", {"topLeft", "topRight", "bottomLeft", "bottomRight"})) {
+        r.text(*v, "hotCorners", "topLeft", c.hotCornerTopLeft);
+        r.text(*v, "hotCorners", "topRight", c.hotCornerTopRight);
+        r.text(*v, "hotCorners", "bottomLeft", c.hotCornerBottomLeft);
+        r.text(*v, "hotCorners", "bottomRight", c.hotCornerBottomRight);
+    }
+    if (auto* v = root.find("focusDimmer"); r.object(v, "focusDimmer", {"enabled", "opacity"})) {
+        r.boolean(*v, "focusDimmer", "enabled", c.focusDimmerEnabled);
+        r.number(*v, "focusDimmer", "opacity", c.focusDimmerOpacity);
     }
 
     if (errs.empty()) errs = validate(c);
@@ -385,8 +432,22 @@ std::string serializeAnimationConfig(const AnimationConfig& c) {
     s += "    \"winKeyAlone\": " + std::string(c.winKeyAlone ? "true" : "false") + ",\n";
     s += "    \"moveBetweenDesktops\": " + std::string(c.moveBetweenDesktops ? "true" : "false") + ",\n";
     s += "    \"compositionThumbnails\": " + std::string(c.compositionThumbnails ? "true" : "false") + ",\n";
+    s += "    \"tilingHotkeys\": " + std::string(c.tilingHotkeys ? "true" : "false") + ",\n";
     s += "    \"hotkey\": " + jsonEscape(c.hotkey) + ",\n";
     s += "    \"appExposeHotkey\": " + jsonEscape(c.appExposeHotkey) + "\n";
+    s += "  },\n";
+    s += "  \"ui\": {\n";
+    s += "    \"language\": " + jsonEscape(c.language) + "\n";
+    s += "  },\n";
+    s += "  \"hotCorners\": {\n";
+    s += "    \"topLeft\": " + jsonEscape(c.hotCornerTopLeft) + ",\n";
+    s += "    \"topRight\": " + jsonEscape(c.hotCornerTopRight) + ",\n";
+    s += "    \"bottomLeft\": " + jsonEscape(c.hotCornerBottomLeft) + ",\n";
+    s += "    \"bottomRight\": " + jsonEscape(c.hotCornerBottomRight) + "\n";
+    s += "  },\n";
+    s += "  \"focusDimmer\": {\n";
+    s += "    \"enabled\": " + std::string(c.focusDimmerEnabled ? "true" : "false") + ",\n";
+    s += "    \"opacity\": " + fmtNum(c.focusDimmerOpacity) + "\n";
     s += "  }\n";
     s += "}\n";
     return s;

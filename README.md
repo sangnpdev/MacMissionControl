@@ -19,7 +19,7 @@
 
 ---
 
-**Status: 0.9.6.** Phases 0–6 done. What works, what was measured and the known issues:
+**Status: 0.9.7.** Phases 0–6 done. What works, what was measured and the known issues:
 [`docs/benchmarks/phase-1.md`](docs/benchmarks/phase-1.md) … [`phase-6.md`](docs/benchmarks/phase-6.md).
 
 Settings stay in `%LOCALAPPDATA%\MissionControl\`, so existing configs keep working. Upgrading from a version before
@@ -27,20 +27,24 @@ Settings stay in `%LOCALAPPDATA%\MissionControl\`, so existing configs keep work
 
 ## Highlights
 
-- **Overview on Win+Tab.** All windows spread out with spring animations; windows of the same app sit together (ADR-015).
+- **Overview on Win+Tab + Type-to-Filter.** All windows spread out with spring animations; windows of the same app sit together (ADR-015). Start typing while open to filter matching windows immediately with a live Spotlight-style search pill.
 - **Virtual desktops.** A desktop strip on top: switch, create, and drag windows between desktops (ADR-003, ADR-010).
+- **Hot Corners (zero idle CPU).** Optionally trigger Mission Control, App Exposé, or Show Desktop by moving the cursor into any screen corner.
+- **Focus Dimmer (opt-in, HazeOver-style).** Subtly dims everything behind your active foreground window (0% CPU between window switches; auto-hides in fullscreen and Mission Control).
 - **Smooth previews.** On build 26200, previews are composition visuals and are kept between opens (ADR-011, ADR-013).
 - **Gestures.** Scroll or swipe to scrub the overview closed; three-finger swipes map to the hotkeys.
 - **Quick Look and App Exposé.** `Space` enlarges a window; one chord shows only the foreground app's windows.
-- **Traffic lights and tiling (experimental, off by default).** macOS-style buttons on app windows, with a nine-layout
-  tiling menu on the green dot (ADR-008, ADR-009).
-- **Velora Effects (opt-in).** GPU desktop effects in click-through overlays, zero idle cost when off.
+- **Traffic lights & Window Tiling (opt-in).** macOS-style buttons on app windows with a 9-layout hover tiling menu (ADR-008, ADR-009), plus optional `Ctrl+Alt+Win+Arrows / C` keyboard tiling (halves, smart-cycle quarters, and Center window).
+- **Velora Effects (opt-in).** 45 GPU desktop effects in click-through overlays, browsable with animated vector preview cards, zero idle cost when off.
+- **Native Control Center & Quick Tray Flyout.** One Direct2D + Windows 11 Mica UI (English & Vietnamese) with interactive hotkey recording, 1-click JSON setup Export/Import, and manual GitHub update checking — releases all UI/GPU memory as soon as you close it.
 - **Leaves your system alone.** No Windows setting, policy or shortcut is changed. Quit the app and everything is back.
 
 ## Download
 
-1. Get `VeloraLumina-<version>-x64.zip` from [Releases](https://github.com/sangnpdev/VeloraLumina/releases/latest).
-2. Extract it anywhere and run `VeloraLumina.exe`. Nothing to install; Windows 11 x64.
+If you find VeloraLumina useful, please **star this repository on GitHub**!
+
+1. Get `VeloraLumina-<version>-x64.zip` from [GitHub Releases](https://github.com/sangnpdev/VeloraLumina/releases/latest).
+2. Extract it anywhere and run `VeloraLumina.exe`. Nothing to install; Windows 11 x64. On first run, the Control Center opens once to show shortcuts and quick toggles.
 3. The exe is not signed. If SmartScreen warns, click **More info**, then **Run anyway**.
 
 Moving windows between desktops and the smoothest previews need Windows build 26200. On other builds those parts fall
@@ -50,7 +54,8 @@ back or stay off (ADR-010, ADR-011).
 
 | Action | Input |
 |---|---|
-| Open / close the overview | `Win+Tab` or `Ctrl+Alt+Space` |
+| Open / close the overview | `Win+Tab` or `Ctrl+Alt+Space` (customizable in Control Center) |
+| Filter windows while open | Start typing any letters (`Backspace` / `Esc` to clear, `Enter` to focus) |
 | Switch to a window | Click it, or arrow keys + `Enter` |
 | Leave the overview | `Esc`, click the background, or scroll down |
 | Quick Look | `Space` (again, `Esc` or a click outside to put it back) |
@@ -59,13 +64,12 @@ back or stay off (ADR-010, ADR-011).
 | Go to a desktop | Click its tile (`Alt`+click stays in the overview) |
 | Switch desktop and stay | Scroll sideways, `Ctrl+←` / `Ctrl+→`, or `1`–`9` |
 | New desktop | `Ctrl+N` or the `+` tile |
-| App Exposé | `Ctrl+Shift+Alt+Down` |
+| App Exposé | `Ctrl+Shift+Alt+Down` (customizable in Control Center) |
+| Keyboard Window Tiling *(opt-in)* | `Ctrl+Alt+Win+← / → / ↑ / ↓ / C` (`←`/`→` cycle half → top/bottom quarters, `C` centers) |
 
-The app lives in the notification area. Click the icon to open the overview. Right-click for **Open Control Center...**,
-**Start with Windows**, **Velora Effects** and **Quit**.
+The app lives in the notification area. Left-click the icon to toggle Mission Control. Right-click opens a native **Quick Tray Flyout** (Acrylic/Mica) with instant switches for **Traffic Lights**, **Velora Effects**, **Focus Dimmer**, **Control Center**, and **Quit**.
 
-**Control Center** is one native window (Direct2D, Mica) for every setting: Home, Mission Control, Traffic Lights,
-Velora Effects, and System & About. Changes apply at once and are saved to `config.json`.
+**Control Center** is one native window (Direct2D + Windows 11 Mica, **English / Tiếng Việt**) for every setting: Home, Mission Control (including Hotkey Recorder & Hot Corners), Traffic Lights & Tiling, Velora Effects (45 visual preview cards with hover-to-animate), and System & About. Changes apply at once, auto-save to `config.json`, and all UI/GPU memory is released on close.
 
 With Windows "Animation effects" off (Settings › Accessibility › Visual effects), the overview fades instead of moving
 windows.
@@ -193,7 +197,7 @@ takes over the screen while the benchmark runs.
 ## Releasing
 
 Set the version in `CMakeLists.txt`, commit, then push a tag with that version, for example
-`git tag v0.9.6 && git push origin v0.9.6`. [`build.yml`](.github/workflows/build.yml) builds, runs the unit tests,
+`git tag v0.9.7 && git push origin v0.9.7`. [`build.yml`](.github/workflows/build.yml) builds, runs the unit tests,
 checks the tag against the version and publishes the zip as a GitHub release.
 
 ## License

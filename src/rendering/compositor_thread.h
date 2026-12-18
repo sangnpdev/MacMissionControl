@@ -73,6 +73,7 @@ public:
     void setStrip(StripContent strip);
     void focus(HWND card);  // hover / keyboard selection; null clears
     void quickLook(HWND card, const Rect& r);  // enlarges the card to r and fades the others; null ends it
+    void setFilter(std::vector<HWND> matches, bool active, std::wstring pillText = {});  // Type-to-Filter: dims non-matching cards + shows search pill
     // The card follows the mouse (at x, y, a point inside r) on top of the others and grows or shrinks to r's size;
     // null lets it spring to its slot with the speed of the mouse.
     void drag(HWND card, const Rect& r, double x = 0, double y = 0);
@@ -89,13 +90,15 @@ public:
     void simulateDeviceLoss() { loseDevice_ = true; }  // tests only: the next frame acts as if the GPU device was removed
 
 private:
-    enum class Cmd { Prepare, Enter, Exit, Relayout, Strip, Focus, QuickLook, Drag, TrafficHot, CardClose, Scrub, CancelScrub };
+    enum class Cmd { Prepare, Enter, Exit, Relayout, Strip, Focus, QuickLook, Filter, Drag, TrafficHot, CardClose, Scrub, CancelScrub };
     struct Command {
         Cmd cmd;
         double postedAt = 0;
         std::vector<CardTarget> cards;
         std::vector<BackdropSpec> backdrops;
         std::vector<Rect> areas;  // Enter
+        std::vector<HWND> hwnds;  // Filter matches
+        std::wstring text;        // Search pill text
         StripContent strip;
         HWND hwnd = nullptr;  // Exit: selected; Relayout: vanishing; Focus, QuickLook, Drag: card
         int slideDir = 0;
@@ -152,6 +155,8 @@ private:
     bool enterPending_ = false;  // an Enter is in flight; a Relayout must not swallow its EnterDone
     HWND selected_ = nullptr, focus_ = nullptr, zoom_ = nullptr;  // zoom_: card in Quick Look
     Rect zoomRect_;
+    bool filterActive_ = false;
+    std::vector<HWND> filterMatches_;
     HWND drag_ = nullptr;  // card under the mouse
     Rect dragRect_;
     double dragX_ = 0, dragY_ = 0, dragGx_ = 0, dragGy_ = 0;  // mouse; the grabbed point as a fraction of the card

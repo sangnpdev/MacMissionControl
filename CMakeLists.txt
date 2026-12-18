@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(MissionControl VERSION 0.9.6 LANGUAGES CXX RC)
+project(MissionControl VERSION 0.9.7 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -54,6 +54,10 @@ add_executable(MissionControl WIN32
   src/input/keyboard_hook.cpp
   src/app/autostart.cpp
   src/app/tray.cpp
+  src/app/tray_flyout.cpp
+  src/app/hot_corners.cpp
+  src/app/focus_dimmer.cpp
+  src/app/update_checker.cpp
   src/app/edge_poc.cpp
   src/app/control_center_window.cpp
   src/app/window_tiler.cpp

@@ -4,6 +4,7 @@
 #include <windowsx.h>
 
 #include <shellscalingapi.h>
+#include <shldisp.h>
 #include <shobjidl.h>
 #include <wtsapi32.h>
 #include <wrl/client.h>
@@ -33,6 +34,7 @@ std::wstring widen(const std::string& utf8) {
     return w;
 }
 constexpr int kHotkeyId = 1, kHotkeyBridgeWin = 2, kHotkeyBridge = 3, kHotkeyAppExpose = 4;
+constexpr int kHotkeyTileLeft = 10, kHotkeyTileRight = 11, kHotkeyTileUp = 12, kHotkeyTileDown = 13, kHotkeyTileCenter = 14;
 
 // Lower-case full path of the process that owns `h` ("" when it cannot be read, e.g. an elevated process).
 std::wstring exePathOfWindow(HWND h) {
@@ -50,7 +52,7 @@ std::wstring exePathOfWindow(HWND h) {
     for (auto& c : path) c = wchar_t(towlower(c));
     return path;
 }
-constexpr UINT_PTR kTimerBenchOpen = 1, kTimerBenchClose = 2, kTimerRefresh = 3, kTimerScrubEnd = 4, kTimerSwipeLock = 5, kTimerExitSwitch = 6, kTimerMove = 7, kTimerPlace = 8, kTimerClose = 9, kTimerCloseCheck = 10;
+constexpr UINT_PTR kTimerBenchOpen = 1, kTimerBenchClose = 2, kTimerRefresh = 3, kTimerScrubEnd = 4, kTimerSwipeLock = 5, kTimerExitSwitch = 6, kTimerMove = 7, kTimerPlace = 8, kTimerClose = 9, kTimerCloseCheck = 10, kTimerTileVerify = 11;
 // A destroyed window has no picture any more, so WM_CLOSE waits for the card to fade (the compositor takes 200 ms).
 constexpr UINT kCloseDelayMs = 210, kCloseCheckMs = 2000, kStayOnTopMs = 1000;
 constexpr UINT kPlaceDelayMs = 70;  // over a place before the cards make room
@@ -75,18 +77,8 @@ int App::run(HINSTANCE inst, const Options& opt) {
     // The configured hotkey (default Ctrl+Alt+Space) always works (fallback when Win+Tab takeover is off or unavailable).
     // Bench runs leave every hotkey and the hook to the user's own instance.
     if (opt_.benchCycles == 0) {
-        Hotkey hk;
-        if (!parseHotkey(cfg_.hotkey, hk)) parseHotkey("Ctrl+Alt+Space", hk);  // a loaded config was validated; defaults otherwise
-        if (!RegisterHotKey(overlay_, kHotkeyId, hk.mods | MOD_NOREPEAT, hk.vk))
-            log::write("ERROR RegisterHotKey(%s) failed: GetLastError=%lu (1409: another app already uses this chord)", cfg_.hotkey.c_str(), GetLastError());
-        else
-            log::write("hotkey %s registered", cfg_.hotkey.c_str());
-        Hotkey ax;
-        if (!parseHotkey(cfg_.appExposeHotkey, ax)) parseHotkey("Ctrl+Shift+Alt+Down", ax);
-        if (!RegisterHotKey(overlay_, kHotkeyAppExpose, ax.mods | MOD_NOREPEAT, ax.vk))
-            log::write("ERROR RegisterHotKey(%s, App Expose) failed: GetLastError=%lu", cfg_.appExposeHotkey.c_str(), GetLastError());
-        else
-            log::write("app expose hotkey %s registered", cfg_.appExposeHotkey.c_str());
+        registerPrimaryHotkeys();
+        registerTilingHotkeys();
         if (cfg_.takeoverWinTab && !opt_.noTakeover) {
             // The hook turns Win+Tab into Ctrl+Alt+F24 (plus Win while the user holds it); both are ours.
             const bool bridge = RegisterHotKey(overlay_, kHotkeyBridgeWin, MOD_WIN | MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, KeyboardHook::kBridgeKey) &&
@@ -106,10 +98,18 @@ int App::run(HINSTANCE inst, const Options& opt) {
     if (opt_.benchCycles == 0) {
         WTSRegisterSessionNotification(overlay_, NOTIFY_FOR_THIS_SESSION);
         effects_.init(inst);
+        applyHotCorners();
+        focusDimmer_.configure(inst, cfg_.focusDimmerEnabled, cfg_.focusDimmerOpacity);
     }
     if (opt_.settings) openSettings();
     if (opt_.effectsSettings) openControlCenter(ui::ControlCenterPage::Effects);
     if (opt_.controlCenter) openControlCenter(ui::ControlCenterPage::Home);
+    // First-run welcome: open Control Center Home once so new users discover shortcuts and controls.
+    if (opt_.benchCycles == 0 && !opt_.show && !opt_.settings && !opt_.effectsSettings && !opt_.controlCenter && !configExisted_) {
+        saveConfig();
+        configExisted_ = true;
+        openControlCenter(ui::ControlCenterPage::Home);
+    }
 
     benchStart_ = GetTickCount64();
     if (opt_.benchCycles > 0 || opt_.show) open();
@@ -134,7 +134,11 @@ int App::run(HINSTANCE inst, const Options& opt) {
 
     // Shutdown order: keyboard hook (Win+Tab back to Windows first) -> compositor (thumbnails, GPU) -> hooks.
     // The overlay is already destroyed.
+    trayFlyout_.close();
     controlCenter_.close();
+    updater_.cancelAndJoin();
+    focusDimmer_.stop();
+    hotCorners_.stop();
     effects_.shutdown();
     edgeOverlays_.stop();
     hook_.stop();
@@ -405,8 +409,90 @@ bool App::saveConfig() const {
     return true;
 }
 
+void App::registerPrimaryHotkeys() {
+    if (!overlay_ || opt_.benchCycles > 0) return;
+    UnregisterHotKey(overlay_, kHotkeyId);
+    UnregisterHotKey(overlay_, kHotkeyAppExpose);
+    Hotkey hk;
+    if (!parseHotkey(cfg_.hotkey, hk)) parseHotkey("Ctrl+Alt+Space", hk);
+    if (!RegisterHotKey(overlay_, kHotkeyId, hk.mods | MOD_NOREPEAT, hk.vk))
+        log::write("ERROR RegisterHotKey(%s) failed: GetLastError=%lu (1409: another app already uses this chord)", cfg_.hotkey.c_str(), GetLastError());
+    else
+        log::write("hotkey %s registered", cfg_.hotkey.c_str());
+    Hotkey ax;
+    if (!parseHotkey(cfg_.appExposeHotkey, ax)) parseHotkey("Ctrl+Shift+Alt+Down", ax);
+    if (!RegisterHotKey(overlay_, kHotkeyAppExpose, ax.mods | MOD_NOREPEAT, ax.vk))
+        log::write("ERROR RegisterHotKey(%s, App Expose) failed: GetLastError=%lu", cfg_.appExposeHotkey.c_str(), GetLastError());
+    else
+        log::write("app expose hotkey %s registered", cfg_.appExposeHotkey.c_str());
+}
+
+void App::registerTilingHotkeys() {
+    if (!overlay_ || opt_.benchCycles > 0) return;
+    for (int id : {kHotkeyTileLeft, kHotkeyTileRight, kHotkeyTileUp, kHotkeyTileDown, kHotkeyTileCenter})
+        UnregisterHotKey(overlay_, id);
+    if (!cfg_.tilingHotkeys) return;
+    const UINT mods = MOD_CONTROL | MOD_ALT | MOD_WIN | MOD_NOREPEAT;
+    RegisterHotKey(overlay_, kHotkeyTileLeft, mods, VK_LEFT);
+    RegisterHotKey(overlay_, kHotkeyTileRight, mods, VK_RIGHT);
+    RegisterHotKey(overlay_, kHotkeyTileUp, mods, VK_UP);
+    RegisterHotKey(overlay_, kHotkeyTileDown, mods, VK_DOWN);
+    RegisterHotKey(overlay_, kHotkeyTileCenter, mods, 'C');
+}
+
+void App::toggleShowDesktop() {
+    ComPtr<IShellDispatch4> shell;
+    if (SUCCEEDED(CoCreateInstance(CLSID_Shell, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&shell))) && shell) {
+        shell->ToggleDesktop();
+    }
+}
+
+void App::applyHotCorners() {
+    if (opt_.benchCycles > 0) return;
+    const std::array<std::string, 4> actions = {
+        cfg_.hotCornerTopLeft, cfg_.hotCornerTopRight, cfg_.hotCornerBottomLeft, cfg_.hotCornerBottomRight
+    };
+    hotCorners_.configure(GetModuleHandleW(nullptr), actions, [this](const std::string& action) {
+        if (action == "overview") {
+            if (state_ == State::Open || state_ == State::Opening) close(previous_, "hot corner");
+            else { appFilter_.clear(); open(); }
+        } else if (action == "appExpose") {
+            if (state_ == State::Open || state_ == State::Opening) close(previous_, "hot corner");
+            else openAppExpose();
+        } else if (action == "showDesktop") {
+            if (state_ == State::Open || state_ == State::Opening) close(previous_, "hot corner");
+            toggleShowDesktop();
+        }
+    });
+}
+
+void App::updateSearchFilter() {
+    if (state_ != State::Open && state_ != State::Opening) return;
+    if (searchQuery_.empty()) {
+        comp_.setFilter({}, false, {});
+        return;
+    }
+    std::vector<HWND> matches;
+    for (const auto& w : windows_) {
+        if (ui::matchesWindowSearch(w.title, searchQuery_)) matches.push_back(w.hwnd);
+    }
+    wchar_t pill[160];
+    const wchar_t* prefix = (cfg_.language == "vi") ? L"Lọc: " : L"Filter: ";
+    swprintf_s(pill, L"%ls%ls   •   %zu/%zu   •   Esc", prefix, searchQuery_.c_str(), matches.size(), windows_.size());
+    comp_.setFilter(matches, true, pill);
+    if (!matches.empty()) {
+        const bool focusInMatches = std::find(matches.begin(), matches.end(), focus_) != matches.end();
+        if (!focusInMatches) setFocus(matches.front());
+    }
+}
+
 void App::applyConfigChanges(const AnimationConfig& next) {
     const bool hookChanged = (next.takeoverWinTab != cfg_.takeoverWinTab) || (next.winKeyAlone != cfg_.winKeyAlone);
+    const bool hkChanged = (next.hotkey != cfg_.hotkey) || (next.appExposeHotkey != cfg_.appExposeHotkey);
+    const bool tileHkChanged = (next.tilingHotkeys != cfg_.tilingHotkeys);
+    const bool hcChanged = (next.hotCornerTopLeft != cfg_.hotCornerTopLeft) || (next.hotCornerTopRight != cfg_.hotCornerTopRight) ||
+                           (next.hotCornerBottomLeft != cfg_.hotCornerBottomLeft) || (next.hotCornerBottomRight != cfg_.hotCornerBottomRight);
+    const bool dimChanged = (next.focusDimmerEnabled != cfg_.focusDimmerEnabled) || (next.focusDimmerOpacity != cfg_.focusDimmerOpacity);
     const bool compChanged = (next.dimOpacity != cfg_.dimOpacity) || (next.blurEnabled != cfg_.blurEnabled) ||
                              (next.blurIntensity != cfg_.blurIntensity) || (next.hoverScale != cfg_.hoverScale) ||
                              (next.entranceSpring.stiffness != cfg_.entranceSpring.stiffness) ||
@@ -416,6 +502,11 @@ void App::applyConfigChanges(const AnimationConfig& next) {
     cfg_ = next;
     saveConfig();
 
+    if (hkChanged) registerPrimaryHotkeys();
+    if (tileHkChanged) registerTilingHotkeys();
+    if (hcChanged) applyHotCorners();
+    if (dimChanged && opt_.benchCycles == 0)
+        focusDimmer_.configure(GetModuleHandleW(nullptr), cfg_.focusDimmerEnabled, cfg_.focusDimmerOpacity);
     if (hookChanged && opt_.benchCycles == 0) {
         hook_.stop();
         UnregisterHotKey(overlay_, kHotkeyBridgeWin);
@@ -484,6 +575,14 @@ void App::openControlCenter(ui::ControlCenterPage page) {
     host.openConfigFolder = [] {
         ShellExecuteW(nullptr, L"open", log::directory().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     };
+    host.openGitHub = [] {
+        ShellExecuteW(nullptr, L"open", L"https://github.com/sangnpdev/VeloraLumina", nullptr, nullptr, SW_SHOWNORMAL);
+    };
+    host.openUrl = [](const std::wstring& url) {
+        if (!url.empty()) ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    };
+    host.updateStatus = [this] { return updater_.snapshot(); };
+    host.checkUpdates = [this] { updater_.checkAsync(overlay_); };
     host.onClosed = [this] {
         if (state_ == State::Idle) trimWorkingSet();
     };
@@ -494,9 +593,11 @@ void App::loadConfig() {
     const std::wstring path = opt_.configPath.empty() ? log::directory() + L"\\config.json" : opt_.configPath;
     FILE* f = nullptr;
     if (_wfopen_s(&f, path.c_str(), L"rb") || !f) {
+        configExisted_ = false;
         log::write("config: %ls not found, using defaults", path.c_str());
         return;
     }
+    configExisted_ = true;
     std::string text;
     char buf[4096];
     for (std::size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, n);
@@ -956,7 +1057,8 @@ void App::open(bool keepSlots) {
     pressed_ = drag_ = nullptr;
     scrubbing_ = false;
 
-    // Suppress Velora Effects before Mission Control's first frame (MC-02).
+    // Suppress Velora Effects & Focus Dimmer before Mission Control's first frame (MC-02).
+    focusDimmer_.setSuppressed(true);
     effects_.setOverviewSuppressed(true, ++overviewGen_);
     SetWindowPos(overlay_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     if (!SetForegroundWindow(overlay_)) log::write("open: overlay could not take foreground (keyboard input unavailable)");
@@ -1077,95 +1179,27 @@ LRESULT CALLBACK App::wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 void App::showTrayMenu(int x, int y) {
-    enum : UINT { kOpen = 1, kControlCenter, kAutostart, kEdgePoc, kEdgeOff, kEdgeVerifiedOnly, kQuit, kSettings, kEffectsToggle, kEffectsSettings, kEdgeOnBase = 100 };
-    const autostart::State as = autostart::state();
-    HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, kOpen, L"Open VeloraLumina");
-    SetMenuDefaultItem(menu, kOpen, FALSE);
-    AppendMenuW(menu, MF_STRING, kControlCenter, L"Open Control Center...");
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    if (as == autostart::State::DisabledByUser)
-        AppendMenuW(menu, MF_STRING, kAutostart, L"Start with Windows (turned off in Settings › Startup apps)…");
-    else
-        AppendMenuW(menu, MF_STRING | (as == autostart::State::On ? MF_CHECKED : 0), kAutostart, L"Start with Windows");
-    AppendMenuW(menu, MF_STRING | (edgeOverlays_.running() ? MF_CHECKED : 0), kEdgePoc, L"Traffic lights on app windows (experimental)");
-    AppendMenuW(menu, MF_STRING, kSettings, L"    Traffic lights settings...");
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING | (effects_.masterEnabled() ? MF_CHECKED : 0), kEffectsToggle, L"Velora Effects");
-    AppendMenuW(menu, MF_STRING, kEffectsSettings, L"    Velora Effects Settings & Studio...");
-    std::vector<std::wstring> offApps;  // apps the user turned off from here: a click turns them back on
-    if (edgeOverlays_.running()) {
-        const std::wstring last = edgeOverlays_.lastApp();
-        const auto eff = overlayRules().data.apps;
-        const auto it = eff.find(last);
-        if (!last.empty() && !(it != eff.end() && it->second.enabled && !*it->second.enabled))
-            AppendMenuW(menu, MF_STRING, kEdgeOff, (L"    Turn off for " + last).c_str());
-        for (const auto& [exe, s] : userApps_.apps)
-            if (s.enabled && !*s.enabled) offApps.push_back(exe);
-        if (!offApps.empty()) {
-            HMENU sub = CreatePopupMenu();
-            for (std::size_t i = 0; i < offApps.size() && i < 50; ++i) AppendMenuW(sub, MF_STRING, kEdgeOnBase + UINT(i), (L"Turn on for " + offApps[i]).c_str());
-            AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(sub), L"    Turned-off apps");
-        }
-        AppendMenuW(menu, MF_STRING | (userApps_.mode == CoverMode::VerifiedOnly ? MF_CHECKED : 0), kEdgeVerifiedOnly, L"    Only apps with a measured profile");
-    }
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, kQuit, L"Quit");
-    SetForegroundWindow(overlay_);  // required so the menu closes when the user clicks elsewhere
-    const UINT cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, x, y, overlay_, nullptr);
-    PostMessageW(overlay_, WM_NULL, 0, 0);
-    DestroyMenu(menu);
-    switch (cmd) {
-    case kOpen:
+    TrayFlyoutHost host;
+    host.vietnamese = (cfg_.language == "vi");
+    host.trafficOn = [this] { return edgeOverlays_.running(); };
+    host.setTraffic = [this](bool on) { setOverlaysRunning(on); };
+    host.effectsOn = [this] { return effects_.masterEnabled(); };
+    host.setEffects = [this](bool on) { effects_.setMasterEnabled(on); };
+    host.dimmerOn = [this] { return cfg_.focusDimmerEnabled; };
+    host.setDimmer = [this](bool on) {
+        AnimationConfig next = cfg_;
+        next.focusDimmerEnabled = on;
+        applyConfigChanges(next);
+    };
+    host.openOverview = [this] {
         if (state_ == State::Idle || state_ == State::Closing) open();
-        break;
-    case kControlCenter:
-        openControlCenter(ui::ControlCenterPage::Home);
-        break;
-    case kAutostart:
-        // The user's own switch in Settings wins: we never overwrite it, we take them there instead.
-        if (as == autostart::State::DisabledByUser) ShellExecuteW(nullptr, L"open", L"ms-settings:startupapps", nullptr, nullptr, SW_SHOWNORMAL);
-        else if (as == autostart::State::On) autostart::disable();
-        else autostart::enable();
-        break;
-    case kEdgePoc:
-        setOverlaysRunning(!edgeOverlays_.running());
-        break;
-    case kSettings:
-        openSettings();
-        break;
-    case kEffectsToggle:
-        effects_.setMasterEnabled(!effects_.masterEnabled());
-        break;
-    case kEffectsSettings:
-        openControlCenter(ui::ControlCenterPage::Effects);
-        break;
-    case kEdgeOff: {
-        userApps_.apps[edgeOverlays_.lastApp()].enabled = false;
-        saveUserApps();
-        edgeOverlays_.applyRules(overlayRules());
-        break;
-    }
-    case kEdgeVerifiedOnly:
-        userApps_.mode = userApps_.mode == CoverMode::VerifiedOnly ? CoverMode::AllCompatible : CoverMode::VerifiedOnly;
-        saveUserApps();
-        edgeOverlays_.applyRules(overlayRules());
-        break;
-    case kQuit:
-        DestroyWindow(overlay_);
-        break;
-    default:
-        if (cmd >= kEdgeOnBase && cmd - kEdgeOnBase < offApps.size()) {
-            const std::wstring exe = offApps[cmd - kEdgeOnBase];
-            const auto& cfgApps = cfg_.edgePocRegistry.apps;
-            const auto c = cfgApps.find(exe);
-            if (c != cfgApps.end() && c->second.enabled && !*c->second.enabled) userApps_.apps[exe].enabled = true;  // config says off: override
-            else userApps_.apps.erase(exe);
-            saveUserApps();
-            edgeOverlays_.applyRules(overlayRules());
-        }
-        break;
-    }
+    };
+    host.openControlCenter = [this] { openControlCenter(ui::ControlCenterPage::Home); };
+    host.quitApp = [this] { DestroyWindow(overlay_); };
+    host.onClosed = [this] {
+        if (state_ == State::Idle && !controlCenter_.isOpen()) trimWorkingSet();
+    };
+    trayFlyout_.showAt(GetModuleHandleW(nullptr), x, y, std::move(host));
 }
 
 LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
@@ -1190,6 +1224,26 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         } else if (wp == kHotkeyAppExpose) {
             if (state_ == State::Open || state_ == State::Opening) close(previous_, "app expose");
             else openAppExpose();
+        } else if (wp == kHotkeyTileLeft || wp == kHotkeyTileRight || wp == kHotkeyTileUp || wp == kHotkeyTileDown || wp == kHotkeyTileCenter) {
+            if (state_ == State::Idle) {
+                HWND fg = GetForegroundWindow();
+                const ULONGLONG now = GetTickCount64();
+                const bool sameCycle = (fg == lastTileHwnd_ && int(wp) == lastTileDir_ && now - lastTileTick_ < 1800);
+                lastTileStep_ = sameCycle ? (lastTileStep_ + 1) % 3 : 0;
+                lastTileHwnd_ = fg;
+                lastTileDir_ = int(wp);
+                lastTileTick_ = now;
+                TileLayout l = TileLayout::Full;
+                if (wp == kHotkeyTileLeft)
+                    l = lastTileStep_ == 0 ? TileLayout::LeftHalf : (lastTileStep_ == 1 ? TileLayout::TopLeft : TileLayout::BottomLeft);
+                else if (wp == kHotkeyTileRight)
+                    l = lastTileStep_ == 0 ? TileLayout::RightHalf : (lastTileStep_ == 1 ? TileLayout::TopRight : TileLayout::BottomRight);
+                else if (wp == kHotkeyTileUp) l = TileLayout::Full;
+                else if (wp == kHotkeyTileDown) l = TileLayout::BottomHalf;
+                else if (wp == kHotkeyTileCenter) l = TileLayout::Center;
+                if (fg && fg != overlay_ && WindowTiler::canTile(fg) && kbTiler_.apply(fg, l))
+                    SetTimer(overlay_, kTimerTileVerify, 150, nullptr);
+            }
         }
         return 0;
     case WM_KEYDOWN: {
@@ -1200,10 +1254,15 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (newDesktop_ != NewDesktop::None && wp != VK_ESCAPE && wp != VK_RETURN) return 0;  // no desktop switches in between
         if (wp == VK_ESCAPE && quickLook_) quickLook(nullptr);
+        else if (wp == VK_ESCAPE && !searchQuery_.empty()) { searchQuery_.clear(); updateSearchFilter(); }
         else if (wp == VK_ESCAPE) close(previous_, "esc");
         else if (wp == VK_RETURN) close(focus_ ? focus_ : previous_, "enter");
         else if (state_ != State::Open && state_ != State::Opening) {}
-        else if (wp == VK_SPACE) {
+        else if (wp == VK_BACK && !searchQuery_.empty()) {
+            searchQuery_.pop_back();
+            updateSearchFilter();
+        }
+        else if (wp == VK_SPACE && searchQuery_.empty()) {
             if (!(lp & (1 << 30))) quickLook(quickLook_ ? nullptr : focus_);  // not on auto-repeat
         }
         else if (ctrl && (wp == VK_LEFT || wp == VK_RIGHT) && desktopState_)
@@ -1219,8 +1278,21 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 if (quickLook_) quickLook(focus_);
             }
         }
-        else if (!ctrl && wp >= '1' && wp <= '9') requestDesktop(int(wp - '1'));
+        else if (!ctrl && searchQuery_.empty() && wp >= '1' && wp <= '9') requestDesktop(int(wp - '1'));
         else if (ctrl && wp == 'N') desktops_.create();
+        return 0;
+    }
+    case WM_CHAR: {
+        if ((state_ != State::Open && state_ != State::Opening) || drag_ || quickLook_) return 0;
+        const wchar_t ch = static_cast<wchar_t>(wp);
+        if (GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MENU) < 0) return 0;
+        if (ch < 0x20 || ch == 0x7F) return 0;
+        // Keep bare Space for Quick Look and 1-9 for desktop switching when no search is active.
+        if (searchQuery_.empty() && (ch == L' ' || (ch >= L'1' && ch <= L'9'))) return 0;
+        if (searchQuery_.size() < 48) {
+            searchQuery_.push_back(ch);
+            updateSearchFilter();
+        }
         return 0;
     }
     case WM_MOUSEMOVE: {
@@ -1275,6 +1347,9 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case kMsgOpenControlCenter:
         openControlCenter(ui::ControlCenterPage::Home);
+        return 0;
+    case UpdateChecker::kMsgUpdateChecked:
+        controlCenter_.refresh();
         return 0;
     case kMsgDesktopCommand:
         log::write("desktop command %llu", static_cast<unsigned long long>(wp));
@@ -1361,6 +1436,7 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         if (selected && IsIconic(selected)) WindowManager::activate(selected);
         ShowWindow(overlay_, SW_HIDE);
         state_ = State::Idle;
+        searchQuery_.clear();
         windows_.clear();
         slots_.clear();
         if (rebuildPending_) {  // the display changed while the overview was open
@@ -1371,6 +1447,7 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         trimWorkingSet();
         // Release overview suppression only after Mission Control is fully hidden & idle (MC-02).
         effects_.setOverviewSuppressed(false, overviewGen_);
+        focusDimmer_.setSuppressed(false);
         if (opt_.benchCycles > 0) {
             collectBenchSamples();
             const bool timeUp = opt_.benchSeconds > 0 && GetTickCount64() - benchStart_ >= ULONGLONG(opt_.benchSeconds) * 1000;
@@ -1407,6 +1484,7 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
             close(topWindow(), "desktop");
         }
         if (wp == kTimerSwipeLock) { swipeLocked_ = false; hAccum_ = 0; }
+        if (wp == kTimerTileVerify && kbTiler_.verify()) SetTimer(overlay_, kTimerTileVerify, 150, nullptr);
         return 0;
     case WM_DISPLAYCHANGE:
     case WM_DPICHANGED:
@@ -1415,6 +1493,8 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         log::write("display change (msg 0x%X)", msg);
         hook_.reinstall();
         effects_.onDisplayChanged();
+        hotCorners_.reposition();
+        focusDimmer_.reposition();
         if (state_ == State::Idle) startCompositor();
         else { rebuildPending_ = true; close(previous_, "display change"); }
         return 0;
@@ -1436,12 +1516,16 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         return TRUE;
     case WM_DESTROY:
         WTSUnRegisterSessionNotification(overlay_);
+        trayFlyout_.close();
         controlCenter_.close();
+        focusDimmer_.stop();
+        hotCorners_.stop();
         effects_.shutdown();
         hook_.stop();  // give Win+Tab back to Windows first
         tray_.remove();
         comp_.stop();  // thumbnails must be unregistered while their destination window still exists
-        for (int id : {kHotkeyId, kHotkeyBridgeWin, kHotkeyBridge, kHotkeyAppExpose}) UnregisterHotKey(overlay_, id);
+        for (int id : {kHotkeyId, kHotkeyBridgeWin, kHotkeyBridge, kHotkeyAppExpose,
+                       kHotkeyTileLeft, kHotkeyTileRight, kHotkeyTileUp, kHotkeyTileDown, kHotkeyTileCenter}) UnregisterHotKey(overlay_, id);
         PostQuitMessage(0);
         return 0;
     }

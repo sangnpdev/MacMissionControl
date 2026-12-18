@@ -21,11 +21,17 @@ constexpr const char* kNames[kTileLayoutCount] = {"Fill",       "Left Half",   "
 }  // namespace
 
 const char* tileLayoutName(TileLayout l) {
+    if (l == TileLayout::Center) return "Center";
     const int i = static_cast<int>(l);
     return i >= 0 && i < kTileLayoutCount ? kNames[i] : "";
 }
 
 Rect layoutRect(TileLayout l, const Rect& work) {
+    if (l == TileLayout::Center) {
+        const double x0 = std::round(work.x + work.w * 0.14), x1 = std::round(work.x + work.w * 0.86);
+        const double y0 = std::round(work.y + work.h * 0.11), y1 = std::round(work.y + work.h * 0.89);
+        return {x0, y0, x1 - x0, y1 - y0};
+    }
     const int i = static_cast<int>(l);
     if (i < 0 || i >= kTileLayoutCount) return work;
     const Fractions& f = kFractions[i];

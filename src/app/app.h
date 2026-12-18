@@ -18,6 +18,11 @@
 
 #include "app/edge_poc.h"
 #include "app/control_center_window.h"
+#include "app/focus_dimmer.h"
+#include "app/hot_corners.h"
+#include "app/tray_flyout.h"
+#include "app/update_checker.h"
+#include "app/window_tiler.h"
 #include "effects/effects_manager.h"
 #include "ui/layout.h"
 #include "ui/traffic_lights.h"
@@ -114,6 +119,11 @@ private:
     void loadConfig();
     bool saveConfig() const;
     void applyConfigChanges(const AnimationConfig& next);
+    void registerPrimaryHotkeys();
+    void registerTilingHotkeys();
+    void applyHotCorners();
+    void toggleShowDesktop();
+    void updateSearchFilter();
     EdgePoc::Rules overlayRules() const;  // config + the user's own settings (apps.json)
     void loadUserApps();
     bool saveUserApps() const;
@@ -185,10 +195,21 @@ private:
     ULONGLONG slideUntil_ = 0;     // window changes before this tick slide with the switch
 
     AnimationConfig cfg_;
+    bool configExisted_ = false;
+    std::wstring searchQuery_;
     WindowFilterRules rules_;
     LayoutParams layout_;
     RegistryData userApps_;           // changed from the tray menu, saved to %LOCALAPPDATA%\MissionControl\apps.json
     ControlCenterWindow controlCenter_;
+    TrayFlyout trayFlyout_;
+    HotCorners hotCorners_;
+    FocusDimmer focusDimmer_;
+    UpdateChecker updater_;
+    WindowTiler kbTiler_;
+    HWND lastTileHwnd_ = nullptr;
+    int lastTileDir_ = 0;
+    int lastTileStep_ = 0;
+    ULONGLONG lastTileTick_ = 0;
     EdgeOverlays edgeOverlays_;       // experimental, off unless enabled in config or the tray menu
     effects::EffectsManager effects_; // Velora Effects (opt-in, off by default; zero idle cost when disabled)
     std::uint64_t overviewGen_ = 0;   // generation token for Mission Control <-> Effects suppression handshake

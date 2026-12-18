@@ -74,6 +74,7 @@ void SceneRenderer::reset() {
     stripVisual_.Reset(); stripVisual3_.Reset(); stripRing_.Reset(); stripClose_.Reset(); stripClose3_.Reset(); stripDrop_.Reset(); stripDrop3_.Reset(); stripDropPlus_.Reset(); stripDropPlus3_.Reset(); strip_ = {};
     stripPreview_.Reset();
     cardClose_.Reset(); cardCloseLook_[0].Reset(); cardCloseLook_[1].Reset(); cardCloseSize_ = 0;
+    searchPill_.Reset(); searchPillText_.clear();
     backdropLayer_.Reset(); focusLayer_.Reset(); labelLayer_.Reset(); trafficLayer_.Reset(); stripLayer_.Reset(); cardLayer_.Reset(); controlLayer_.Reset(); root_.Reset();
     target_.Reset(); device_.Reset();
     wic_.Reset(); dwrite_.Reset(); d2d_.Reset(); d2dFactory_.Reset(); d3d_.Reset();
@@ -650,6 +651,7 @@ void SceneRenderer::setCardClose(const Rect& r, float d) {
     if (cardClose_ && cs == cardCloseSize_) return;
     if (cardClose_) controlLayer_->RemoveVisual(cardClose_.Get());
     cardClose_.Reset(); cardCloseLook_[0].Reset(); cardCloseLook_[1].Reset(); cardCloseSize_ = 0;
+    searchPill_.Reset(); searchPillText_.clear();
     const float pad = std::ceil(7.f * d), c = pad + cs / 2.f, rad = cs / 2.f - 1.f, arm = cs * 0.17f, pen = std::max(2.f, 2.2f * d);
     const UINT size = cs + 2 * UINT(pad);
     auto root = visual(controlLayer_.Get());
@@ -726,6 +728,55 @@ void SceneRenderer::trim() {
 
 void SceneRenderer::waitForCommit() {
     if (device_) log::check(device_->WaitForCommitCompletion(), "WaitForCommitCompletion");
+}
+
+void SceneRenderer::setSearchPill(const std::wstring& text, const Rect& monitor, float dpiScale) {
+    if (!device_ || !controlLayer_) return;
+    if (text.empty()) {
+        if (searchPill_) searchPill_->SetContent(nullptr);
+        searchPillText_.clear();
+        return;
+    }
+    if (text == searchPillText_ && searchPill_) return;
+    searchPillText_ = text;
+    if (!searchPill_) searchPill_ = visual(controlLayer_.Get());
+    if (!searchPill_) return;
+
+    const float s = std::max(0.75f, dpiScale);
+    const UINT w = UINT(std::round(380.f * s));
+    const UINT h = UINT(std::round(40.f * s));
+    ComPtr<ID2D1DeviceContext> dc;
+    ComPtr<IDCompositionSurface> surf = beginSurface(w, h, dc);
+    if (!surf) return;
+
+    ComPtr<ID2D1SolidColorBrush> br;
+    if (SUCCEEDED(dc->CreateSolidColorBrush(D2D1::ColorF(0.08f, 0.09f, 0.12f, 0.88f), &br))) {
+        const float r = float(h) * 0.5f;
+        const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(D2D1::RectF(1.f, 1.f, float(w) - 1.f, float(h) - 1.f), r, r);
+        dc->FillRoundedRectangle(rr, br.Get());
+        br->SetColor(D2D1::ColorF(1.f, 1.f, 1.f, 0.22f));
+        dc->DrawRoundedRectangle(rr, br.Get(), std::max(1.f, 1.2f * s));
+
+        ComPtr<IDWriteTextFormat> fmt;
+        if (dwrite_ && SUCCEEDED(dwrite_->CreateTextFormat(L"Segoe UI Variable Text", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                                           DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                                           14.f * s, L"en-us", &fmt))) {
+            fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            br->SetColor(D2D1::ColorF(0.96f, 0.97f, 1.f, 0.96f));
+            dc->DrawTextW(text.c_str(), UINT32(text.size()), fmt.Get(),
+                          D2D1::RectF(14.f * s, 0.f, float(w) - 14.f * s, float(h)), br.Get());
+        }
+    }
+    dc->PopAxisAlignedClip();
+    if (!endSurface(surf.Get())) return;
+
+    const float px = float(std::round(monitor.x + (monitor.w - double(w)) * 0.5));
+    const float py = float(std::round(monitor.bottom() - double(h) - 28.0 * double(s)));
+    searchPill_->SetOffsetX(px);
+    searchPill_->SetOffsetY(py);
+    searchPill_->SetContent(surf.Get());
 }
 
 bool SceneRenderer::commit() {

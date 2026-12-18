@@ -150,7 +150,8 @@ void drawCursorArrow(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* b, float x, fl
 }  // namespace
 
 void drawEffectPreviewArtwork(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
-                              const Rect& bounds, double radius, effects::EffectId id, bool active) {
+                              const Rect& bounds, double radius, effects::EffectId id, bool active,
+                              double phase) {
     if (!rt || !brush || bounds.w <= 2.0 || bounds.h <= 2.0) return;
 
     const float x = float(bounds.x);
@@ -158,6 +159,10 @@ void drawEffectPreviewArtwork(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush
     const float w = float(bounds.w);
     const float h = float(bounds.h);
     const float u = std::min(w, h) / 64.f;  // normalized scale unit
+    const float t = float(phase);
+    const float driftX = std::sin(t * 2.1f) * 3.5f * u;
+    const float driftY = std::fmod(t * 14.f * u, h * 0.45f);
+    const float pulse = 0.85f + 0.15f * std::sin(t * 4.2f);
     const D2D1_RECT_F rc = D2D1::RectF(x, y, x + w, y + h);
     const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(rc, float(radius), float(radius));
 
@@ -184,10 +189,10 @@ void drawEffectPreviewArtwork(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush
         brush->SetColor(rgb(235, 246, 255, 0.85f));
         rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + w * 0.25f, y + h * 1.02f), w * 0.36f, h * 0.24f), brush);
         rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + w * 0.72f, y + h * 1.04f), w * 0.42f, h * 0.26f), brush);
-        drawSnowflake(rt, brush, x + w * 0.25f, y + h * 0.34f, 8.f * u, 0.95f);
-        drawSnowflake(rt, brush, x + w * 0.68f, y + h * 0.28f, 6.f * u, 0.85f);
-        drawSnowflake(rt, brush, x + w * 0.50f, y + h * 0.58f, 5.f * u, 0.8f);
-        drawGlowDot(rt, brush, x + w * 0.84f, y + h * 0.56f, 2.2f * u, rgb(255, 255, 255, 0.8f));
+        drawSnowflake(rt, brush, x + w * 0.25f + driftX, y + h * 0.26f + driftY * 0.6f, 8.f * u, 0.95f);
+        drawSnowflake(rt, brush, x + w * 0.68f - driftX * 0.8f, y + h * 0.22f + driftY * 0.8f, 6.f * u, 0.85f);
+        drawSnowflake(rt, brush, x + w * 0.50f + driftX * 0.5f, y + h * 0.48f + driftY * 0.5f, 5.f * u, 0.8f);
+        drawGlowDot(rt, brush, x + w * 0.84f, y + h * 0.56f, 2.2f * u * pulse, rgb(255, 255, 255, 0.8f));
         break;
 
     case E::E02_GoldenMai:
@@ -195,28 +200,28 @@ void drawEffectPreviewArtwork(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush
         // Brown branch + distinct 5-petal golden yellow Hoa Mai with deep orange-red stamen
         brush->SetColor(rgb(92, 54, 34, 0.9f));
         rt->DrawLine(D2D1::Point2F(x + w * 0.05f, y + h * 0.78f), D2D1::Point2F(x + w * 0.78f, y + h * 0.34f), brush, 2.6f * u);
-        drawBlossom(rt, brush, x + w * 0.34f, y + h * 0.44f, 11.f * u, rgb(255, 214, 36, 0.98f), rgb(216, 78, 22, 0.98f));
+        drawBlossom(rt, brush, x + w * 0.34f, y + h * 0.44f, 11.f * u * pulse, rgb(255, 214, 36, 0.98f), rgb(216, 78, 22, 0.98f));
         drawBlossom(rt, brush, x + w * 0.62f, y + h * 0.32f, 9.f * u, rgb(255, 224, 62, 0.96f), rgb(224, 92, 24, 0.98f));
-        drawBlossom(rt, brush, x + w * 0.76f, y + h * 0.64f, 7.f * u, rgb(255, 206, 28, 0.92f), rgb(206, 74, 20, 0.95f));
-        drawLeaf(rt, brush, x + w * 0.20f, y + h * 0.70f, 4.f * u, 2.2f * u, -25.f, rgb(255, 218, 56, 0.85f));
+        drawBlossom(rt, brush, x + w * 0.76f + driftX * 0.7f, y + h * 0.56f + driftY * 0.4f, 7.f * u, rgb(255, 206, 28, 0.92f), rgb(206, 74, 20, 0.95f));
+        drawLeaf(rt, brush, x + w * 0.20f + driftX, y + h * 0.62f + driftY * 0.5f, 4.f * u, 2.2f * u, -25.f + t * 28.f, rgb(255, 218, 56, 0.85f));
         break;
 
     case E::E03_PeachBlossom:
         // Vietnamese Hoa Dao: deep magenta-pink 5-petal blossoms on dark branch
         brush->SetColor(rgb(84, 42, 48, 0.9f));
         rt->DrawLine(D2D1::Point2F(x + w * 0.12f, y + h * 0.82f), D2D1::Point2F(x + w * 0.86f, y + h * 0.26f), brush, 2.5f * u);
-        drawBlossom(rt, brush, x + w * 0.38f, y + h * 0.48f, 10.5f * u, rgb(244, 108, 152, 0.96f), rgb(255, 220, 118, 0.98f));
+        drawBlossom(rt, brush, x + w * 0.38f, y + h * 0.48f, 10.5f * u * pulse, rgb(244, 108, 152, 0.96f), rgb(255, 220, 118, 0.98f));
         drawBlossom(rt, brush, x + w * 0.66f, y + h * 0.34f, 8.5f * u, rgb(236, 86, 138, 0.95f), rgb(255, 214, 108, 0.98f));
-        drawLeaf(rt, brush, x + w * 0.78f, y + h * 0.68f, 4.5f * u, 2.5f * u, 28.f, rgb(248, 134, 174, 0.85f));
+        drawLeaf(rt, brush, x + w * 0.78f + driftX, y + h * 0.58f + driftY * 0.5f, 4.5f * u, 2.5f * u, 28.f - t * 26.f, rgb(248, 134, 174, 0.85f));
         break;
 
     case E::E04_Sakura:
         // Drifting pale pink cherry petals in diagonal wind
-        drawBlossom(rt, brush, x + w * 0.30f, y + h * 0.36f, 8.5f * u, rgb(255, 202, 222, 0.95f), rgb(238, 138, 168, 0.95f));
-        drawLeaf(rt, brush, x + w * 0.56f, y + h * 0.30f, 5.5f * u, 2.8f * u, -32.f, rgb(255, 210, 228, 0.92f));
-        drawLeaf(rt, brush, x + w * 0.74f, y + h * 0.54f, 5.f * u, 2.5f * u, 24.f, rgb(255, 192, 216, 0.88f));
-        drawLeaf(rt, brush, x + w * 0.44f, y + h * 0.70f, 4.5f * u, 2.3f * u, -18.f, rgb(255, 218, 232, 0.85f));
-        drawLeaf(rt, brush, x + w * 0.82f, y + h * 0.24f, 4.f * u, 2.f * u, 42.f, rgb(255, 204, 224, 0.8f));
+        drawBlossom(rt, brush, x + w * 0.30f + driftX * 0.5f, y + h * 0.36f, 8.5f * u, rgb(255, 202, 222, 0.95f), rgb(238, 138, 168, 0.95f));
+        drawLeaf(rt, brush, x + w * 0.56f + driftX, y + h * 0.24f + driftY * 0.6f, 5.5f * u, 2.8f * u, -32.f + t * 32.f, rgb(255, 210, 228, 0.92f));
+        drawLeaf(rt, brush, x + w * 0.74f - driftX * 0.6f, y + h * 0.46f + driftY * 0.5f, 5.f * u, 2.5f * u, 24.f - t * 24.f, rgb(255, 192, 216, 0.88f));
+        drawLeaf(rt, brush, x + w * 0.44f + driftX * 0.8f, y + h * 0.62f + driftY * 0.4f, 4.5f * u, 2.3f * u, -18.f + t * 20.f, rgb(255, 218, 232, 0.85f));
+        drawLeaf(rt, brush, x + w * 0.82f, y + h * 0.24f + driftY * 0.4f, 4.f * u, 2.f * u, 42.f, rgb(255, 204, 224, 0.8f));
         break;
 
     case E::E05_SummerBreeze:
@@ -240,17 +245,18 @@ void drawEffectPreviewArtwork(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush
         const bool hail = (id == E::E11_Hail);
         brush->SetColor(hail ? rgb(210, 234, 255, 0.9f) : rgb(146, 206, 255, 0.85f));
         for (int i = 0; i < 6; ++i) {
+            const float drop = std::fmod(t * 42.f * u + i * 9.f * u, h * 0.6f);
             const float rx = x + w * (0.14f + i * 0.145f);
-            const float ry = y + h * (0.18f + (i % 3) * 0.16f);
+            const float ry = y + h * 0.10f + drop;
             if (hail) {
                 rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(rx, ry), 2.8f * u, 2.8f * u), brush);
             } else {
                 rt->DrawLine(D2D1::Point2F(rx, ry), D2D1::Point2F(rx - 4.f * u, ry + 13.f * u), brush, 1.8f * u);
             }
         }
-        brush->SetColor(rgb(164, 218, 255, 0.48f));
-        rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x + w * 0.36f, y + h * 0.82f), 12.f * u, 3.5f * u), brush, 1.2f * u);
-        rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x + w * 0.70f, y + h * 0.86f), 9.f * u, 2.8f * u), brush, 1.1f * u);
+        brush->SetColor(rgb(164, 218, 255, 0.48f * pulse));
+        rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x + w * 0.36f, y + h * 0.82f), 12.f * u * pulse, 3.5f * u * pulse), brush, 1.2f * u);
+        rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x + w * 0.70f, y + h * 0.86f), 9.f * u * pulse, 2.8f * u * pulse), brush, 1.1f * u);
         break;
     }
 
@@ -293,49 +299,50 @@ void drawEffectPreviewArtwork(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush
     }
 
     case E::E13_Fireflies:
-        drawGlowDot(rt, brush, x + w * 0.26f, y + h * 0.42f, 3.5f * u, rgb(232, 255, 116, 0.96f));
-        drawGlowDot(rt, brush, x + w * 0.54f, y + h * 0.30f, 2.8f * u, rgb(212, 255, 92, 0.92f));
-        drawGlowDot(rt, brush, x + w * 0.72f, y + h * 0.62f, 4.0f * u, rgb(246, 255, 138, 0.96f));
-        drawGlowDot(rt, brush, x + w * 0.38f, y + h * 0.72f, 2.4f * u, rgb(196, 250, 96, 0.88f));
+        drawGlowDot(rt, brush, x + w * 0.26f + driftX, y + h * 0.42f + std::cos(t * 2.5f) * 3.f * u, 3.5f * u * pulse, rgb(232, 255, 116, 0.96f));
+        drawGlowDot(rt, brush, x + w * 0.54f - driftX * 0.7f, y + h * 0.30f + std::sin(t * 3.1f) * 3.f * u, 2.8f * u, rgb(212, 255, 92, 0.92f));
+        drawGlowDot(rt, brush, x + w * 0.72f + driftX * 0.6f, y + h * 0.62f, 4.0f * u * pulse, rgb(246, 255, 138, 0.96f));
+        drawGlowDot(rt, brush, x + w * 0.38f, y + h * 0.72f - std::sin(t * 2.8f) * 2.5f * u, 2.4f * u, rgb(196, 250, 96, 0.88f));
         break;
 
     case E::E14_Stardust:
     case E::E19_MagicDust: {
         const D2D1_COLOR_F c1 = (id == E::E14_Stardust) ? rgb(186, 222, 255, 0.96f) : rgb(232, 162, 255, 0.96f);
         const D2D1_COLOR_F c2 = (id == E::E14_Stardust) ? rgb(255, 232, 152, 0.95f) : rgb(118, 226, 255, 0.95f);
-        drawStarburst(rt, brush, x + w * 0.30f, y + h * 0.38f, 7.5f * u, c1);
-        drawStarburst(rt, brush, x + w * 0.70f, y + h * 0.56f, 8.5f * u, c2);
-        drawGlowDot(rt, brush, x + w * 0.52f, y + h * 0.28f, 2.5f * u, c2);
-        drawGlowDot(rt, brush, x + w * 0.44f, y + h * 0.72f, 2.2f * u, c1);
+        drawStarburst(rt, brush, x + w * 0.30f, y + h * 0.38f, 7.5f * u * pulse, c1);
+        drawStarburst(rt, brush, x + w * 0.70f, y + h * 0.56f, 8.5f * u * (1.85f - pulse), c2);
+        drawGlowDot(rt, brush, x + w * 0.52f + driftX * 0.5f, y + h * 0.28f, 2.5f * u, c2);
+        drawGlowDot(rt, brush, x + w * 0.44f - driftX * 0.5f, y + h * 0.72f, 2.2f * u, c1);
         break;
     }
 
     case E::E15_Aurora:
-        brush->SetColor(rgb(56, 242, 182, 0.36f));
-        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + w * 0.38f, y + h * 0.46f), w * 0.42f, h * 0.24f), brush);
-        brush->SetColor(rgb(142, 92, 255, 0.34f));
-        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + w * 0.68f, y + h * 0.38f), w * 0.36f, h * 0.26f), brush);
+        brush->SetColor(rgb(56, 242, 182, 0.36f * pulse));
+        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + w * 0.38f + driftX * 1.4f, y + h * 0.46f), w * 0.42f, h * 0.24f), brush);
+        brush->SetColor(rgb(142, 92, 255, 0.34f * pulse));
+        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + w * 0.68f - driftX * 1.2f, y + h * 0.38f), w * 0.36f, h * 0.26f), brush);
         brush->SetColor(rgb(112, 255, 214, 0.65f));
-        rt->DrawLine(D2D1::Point2F(x + w * 0.10f, y + h * 0.62f), D2D1::Point2F(x + w * 0.88f, y + h * 0.26f), brush, 4.f * u);
+        rt->DrawLine(D2D1::Point2F(x + w * 0.10f, y + h * 0.62f + driftX * 0.4f), D2D1::Point2F(x + w * 0.88f, y + h * 0.26f - driftX * 0.4f), brush, 4.f * u);
         break;
 
     case E::E16_Embers:
-        drawGlowDot(rt, brush, x + w * 0.28f, y + h * 0.70f, 3.6f * u, rgb(255, 134, 48, 0.96f));
-        drawGlowDot(rt, brush, x + w * 0.52f, y + h * 0.48f, 3.0f * u, rgb(255, 184, 62, 0.95f));
-        drawGlowDot(rt, brush, x + w * 0.74f, y + h * 0.34f, 2.5f * u, rgb(255, 102, 36, 0.92f));
-        drawGlowDot(rt, brush, x + w * 0.42f, y + h * 0.26f, 2.0f * u, rgb(255, 214, 92, 0.90f));
+        drawGlowDot(rt, brush, x + w * 0.28f + driftX * 0.6f, y + h * 0.76f - driftY * 0.6f, 3.6f * u * pulse, rgb(255, 134, 48, 0.96f));
+        drawGlowDot(rt, brush, x + w * 0.52f - driftX * 0.5f, y + h * 0.56f - driftY * 0.5f, 3.0f * u, rgb(255, 184, 62, 0.95f));
+        drawGlowDot(rt, brush, x + w * 0.74f + driftX * 0.4f, y + h * 0.44f - driftY * 0.4f, 2.5f * u, rgb(255, 102, 36, 0.92f));
+        drawGlowDot(rt, brush, x + w * 0.42f, y + h * 0.32f - driftY * 0.3f, 2.0f * u * pulse, rgb(255, 214, 92, 0.90f));
         break;
 
     case E::E17_Bubbles:
     case E::E18_Underwater: {
         const float cx[4] = {0.26f, 0.52f, 0.74f, 0.40f};
-        const float cy[4] = {0.62f, 0.34f, 0.56f, 0.78f};
+        const float cy[4] = {0.66f, 0.40f, 0.60f, 0.82f};
         const float cr[4] = {9.f, 11.f, 7.f, 5.f};
         for (int i = 0; i < 4; ++i) {
+            const float rise = std::fmod(t * (10.f + i * 2.f) * u, h * 0.32f);
             brush->SetColor(rgb(180, 234, 255, 0.20f));
-            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + w * cx[i], y + h * cy[i]), cr[i] * u, cr[i] * u), brush);
+            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + w * cx[i] + driftX * (i % 2 ? 0.5f : -0.5f), y + h * cy[i] - rise), cr[i] * u, cr[i] * u), brush);
             brush->SetColor(rgb(214, 246, 255, 0.85f));
-            rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x + w * cx[i], y + h * cy[i]), cr[i] * u, cr[i] * u), brush, 1.4f * u);
+            rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x + w * cx[i] + driftX * (i % 2 ? 0.5f : -0.5f), y + h * cy[i] - rise), cr[i] * u, cr[i] * u), brush, 1.4f * u);
         }
         break;
     }
@@ -343,9 +350,10 @@ void drawEffectPreviewArtwork(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush
     case E::E20_DigitalRain:
         for (int c = 0; c < 6; ++c) {
             const float cx = x + w * (0.14f + c * 0.145f);
+            const int headRow = (c + int(t * 5.f)) % 5;
             for (int r = 0; r < 5; ++r) {
                 const float cy = y + h * (0.16f + r * 0.16f);
-                const bool head = (r == (c % 3) + 2);
+                const bool head = (r == headRow);
                 brush->SetColor(head ? rgb(196, 255, 212, 0.98f) : rgb(42, 218, 104, 0.35f + r * 0.12f));
                 rt->FillRectangle(D2D1::RectF(cx - 2.f * u, cy, cx + 2.f * u, cy + 5.f * u), brush);
             }
@@ -368,12 +376,12 @@ void drawEffectPreviewArtwork(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush
     case E::E26_VietnameseTet:
         // Red lantern + golden mai + firework
         brush->SetColor(rgb(238, 46, 46, 0.95f));
-        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + w * 0.28f, y + h * 0.44f), 9.5f * u, 11.f * u), brush);
+        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + w * 0.28f + driftX * 0.4f, y + h * 0.44f), 9.5f * u, 11.f * u), brush);
         brush->SetColor(rgb(255, 212, 64, 0.95f));
-        rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x + w * 0.28f, y + h * 0.44f), 9.5f * u, 11.f * u), brush, 1.5f * u);
-        rt->DrawLine(D2D1::Point2F(x + w * 0.28f, y + h * 0.62f), D2D1::Point2F(x + w * 0.28f, y + h * 0.80f), brush, 2.f * u);
-        drawBlossom(rt, brush, x + w * 0.66f, y + h * 0.56f, 9.5f * u, rgb(255, 216, 42, 0.98f), rgb(218, 72, 22, 0.98f));
-        drawStarburst(rt, brush, x + w * 0.74f, y + h * 0.26f, 7.f * u, rgb(255, 224, 96, 0.92f));
+        rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x + w * 0.28f + driftX * 0.4f, y + h * 0.44f), 9.5f * u, 11.f * u), brush, 1.5f * u);
+        rt->DrawLine(D2D1::Point2F(x + w * 0.28f + driftX * 0.4f, y + h * 0.62f), D2D1::Point2F(x + w * 0.28f + driftX * 0.6f, y + h * 0.80f), brush, 2.f * u);
+        drawBlossom(rt, brush, x + w * 0.66f, y + h * 0.56f, 9.5f * u * pulse, rgb(255, 216, 42, 0.98f), rgb(218, 72, 22, 0.98f));
+        drawStarburst(rt, brush, x + w * 0.74f, y + h * 0.26f, 7.f * u * pulse, rgb(255, 224, 96, 0.92f));
         break;
 
     case E::E27_MidAutumn:
@@ -451,18 +459,19 @@ void drawEffectPreviewArtwork(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush
     case E::E44_ParticleAttraction:
     case E::E45_CursorSpotlight:
         if (id == E::E45_CursorSpotlight) {
-            drawGlowDot(rt, brush, x + w * 0.52f, y + h * 0.50f, 14.f * u, rgb(156, 212, 255, 0.45f));
+            drawGlowDot(rt, brush, x + w * 0.52f + driftX, y + h * 0.50f, 14.f * u * pulse, rgb(156, 212, 255, 0.45f));
         } else if (id == E::E43_ClickRipple) {
+            const float rip = 0.75f + 0.5f * std::fmod(t * 1.4f, 1.0f);
             brush->SetColor(rgb(138, 206, 255, 0.78f));
-            rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x + w * 0.48f, y + h * 0.48f), 11.f * u, 11.f * u), brush, 1.8f * u);
+            rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x + w * 0.48f, y + h * 0.48f), 11.f * u * rip, 11.f * u * rip), brush, 1.8f * u);
             brush->SetColor(rgb(138, 206, 255, 0.42f));
-            rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x + w * 0.48f, y + h * 0.48f), 18.f * u, 18.f * u), brush, 1.3f * u);
+            rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x + w * 0.48f, y + h * 0.48f), 18.f * u * rip, 18.f * u * rip), brush, 1.3f * u);
         } else {
-            drawGlowDot(rt, brush, x + w * 0.26f, y + h * 0.66f, 2.6f * u, rgb(146, 210, 255, 0.78f));
-            drawGlowDot(rt, brush, x + w * 0.38f, y + h * 0.56f, 3.2f * u, rgb(188, 166, 255, 0.88f));
+            drawGlowDot(rt, brush, x + w * 0.26f + driftX * 0.5f, y + h * 0.66f, 2.6f * u, rgb(146, 210, 255, 0.78f));
+            drawGlowDot(rt, brush, x + w * 0.38f + driftX * 0.7f, y + h * 0.56f, 3.2f * u * pulse, rgb(188, 166, 255, 0.88f));
             drawGlowDot(rt, brush, x + w * 0.68f, y + h * 0.40f, 2.4f * u, rgb(146, 210, 255, 0.80f));
         }
-        drawCursorArrow(rt, brush, x + w * 0.48f, y + h * 0.40f, u);
+        drawCursorArrow(rt, brush, x + w * 0.48f + driftX * 0.6f, y + h * 0.40f, u);
         break;
     }
 

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
 
 namespace mc::ui {
 
@@ -144,6 +145,53 @@ FeelPreset detectFeelPreset(const anim::SpringParams& entrance, const anim::Spri
         if (near(entrance, s.entrance) && near(exit, s.exit)) return p;
     }
     return FeelPreset::Custom;
+}
+
+bool matchesWindowSearch(std::wstring_view title, std::wstring_view query) {
+    auto lower = [](wchar_t c) -> wchar_t {
+        return (c >= L'A' && c <= L'Z') ? wchar_t(c - L'A' + L'a') : c;
+    };
+    std::wstring hay;
+    hay.reserve(title.size());
+    for (wchar_t c : title) hay.push_back(lower(c));
+
+    std::size_t i = 0;
+    while (i < query.size()) {
+        while (i < query.size() && (query[i] == L' ' || query[i] == L'\t')) ++i;
+        if (i >= query.size()) break;
+        std::size_t j = i;
+        while (j < query.size() && query[j] != L' ' && query[j] != L'\t') ++j;
+        std::wstring tok;
+        tok.reserve(j - i);
+        for (std::size_t k = i; k < j; ++k) tok.push_back(lower(query[k]));
+        if (hay.find(tok) == std::wstring::npos) return false;
+        i = j;
+    }
+    return true;
+}
+
+bool isNewerVersion(std::string_view current, std::string_view candidate) {
+    auto parse = [](std::string_view s) {
+        std::array<int, 3> v{0, 0, 0};
+        if (!s.empty() && (s[0] == 'v' || s[0] == 'V')) s.remove_prefix(1);
+        int part = 0;
+        for (char c : s) {
+            if (c >= '0' && c <= '9') {
+                v[std::size_t(part)] = v[std::size_t(part)] * 10 + (c - '0');
+            } else if (c == '.' && part < 2) {
+                ++part;
+            } else {
+                break;  // stop at pre-release suffix like -beta
+            }
+        }
+        return v;
+    };
+    const auto a = parse(current);
+    const auto b = parse(candidate);
+    for (int i = 0; i < 3; ++i) {
+        if (b[std::size_t(i)] != a[std::size_t(i)]) return b[std::size_t(i)] > a[std::size_t(i)];
+    }
+    return false;
 }
 
 }  // namespace mc::ui

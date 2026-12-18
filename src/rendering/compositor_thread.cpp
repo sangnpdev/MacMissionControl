@@ -99,6 +99,13 @@ void CompositorThread::quickLook(HWND card, const Rect& r) {
     c.rect = r;
     post(std::move(c));
 }
+void CompositorThread::setFilter(std::vector<HWND> matches, bool active, std::wstring pillText) {
+    Command c{Cmd::Filter};
+    c.hwnds = std::move(matches);
+    c.flag = active;
+    c.text = std::move(pillText);
+    post(std::move(c));
+}
 void CompositorThread::drag(HWND card, const Rect& r, double x, double y) {
     Command c{Cmd::Drag};
     c.hwnd = card;
@@ -266,7 +273,10 @@ Rect CompositorThread::restRect(const Card& c) const {
 
 double CompositorThread::restOpacity(const Card& c) const {
     if (drag_ && c.target.hwnd == drag_) return kDragOpacity;
-    return zoom_ && c.target.hwnd != zoom_ ? kQuickLookOthers : 1.0;
+    if (zoom_ && c.target.hwnd != zoom_) return kQuickLookOthers;
+    if (filterActive_ && std::find(filterMatches_.begin(), filterMatches_.end(), c.target.hwnd) == filterMatches_.end())
+        return 0.18;
+    return 1.0;
 }
 
 void CompositorThread::settle(Card& c, double now, const anim::SpringParams& spring) {
@@ -344,6 +354,17 @@ void CompositorThread::handle(Command& cmd, double now) {
         focusAlpha_.springTo(focus_ && !zoom_ ? 1.0 : 0.0, now, cfg_.hoverSpring, kAlphaEps);  // the ring is drawn for the slot size
         retargetFocus(now);
         break;
+
+    case Cmd::Filter: {
+        filterActive_ = cmd.flag;
+        filterMatches_ = std::move(cmd.hwnds);
+        const Rect mon = !backdrops_.empty() ? backdrops_.front().monitor : Rect{0, 0, double(width_), double(height_)};
+        const float dpi = strip_.dpiScale > 0.f ? strip_.dpiScale : 1.f;
+        scene_.setSearchPill(filterActive_ ? cmd.text : std::wstring{}, mon, dpi);
+        scene_.commit();
+        retargetFocus(now);
+        break;
+    }
 
     case Cmd::Drag:
         if (!cmd.hwnd) {
@@ -445,6 +466,9 @@ void CompositorThread::handle(Command& cmd, double now) {
         selected_ = cmd.hwnd;
         focus_ = nullptr;
         zoom_ = drag_ = nullptr;
+        filterActive_ = false;
+        filterMatches_.clear();
+        scene_.setSearchPill({}, {}, 1.f);
         const anim::SpringParams& spring = cmd.flag ? cfg_.gestureSpring : cfg_.exitSpring;
         for (auto& c : cards_)
             if (c.leaving) dropCard(c);
@@ -471,6 +495,8 @@ void CompositorThread::handle(Command& cmd, double now) {
         regrab_ = true;
         if (entering) {
             reduced_ = cmd.flag;
+            filterActive_ = false;
+            filterMatches_.clear();
             zoom_ = drag_ = nullptr;
             backdrops_ = cmd.backdrops;
             scene_.setBackdrops(cmd.backdrops, style);

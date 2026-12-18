@@ -88,6 +88,8 @@ public:
     void setFocusChrome(const Rect& cardRect, float dpiScale);  // rasterize ring + shadow for this size
     // Close/minimize/zoom circles. `hot` = hovered button (-1 none); glyphs show while any is hot.
     void setTrafficLights(const TrafficLights& tl, float dpiScale, int hot);
+    // Spotlight-style search pill for Type-to-Filter. Empty `text` hides and frees the surface immediately.
+    void setSearchPill(const std::wstring& text, const Rect& monitor, float dpiScale);
 
     // Per-frame properties.
     // transition: 0..1 of a desktop slide. bare: opacity of the wallpaper that hides the windows in the bare areas.
@@ -159,6 +161,8 @@ private:
     float cardClosePad_ = 0;                         // room for the shadow
     UINT cardCloseSize_ = 0;
     float stripRingPad_ = 0;
+    ComPtr<IDCompositionVisual2> searchPill_;
+    std::wstring searchPillText_;
 };
 
 }  // namespace mc

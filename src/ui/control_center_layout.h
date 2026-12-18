@@ -3,6 +3,7 @@
 // Stays free of <windows.h> so layout, hit-testing, and scroll math are unit-tested.
 #include <array>
 #include <cstddef>
+#include <string_view>
 
 #include "animation/animation.h"
 #include "core/geometry.h"
@@ -94,5 +95,13 @@ struct FeelSprings {
 
 FeelSprings springsForFeel(FeelPreset preset);
 FeelPreset detectFeelPreset(const anim::SpringParams& entrance, const anim::SpringParams& exit);
+
+// Case-insensitive multi-token search used by Mission Control Type-to-Filter.
+// Empty query always matches. Every whitespace-separated token must appear in `title`.
+bool matchesWindowSearch(std::wstring_view title, std::wstring_view query);
+
+// Compares dotted semantic versions (optional leading 'v', e.g. "0.9.6" vs "v0.9.7").
+// Returns true iff `candidate` is strictly newer than `current`.
+bool isNewerVersion(std::string_view current, std::string_view candidate);
 
 }  // namespace mc::ui

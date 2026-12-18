@@ -1780,6 +1780,14 @@ TEST(animation_config_serialize_roundtrip) {
     a.exitSpring = ui::springsForFeel(ui::FeelPreset::Snappy).exit;
     a.hotkey = "Ctrl+Alt+M";
     a.appExposeHotkey = "Ctrl+Shift+Alt+Up";
+    a.language = "vi";
+    a.tilingHotkeys = true;
+    a.hotCornerTopLeft = "overview";
+    a.hotCornerTopRight = "appExpose";
+    a.hotCornerBottomLeft = "showDesktop";
+    a.hotCornerBottomRight = "off";
+    a.focusDimmerEnabled = true;
+    a.focusDimmerOpacity = 0.35;
 
     const std::string text = serializeAnimationConfig(a);
     AnimationConfig b;
@@ -1797,6 +1805,44 @@ TEST(animation_config_serialize_roundtrip) {
     CHECK_NEAR(b.exitSpring.stiffness, a.exitSpring.stiffness, 1e-6);
     CHECK(b.hotkey == a.hotkey);
     CHECK(b.appExposeHotkey == a.appExposeHotkey);
+    CHECK(b.language == "vi");
+    CHECK(b.tilingHotkeys == true);
+    CHECK(b.hotCornerTopLeft == "overview");
+    CHECK(b.hotCornerTopRight == "appExpose");
+    CHECK(b.hotCornerBottomLeft == "showDesktop");
+    CHECK(b.hotCornerBottomRight == "off");
+    CHECK(b.focusDimmerEnabled == true);
+    CHECK_NEAR(b.focusDimmerOpacity, 0.35, 1e-6);
+
+    // Semver check for manual GitHub update checker
+    CHECK(ui::isNewerVersion("0.9.6", "v0.9.7"));
+    CHECK(ui::isNewerVersion("0.9.6", "v0.10.0"));
+    CHECK(ui::isNewerVersion("0.9.6", "1.0.0"));
+    CHECK(!ui::isNewerVersion("0.9.6", "v0.9.6"));
+    CHECK(!ui::isNewerVersion("1.0.0", "v0.9.9"));
+
+    // Center tiling layout geometry
+    const Rect work{0.0, 0.0, 2000.0, 1000.0};
+    const Rect centered = layoutRect(TileLayout::Center, work);
+    CHECK(std::string(tileLayoutName(TileLayout::Center)) == "Center");
+    CHECK(centered.x > work.x && centered.right() < work.right());
+    CHECK_NEAR(centered.cx(), work.cx(), 1.0);
+    CHECK_NEAR(centered.cy(), work.cy(), 1.0);
+
+    // Hotkey format round-trip
+    Hotkey parsed;
+    CHECK(parseHotkey("Ctrl+Shift+Alt+Down", parsed));
+    CHECK(formatHotkey(parsed) == "Ctrl+Shift+Alt+Down");
+    CHECK(parseHotkey("Win+Alt+F12", parsed));
+    CHECK(formatHotkey(parsed) == "Alt+Win+F12");
+    CHECK(formatHotkey({0, 'A'}).empty());
+
+    // Type-to-Filter multi-token matching
+    CHECK(ui::matchesWindowSearch(L"Visual Studio Code - app.cpp", L""));
+    CHECK(ui::matchesWindowSearch(L"Visual Studio Code - app.cpp", L"code"));
+    CHECK(ui::matchesWindowSearch(L"Visual Studio Code - app.cpp", L"CODE app"));
+    CHECK(!ui::matchesWindowSearch(L"Visual Studio Code - app.cpp", L"chrome"));
+    CHECK(isValidHotCornerAction("overview") && isValidHotCornerAction("showDesktop") && !isValidHotCornerAction("invalid"));
 }
 
 int main() {

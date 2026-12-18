@@ -36,6 +36,7 @@ enum CtrlId {
     ID_HOME_OPEN_OVERVIEW = 100,
     ID_HOME_TOGGLE_TRAFFIC,
     ID_HOME_TOGGLE_EFFECTS,
+    ID_HOME_TOGGLE_DIMMER,
     ID_HOME_GOTO_MC,
     ID_HOME_GOTO_TRAFFIC,
     ID_HOME_GOTO_EFFECTS,
@@ -51,8 +52,17 @@ enum CtrlId {
     ID_MC_SLD_DIM,
     ID_MC_SLD_BLUR,
     ID_MC_SLD_HOVER,
+    ID_MC_REC_HOTKEY,
+    ID_MC_REC_APPEXPOSE,
+    ID_MC_HC_TL,
+    ID_MC_HC_TR,
+    ID_MC_HC_BL,
+    ID_MC_HC_BR,
+    ID_MC_DIMMER_ENABLE,
+    ID_MC_SLD_DIMMER,
 
     ID_TL_ENABLE = 300,
+    ID_TL_TILING_HOTKEYS,
     ID_TL_MODE_ALL,
     ID_TL_MODE_VERIFIED,
     ID_TL_MODE_LISTED,
@@ -113,8 +123,14 @@ enum CtrlId {
     ID_FX_ALLOW_POC,
 
     ID_SYS_AUTOSTART = 500,
+    ID_SYS_LANG_EN,
+    ID_SYS_LANG_VI,
     ID_SYS_OPEN_FOLDER,
+    ID_SYS_EXPORT_CFG,
+    ID_SYS_IMPORT_CFG,
     ID_SYS_RESET_MC,
+    ID_SYS_CHECK_UPDATE,
+    ID_SYS_OPEN_GITHUB,
 };
 
 D2D1_COLOR_F toColor(const ui::ColorRGBA& c) { return D2D1::ColorF(c.r, c.g, c.b, c.a); }
@@ -139,26 +155,50 @@ bool readWindowsDarkTheme() {
     return true;
 }
 
-const wchar_t* pageLabel(ui::ControlCenterPage p) {
+const wchar_t* pageLabel(ui::ControlCenterPage p, bool vi) {
     switch (p) {
-    case ui::ControlCenterPage::Home: return L"Home";
+    case ui::ControlCenterPage::Home: return vi ? L"Trang chủ" : L"Home";
     case ui::ControlCenterPage::MissionControl: return L"Mission Control";
-    case ui::ControlCenterPage::TrafficLights: return L"Traffic Lights";
+    case ui::ControlCenterPage::TrafficLights: return vi ? L"Nút cửa sổ & Chia khung" : L"Traffic Lights";
     case ui::ControlCenterPage::Effects: return L"Velora Effects";
-    case ui::ControlCenterPage::System: return L"System & About";
+    case ui::ControlCenterPage::System: return vi ? L"Hệ thống & Giới thiệu" : L"System & About";
     default: return L"";
     }
 }
 
-const wchar_t* pageSubtitle(ui::ControlCenterPage p) {
+const wchar_t* pageSubtitle(ui::ControlCenterPage p, bool vi) {
     switch (p) {
-    case ui::ControlCenterPage::Home: return L"Quick controls and shortcuts for your desktop.";
-    case ui::ControlCenterPage::MissionControl: return L"Window overview behavior, animation feel, and backdrop.";
-    case ui::ControlCenterPage::TrafficLights: return L"macOS-style window buttons and hover tiling menu.";
-    case ui::ControlCenterPage::Effects: return L"Visual gallery, live tuning, dynamic rules, and GPU performance.";
-    case ui::ControlCenterPage::System: return L"Startup, configuration files, and open-source info.";
+    case ui::ControlCenterPage::Home:
+        return vi ? L"Điều khiển nhanh và bảng phím tắt cho màn hình của bạn."
+                  : L"Quick controls and shortcuts for your desktop.";
+    case ui::ControlCenterPage::MissionControl:
+        return vi ? L"Phím tắt, góc màn hình nóng, cảm giác chuyển động và hình nền."
+                  : L"Hotkeys, hot corners, animation feel, and backdrop.";
+    case ui::ControlCenterPage::TrafficLights:
+        return vi ? L"Nút đóng/thu nhỏ/chia khung kiểu macOS và phím tắt chia cửa sổ."
+                  : L"macOS-style window buttons, hover tiling, and tiling hotkeys.";
+    case ui::ControlCenterPage::Effects:
+        return vi ? L"Thư viện 45 hiệu ứng trực quan, tùy chỉnh live, tự động hóa và hiệu năng."
+                  : L"Visual gallery, live tuning, dynamic rules, and GPU performance.";
+    case ui::ControlCenterPage::System:
+        return vi ? L"Khởi động cùng Windows, ngôn ngữ, tệp cấu hình và mã nguồn mở."
+                  : L"Startup, language, configuration files, and open-source info.";
     default: return L"";
     }
+}
+
+std::string nextHotCornerAction(const std::string& cur) {
+    if (cur == "off") return "overview";
+    if (cur == "overview") return "appExpose";
+    if (cur == "appExpose") return "showDesktop";
+    return "off";
+}
+
+std::wstring hotCornerLabel(const std::string& action, bool vi) {
+    if (action == "overview") return L"Mission Control";
+    if (action == "appExpose") return L"App Expose";
+    if (action == "showDesktop") return vi ? L"Hiện màn hình chính" : L"Show Desktop";
+    return vi ? L"Tắt" : L"Off";
 }
 
 std::wstring fmtPct(double v01) {
@@ -336,6 +376,12 @@ void ControlCenterWindow::close() {
     if (hwnd_) DestroyWindow(hwnd_);
 }
 
+void ControlCenterWindow::refresh() {
+    if (!hwnd_) return;
+    rebuildScene();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
 LRESULT CALLBACK ControlCenterWindow::wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     ControlCenterWindow* self = nullptr;
     if (msg == WM_NCCREATE) {
@@ -478,6 +524,8 @@ void ControlCenterWindow::rebuildScene() {
     double y = shell_.viewport.y + px(8.0) - scrollY_;
 
     const AnimationConfig cfg = host_.config ? host_.config() : AnimationConfig{};
+    const bool vi = (cfg.language == "vi");
+    auto T = [&](const wchar_t* en, const wchar_t* vn) -> std::wstring { return vi ? vn : en; };
     const bool trafficOn = host_.trafficRunning ? host_.trafficRunning() : false;
     const effects::EffectsConfig ec = host_.effectsConfig ? host_.effectsConfig() : effects::defaultEffectsConfig();
     const effects::RuntimeMetrics fxMetrics = host_.effectsMetrics ? host_.effectsMetrics() : effects::RuntimeMetrics{};
@@ -553,37 +601,41 @@ void ControlCenterWindow::rebuildScene() {
         {
             const double cardTop = y;
             double cy = y + px(44.0);
-            const double btnW = px(156.0), btnH = px(34.0);
-            addButton(ID_HOME_OPEN_OVERVIEW, {colX + pad, cy, btnW, btnH}, L"Open Mission Control", true);
-            addButton(ID_HOME_GOTO_MC, {colX + pad + btnW + px(10.0), cy, px(136.0), btnH}, L"Configure...", false);
+            const double btnW = px(172.0), btnH = px(34.0);
+            addButton(ID_HOME_OPEN_OVERVIEW, {colX + pad, cy, btnW, btnH}, T(L"Open Mission Control", L"Mở Mission Control"), true);
+            addButton(ID_HOME_GOTO_MC, {colX + pad + btnW + px(10.0), cy, px(136.0), btnH}, T(L"Configure...", L"Tùy chỉnh..."), false);
             cy += btnH + pad;
-            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Mission Control Overview", L"Active", true});
+            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, T(L"Mission Control Overview", L"Tổng quan cửa sổ (Mission Control)"), T(L"Active", L"Đang bật"), true});
             y = cy + gap;
         }
         {
             const double cardTop = y;
             double cy = y + px(42.0);
             addToggleRow(ID_HOME_TOGGLE_TRAFFIC, colX + pad, colW - pad * 2, cy,
-                         L"Window Traffic Lights & Tiling",
-                         L"macOS-style close/minimize/tile buttons on app windows (opt-in)", trafficOn);
+                         T(L"Window Traffic Lights & Tiling", L"Nút đèn giao thông & Chia cửa sổ"),
+                         T(L"macOS-style close/minimize/tile buttons on app windows (opt-in)", L"Nút đóng/thu nhỏ/chia khung kiểu macOS trên thanh tiêu đề (tùy chọn)"), trafficOn);
             addToggleRow(ID_HOME_TOGGLE_EFFECTS, colX + pad, colW - pad * 2, cy,
                          L"Velora Effects",
-                         L"Click-through GPU desktop atmosphere (0% idle cost when off)", ec.masterEnabled);
+                         T(L"Click-through GPU desktop atmosphere (0% idle cost when off)", L"Hiệu ứng không khí desktop bằng GPU (0% CPU/RAM khi tắt)"), ec.masterEnabled);
+            addToggleRow(ID_HOME_TOGGLE_DIMMER, colX + pad, colW - pad * 2, cy,
+                         T(L"Focus Dimmer (HazeOver-style)", L"Làm dịu cửa sổ nền (Focus Dimmer)"),
+                         T(L"Subtly dims background windows behind your active app (0% idle CPU)", L"Phủ lớp tối dịu phía sau cửa sổ đang làm việc để tập trung tuyệt đối"), cfg.focusDimmerEnabled);
             cy += px(4.0);
-            addButton(ID_HOME_GOTO_EFFECTS, {colX + pad, cy, px(190.0), px(32.0)}, L"Browse 45 Visual Effects...", false);
+            addButton(ID_HOME_GOTO_EFFECTS, {colX + pad, cy, px(208.0), px(32.0)}, T(L"Browse 45 Visual Effects...", L"Khám phá 45 hiệu ứng..."), false);
             cy += px(32.0) + pad;
-            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Optional Modules", L"", false});
+            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, T(L"Optional Modules", L"Mô-đun mở rộng"), L"", false});
             y = cy + gap;
         }
         {
             const double cardTop = y;
             double cy = y + px(42.0);
             const std::pair<std::wstring, std::wstring> shortcuts[] = {
-                {L"Win + Tab  /  Ctrl + Alt + Space", L"Open or close Mission Control"},
-                {L"Space", L"Quick Look enlarged preview of hovered window"},
-                {L"Drag card -> Top strip", L"Move window to another virtual desktop"},
-                {L"Ctrl + Shift + Alt + Down", L"App Expose (windows of current app only)"},
-                {L"Scroll down / Esc", L"Close overview smoothly"}
+                {L"Win + Tab  /  " + toWide(cfg.hotkey), T(L"Open or close Mission Control", L"Mở hoặc đóng Mission Control")},
+                {T(L"Type any letters", L"Gõ tên cửa sổ"), T(L"Filter open windows with live search pill", L"Lọc nhanh cửa sổ kèm thanh tìm kiếm trực quan")},
+                {L"Space", T(L"Quick Look enlarged preview of hovered window", L"Phóng to xem nhanh cửa sổ đang trỏ chuột")},
+                {T(L"Drag card -> Top strip", L"Kéo thẻ -> Dải Desktop"), T(L"Move window to another virtual desktop", L"Chuyển cửa sổ sang màn hình ảo khác")},
+                {toWide(cfg.appExposeHotkey), T(L"App Expose (windows of current app only)", L"App Expose (chỉ hiện cửa sổ của ứng dụng hiện tại)")},
+                {L"Ctrl + Alt + Win + Arrows / C", T(L"Tile active window (Left/Right cycle corners, C = Center)", L"Chia nhanh cửa sổ (Trái/Phải xoay vòng 4 góc, C = Căn giữa)")}
             };
             for (const auto& [k, lbl] : shortcuts) {
                 const double rh = px(30.0);
@@ -591,7 +643,7 @@ void ControlCenterWindow::rebuildScene() {
                 cy += rh + px(4.0);
             }
             cy += px(8.0);
-            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Essential Shortcuts", L"", false});
+            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, T(L"Essential Shortcuts", L"Phím tắt cốt lõi"), L"", false});
             y = cy + gap;
         }
     } else if (page_ == ui::ControlCenterPage::MissionControl) {
@@ -599,19 +651,44 @@ void ControlCenterWindow::rebuildScene() {
             const double cardTop = y;
             double cy = y + px(42.0);
             addToggleRow(ID_MC_TAKEOVER_WINTAB, colX + pad, colW - pad * 2, cy,
-                         L"Take over Win + Tab",
-                         L"Open VeloraLumina instead of Windows Task View (reverts immediately on quit)", cfg.takeoverWinTab);
+                         T(L"Take over Win + Tab", L"Thay thế phím Win + Tab"),
+                         T(L"Open VeloraLumina instead of Windows Task View (reverts immediately on quit)", L"Mở VeloraLumina thay cho Task View mặc định (trả lại ngay khi thoát)"), cfg.takeoverWinTab);
             addToggleRow(ID_MC_WINKEY_ALONE, colX + pad, colW - pad * 2, cy,
-                         L"Single Win key opens overview",
-                         L"Tap Win alone for Mission Control (Start opens via click or Ctrl+Esc)", cfg.winKeyAlone);
+                         T(L"Single Win key opens overview", L"Nhấn phím Win đơn để mở tổng quan"),
+                         T(L"Tap Win alone for Mission Control (Start opens via click or Ctrl+Esc)", L"Chạm phím Win để mở Mission Control (mở Start bằng chuột hoặc Ctrl+Esc)"), cfg.winKeyAlone);
             addToggleRow(ID_MC_CARD_TRAFFIC, colX + pad, colW - pad * 2, cy,
-                         L"Show traffic lights on overview cards",
-                         L"Close, minimize, and zoom controls on hovered window cards", cfg.trafficLights);
+                         T(L"Show traffic lights on overview cards", L"Hiện nút đóng/thu nhỏ trên thẻ cửa sổ"),
+                         T(L"Close, minimize, and zoom controls on hovered window cards", L"Nút điều khiển nhanh khi di chuột vào thẻ trong Mission Control"), cfg.trafficLights);
             addToggleRow(ID_MC_MOVE_DESKTOPS, colX + pad, colW - pad * 2, cy,
-                         L"Drag windows between virtual desktops",
-                         L"Allow dropping cards onto desktop tiles in the top strip", cfg.moveBetweenDesktops);
+                         T(L"Drag windows between virtual desktops", L"Kéo thả cửa sổ giữa các Virtual Desktop"),
+                         T(L"Allow dropping cards onto desktop tiles in the top strip", L"Cho phép thả thẻ cửa sổ lên dải màn hình ảo phía trên"), cfg.moveBetweenDesktops);
             cy += px(6.0);
-            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Behavior & Integration", L"Auto-saved", true});
+            const double bw = std::floor((colW - pad * 2 - px(10.0)) * 0.5);
+            const double bh = px(34.0);
+            const std::wstring hkLbl = recordingHotkey_ == 1
+                ? T(L"Press shortcut... (Esc to cancel)", L"Bấm tổ hợp phím... (Esc hủy)")
+                : T(L"Overview Hotkey: ", L"Phím tắt tổng quan: ") + toWide(cfg.hotkey);
+            const std::wstring axLbl = recordingHotkey_ == 2
+                ? T(L"Press shortcut... (Esc to cancel)", L"Bấm tổ hợp phím... (Esc hủy)")
+                : L"App Expose: " + toWide(cfg.appExposeHotkey);
+            addButton(ID_MC_REC_HOTKEY, {colX + pad, cy, bw, bh}, hkLbl, recordingHotkey_ == 1);
+            addButton(ID_MC_REC_APPEXPOSE, {colX + pad + bw + px(10.0), cy, bw, bh}, axLbl, recordingHotkey_ == 2);
+            cy += bh + pad;
+            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, T(L"Behavior & Hotkeys", L"Hành vi & Phím tắt"), T(L"Auto-saved", L"Tự động lưu"), true});
+            y = cy + gap;
+        }
+        {
+            const double cardTop = y;
+            double cy = y + px(44.0);
+            const double bw = std::floor((colW - pad * 2 - px(10.0)) * 0.5);
+            const double bh = px(34.0);
+            addButton(ID_MC_HC_TL, {colX + pad, cy, bw, bh}, T(L"Top-Left: ", L"Góc trên-trái: ") + hotCornerLabel(cfg.hotCornerTopLeft, vi), cfg.hotCornerTopLeft != "off");
+            addButton(ID_MC_HC_TR, {colX + pad + bw + px(10.0), cy, bw, bh}, T(L"Top-Right: ", L"Góc trên-phải: ") + hotCornerLabel(cfg.hotCornerTopRight, vi), cfg.hotCornerTopRight != "off");
+            cy += bh + px(8.0);
+            addButton(ID_MC_HC_BL, {colX + pad, cy, bw, bh}, T(L"Bottom-Left: ", L"Góc dưới-trái: ") + hotCornerLabel(cfg.hotCornerBottomLeft, vi), cfg.hotCornerBottomLeft != "off");
+            addButton(ID_MC_HC_BR, {colX + pad + bw + px(10.0), cy, bw, bh}, T(L"Bottom-Right: ", L"Góc dưới-phải: ") + hotCornerLabel(cfg.hotCornerBottomRight, vi), cfg.hotCornerBottomRight != "off");
+            cy += bh + pad;
+            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, T(L"Hot Corners (Click to cycle)", L"Góc màn hình nóng (Bấm để đổi)"), L"0% idle CPU", false});
             y = cy + gap;
         }
         {
@@ -619,21 +696,33 @@ void ControlCenterWindow::rebuildScene() {
             double cy = y + px(44.0);
             const ui::FeelPreset feel = ui::detectFeelPreset(cfg.entranceSpring, cfg.exitSpring);
             addSegments(colX + pad, colW - pad * 2, cy, {
-                {ID_MC_FEEL_SNAPPY, L"Snappy", feel == ui::FeelPreset::Snappy},
-                {ID_MC_FEEL_BALANCED, L"Balanced", feel == ui::FeelPreset::Balanced},
+                {ID_MC_FEEL_SNAPPY, T(L"Snappy", L"Nhanh gọn"), feel == ui::FeelPreset::Snappy},
+                {ID_MC_FEEL_BALANCED, T(L"Balanced", L"Cân bằng"), feel == ui::FeelPreset::Balanced},
                 {ID_MC_FEEL_MAC, L"macOS Smooth", feel == ui::FeelPreset::MacSmooth},
             });
             addToggleRow(ID_MC_BLUR_ENABLED, colX + pad, colW - pad * 2, cy,
-                         L"Wallpaper backdrop blur",
-                         L"Softly blur the desktop wallpaper behind overview cards", cfg.blurEnabled);
+                         T(L"Wallpaper backdrop blur", L"Làm mờ hình nền phía sau"),
+                         T(L"Softly blur the desktop wallpaper behind overview cards", L"Làm mờ nhẹ hình nền desktop khi mở Mission Control"), cfg.blurEnabled);
             addSliderRow(ID_MC_SLD_DIM, colX + pad, colW - pad * 2, cy,
-                         L"Backdrop dim opacity", fmtPct(cfg.dimOpacity), cfg.dimOpacity);
+                         T(L"Backdrop dim opacity", L"Độ tối lớp phủ nền"), fmtPct(cfg.dimOpacity), cfg.dimOpacity);
             addSliderRow(ID_MC_SLD_BLUR, colX + pad, colW - pad * 2, cy,
-                         L"Blur intensity", fmtPct(cfg.blurIntensity), cfg.blurIntensity);
+                         T(L"Blur intensity", L"Cường độ làm mờ"), fmtPct(cfg.blurIntensity), cfg.blurIntensity);
             addSliderRow(ID_MC_SLD_HOVER, colX + pad, colW - pad * 2, cy,
-                         L"Card hover zoom", fmtScale(cfg.hoverScale), (cfg.hoverScale - 1.0) / 0.12);
+                         T(L"Card hover zoom", L"Độ phóng khi trỏ thẻ"), fmtScale(cfg.hoverScale), (cfg.hoverScale - 1.0) / 0.12);
             cy += px(6.0);
-            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Motion & Backdrop", L"", false});
+            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, T(L"Motion & Backdrop", L"Chuyển động & Hình nền"), L"", false});
+            y = cy + gap;
+        }
+        {
+            const double cardTop = y;
+            double cy = y + px(42.0);
+            addToggleRow(ID_MC_DIMMER_ENABLE, colX + pad, colW - pad * 2, cy,
+                         T(L"Enable Focus Dimmer (HazeOver-style)", L"Bật Focus Dimmer (làm dịu cửa sổ nền)"),
+                         T(L"Dims everything behind the active window; auto-hides in fullscreen & overview", L"Phủ lớp tối nhẹ sau cửa sổ đang làm việc; tự ẩn khi mở game hay Mission Control"), cfg.focusDimmerEnabled);
+            addSliderRow(ID_MC_SLD_DIMMER, colX + pad, colW - pad * 2, cy,
+                         T(L"Focus dim strength", L"Độ tối cửa sổ nền"), fmtPct(cfg.focusDimmerOpacity), (cfg.focusDimmerOpacity - 0.05) / 0.70);
+            cy += px(6.0);
+            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, T(L"Focus Mode", L"Chế độ tập trung"), cfg.focusDimmerEnabled ? T(L"On", L"Đang bật") : T(L"Off", L"Tắt"), cfg.focusDimmerEnabled});
             y = cy + gap;
         }
     } else if (page_ == ui::ControlCenterPage::TrafficLights) {
@@ -646,12 +735,15 @@ void ControlCenterWindow::rebuildScene() {
             const double cardTop = y;
             double cy = y + px(42.0);
             addToggleRow(ID_TL_ENABLE, colX + pad, colW - pad * 2, cy,
-                         L"Enable Traffic Lights on application windows",
-                         L"macOS close/minimize/zoom buttons with 9-layout hover tiling menu", trafficOn);
+                         T(L"Enable Traffic Lights on application windows", L"Bật nút đèn giao thông trên cửa sổ ứng dụng"),
+                         T(L"macOS close/minimize/zoom buttons with 9-layout hover tiling menu", L"Bộ 3 nút macOS kèm menu chia 9 bố cục khi di chuột vào nút xanh"), trafficOn);
+            addToggleRow(ID_TL_TILING_HOTKEYS, colX + pad, colW - pad * 2, cy,
+                         T(L"Keyboard Window Tiling (Ctrl + Alt + Win + Arrows / C)", L"Phím tắt chia cửa sổ (Ctrl + Alt + Win + Mũi tên / C)"),
+                         T(L"Left/Right cycle halves & quarters, Up = Full, Down = Bottom, C = Center", L"Trái/Phải xoay vòng nửa & 4 góc, Lên = Toàn màn, Xuống = Nửa dưới, C = Căn giữa"), cfg.tilingHotkeys);
             addSegments(colX + pad, colW - pad * 2, cy, {
-                {ID_TL_MODE_ALL, L"All Compatible", user.mode == CoverMode::AllCompatible},
-                {ID_TL_MODE_VERIFIED, L"Verified Only", user.mode == CoverMode::VerifiedOnly},
-                {ID_TL_MODE_LISTED, L"Listed Apps", user.mode == CoverMode::ListedApps},
+                {ID_TL_MODE_ALL, T(L"All Compatible", L"Tất cả tương thích"), user.mode == CoverMode::AllCompatible},
+                {ID_TL_MODE_VERIFIED, T(L"Verified Only", L"Chỉ đã xác minh"), user.mode == CoverMode::VerifiedOnly},
+                {ID_TL_MODE_LISTED, T(L"Listed Apps", L"Theo danh sách"), user.mode == CoverMode::ListedApps},
             });
 
             double bx = colX + pad;
@@ -969,29 +1061,61 @@ void ControlCenterWindow::rebuildScene() {
         }
     } else if (page_ == ui::ControlCenterPage::System) {
         const bool autostart = host_.autostartEnabled ? host_.autostartEnabled() : false;
+        const UpdateResult upd = host_.updateStatus ? host_.updateStatus() : UpdateResult{};
         {
             const double cardTop = y;
             double cy = y + px(42.0);
             addToggleRow(ID_SYS_AUTOSTART, colX + pad, colW - pad * 2, cy,
-                         L"Start VeloraLumina with Windows",
-                         L"Adds a per-user Run entry only; never modifies system policies or Explorer", autostart);
-            cy += px(6.0);
-            addButton(ID_SYS_OPEN_FOLDER, {colX + pad, cy, px(190.0), px(34.0)}, L"Open Config & Logs Folder", false);
-            addButton(ID_SYS_RESET_MC, {colX + pad + px(202.0), cy, px(190.0), px(34.0)}, L"Reset Mission Control Defaults", false);
-            cy += px(34.0) + pad;
-            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Startup & Configuration", L"", false});
+                         T(L"Start VeloraLumina with Windows", L"Khởi động VeloraLumina cùng Windows"),
+                         T(L"Adds a per-user Run entry only; never modifies system policies or Explorer", L"Chỉ thêm mục Run cho người dùng hiện tại; không can thiệp hệ thống hay Explorer"), autostart);
+            addSegments(colX + pad, colW - pad * 2, cy, {
+                {ID_SYS_LANG_EN, L"English", !vi},
+                {ID_SYS_LANG_VI, L"Tiếng Việt", vi},
+            }, 32.0);
+            cy += px(4.0);
+            const double bw3 = std::floor((colW - pad * 2 - px(16.0)) / 3.0);
+            addButton(ID_SYS_EXPORT_CFG, {colX + pad, cy, bw3, px(34.0)}, T(L"Export Setup...", L"Xuất cấu hình..."), false);
+            addButton(ID_SYS_IMPORT_CFG, {colX + pad + bw3 + px(8.0), cy, bw3, px(34.0)}, T(L"Import Setup...", L"Nhập cấu hình..."), false);
+            addButton(ID_SYS_OPEN_FOLDER, {colX + pad + (bw3 + px(8.0)) * 2.0, cy, bw3, px(34.0)}, T(L"Config Folder", L"Thư mục cấu hình"), false);
+            cy += px(42.0);
+            addButton(ID_SYS_RESET_MC, {colX + pad, cy, px(224.0), px(32.0)}, T(L"Reset Mission Control Defaults", L"Khôi phục mặc định Mission Control"), false);
+            cy += px(32.0) + pad;
+            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, T(L"Startup, Language & Backup", L"Khởi động, Ngôn ngữ & Sao lưu"),
+                              configToast_, configToastOk_});
             y = cy + gap;
         }
         {
             const double cardTop = y;
             double cy = y + px(42.0);
-            keycaps_.push_back({{colX + pad, cy, colW - pad * 2, px(28.0)}, L"Version", L"VeloraLumina " + appVersionW() + L" (MIT License)"});
+            keycaps_.push_back({{colX + pad, cy, colW - pad * 2, px(28.0)}, T(L"Version", L"Phiên bản"), L"VeloraLumina " + appVersionW() + L" (MIT License)"});
             cy += px(32.0);
             keycaps_.push_back({{colX + pad, cy, colW - pad * 2, px(28.0)}, L"Stack", L"C++20 / Win32 / Direct2D / DirectComposition (No WebView)"});
             cy += px(32.0);
-            keycaps_.push_back({{colX + pad, cy, colW - pad * 2, px(28.0)}, L"Memory", L"Control Center releases all GPU & UI resources on close"});
-            cy += px(36.0);
-            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"About VeloraLumina", L"Open Source", true});
+            keycaps_.push_back({{colX + pad, cy, colW - pad * 2, px(28.0)}, T(L"Memory", L"Bộ nhớ"), T(L"Control Center releases all GPU & UI resources on close", L"Đóng Control Center là giải phóng sạch toàn bộ GPU & UI RAM")});
+            cy += px(38.0);
+            std::wstring updBtn = T(L"Check for Updates", L"Kiểm tra cập nhật");
+            bool updPrimary = false;
+            std::wstring aboutBadge = L"Open Source";
+            bool aboutBadgeOk = true;
+            if (upd.state == UpdateResult::State::Checking) {
+                updBtn = T(L"Checking GitHub...", L"Đang kiểm tra...");
+            } else if (upd.state == UpdateResult::State::UpToDate) {
+                updBtn = T(L"Up to date (" , L"Bản mới nhất (") + toWide(upd.latestTag) + L")";
+                aboutBadge = T(L"Up to date", L"Mới nhất");
+            } else if (upd.state == UpdateResult::State::UpdateAvailable) {
+                updBtn = T(L"Download ", L"Tải bản mới ") + toWide(upd.latestTag);
+                updPrimary = true;
+                aboutBadge = toWide(upd.latestTag);
+            } else if (upd.state == UpdateResult::State::Error) {
+                updBtn = T(L"Retry Update Check", L"Thử kiểm tra lại");
+                aboutBadge = toWide(upd.error);
+                aboutBadgeOk = false;
+            }
+            const double bw2 = std::floor((colW - pad * 2 - px(10.0)) * 0.5);
+            addButton(ID_SYS_CHECK_UPDATE, {colX + pad, cy, bw2, px(34.0)}, updBtn, updPrimary);
+            addButton(ID_SYS_OPEN_GITHUB, {colX + pad + bw2 + px(10.0), cy, bw2, px(34.0)}, T(L"Star VeloraLumina on GitHub", L"Tặng sao trên GitHub"), !updPrimary);
+            cy += px(34.0) + pad;
+            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, T(L"About & Updates (Manual Only)", L"Giới thiệu & Cập nhật (Thủ công)"), aboutBadge, aboutBadgeOk});
             y = cy + gap;
         }
     }
@@ -1009,7 +1133,10 @@ void ControlCenterWindow::render() {
 
     const double now = nowSec();
     const double navY = navIndicatorY_.value(now);
-    const bool stillAnim = !navIndicatorY_.settled(now);
+    const bool hoverAnimActive = (hoverCtrl_ >= 0 && hoverCtrl_ < int(controls_.size()) &&
+                                  controls_[std::size_t(hoverCtrl_)].kind == ControlKind::EffectCard && !reducedMotion());
+    const bool stillAnim = !navIndicatorY_.settled(now) || hoverAnimActive;
+    const bool vi = host_.config && host_.config().language == "vi";
 
     const double s = dpiScale();
     auto px = [&](double dip) { return std::round(dip * s); };
@@ -1046,7 +1173,7 @@ void ControlCenterWindow::render() {
             brush_->SetColor(toColor(theme_.cardHover));
             rt_->FillRoundedRectangle(rounded(r, shell_.itemRadius), brush_.Get());
         }
-        const wchar_t* lbl = pageLabel(ui::ControlCenterPage(i));
+        const wchar_t* lbl = pageLabel(ui::ControlCenterPage(i), vi);
         brush_->SetColor(toColor(i == int(page_) ? theme_.textPrimary : theme_.textSecondary));
         Rect tr{r.x + px(14.0), r.y, std::max(0.0, r.w - px(20.0)), r.h};
         rt_->DrawTextW(lbl, UINT32(wcslen(lbl)), fmtBody_.Get(), toRect(tr), brush_.Get());
@@ -1056,8 +1183,8 @@ void ControlCenterWindow::render() {
     {
         const double hx = shell_.contentColumn.x;
         const double hw = shell_.contentColumn.w;
-        const wchar_t* title = pageLabel(page_);
-        const wchar_t* sub = pageSubtitle(page_);
+        const wchar_t* title = pageLabel(page_, vi);
+        const wchar_t* sub = pageSubtitle(page_, vi);
         brush_->SetColor(toColor(theme_.textPrimary));
         rt_->DrawTextW(title, UINT32(wcslen(title)), fmtTitle_.Get(),
                        toRect({hx, px(12.0), hw, px(28.0)}), brush_.Get());
@@ -1136,11 +1263,12 @@ void ControlCenterWindow::render() {
             brush_->SetColor(toColor(c.checked ? theme_.accent : theme_.border));
             rt_->DrawRoundedRectangle(rounded(c.rect, shell_.cardRadius), brush_.Get(), c.checked ? float(px(1.6)) : 1.f);
 
-            // Procedural artwork thumbnail at top of card
+            // Procedural artwork thumbnail at top of card (animates only while hovered)
             const double artPad = px(8.0);
             const double artH = px(92.0);
             const Rect artRect{c.rect.x + artPad, c.rect.y + artPad, std::max(0.0, c.rect.w - artPad * 2), artH};
-            ui::drawEffectPreviewArtwork(rt_.Get(), brush_.Get(), artRect, px(7.0), c.effectId, c.checked);
+            const double phase = (hot && hoverAnimActive) ? std::max(0.0, now - hoverAnimStart_) : 0.0;
+            ui::drawEffectPreviewArtwork(rt_.Get(), brush_.Get(), artRect, px(7.0), c.effectId, c.checked, phase);
 
             // Top-left code badge (E01..E45)
             const Rect codePill{artRect.x + px(6.0), artRect.y + px(6.0), px(36.0), px(18.0)};
@@ -1446,6 +1574,15 @@ void ControlCenterWindow::onClickControl(const Control& c, bool auxClicked) {
     case ID_MC_FEEL_SNAPPY:
     case ID_MC_FEEL_BALANCED:
     case ID_MC_FEEL_MAC:
+    case ID_MC_HC_TL:
+    case ID_MC_HC_TR:
+    case ID_MC_HC_BL:
+    case ID_MC_HC_BR:
+    case ID_MC_DIMMER_ENABLE:
+    case ID_HOME_TOGGLE_DIMMER:
+    case ID_TL_TILING_HOTKEYS:
+    case ID_SYS_LANG_EN:
+    case ID_SYS_LANG_VI:
         if (host_.config && host_.applyConfig) {
             AnimationConfig cfg = host_.config();
             if (c.id == ID_MC_TAKEOVER_WINTAB) cfg.takeoverWinTab = !cfg.takeoverWinTab;
@@ -1453,6 +1590,14 @@ void ControlCenterWindow::onClickControl(const Control& c, bool auxClicked) {
             else if (c.id == ID_MC_CARD_TRAFFIC) cfg.trafficLights = !cfg.trafficLights;
             else if (c.id == ID_MC_MOVE_DESKTOPS) cfg.moveBetweenDesktops = !cfg.moveBetweenDesktops;
             else if (c.id == ID_MC_BLUR_ENABLED) cfg.blurEnabled = !cfg.blurEnabled;
+            else if (c.id == ID_MC_HC_TL) cfg.hotCornerTopLeft = nextHotCornerAction(cfg.hotCornerTopLeft);
+            else if (c.id == ID_MC_HC_TR) cfg.hotCornerTopRight = nextHotCornerAction(cfg.hotCornerTopRight);
+            else if (c.id == ID_MC_HC_BL) cfg.hotCornerBottomLeft = nextHotCornerAction(cfg.hotCornerBottomLeft);
+            else if (c.id == ID_MC_HC_BR) cfg.hotCornerBottomRight = nextHotCornerAction(cfg.hotCornerBottomRight);
+            else if (c.id == ID_MC_DIMMER_ENABLE || c.id == ID_HOME_TOGGLE_DIMMER) cfg.focusDimmerEnabled = !cfg.focusDimmerEnabled;
+            else if (c.id == ID_TL_TILING_HOTKEYS) cfg.tilingHotkeys = !cfg.tilingHotkeys;
+            else if (c.id == ID_SYS_LANG_EN) cfg.language = "en";
+            else if (c.id == ID_SYS_LANG_VI) cfg.language = "vi";
             else {
                 const ui::FeelPreset p = c.id == ID_MC_FEEL_SNAPPY ? ui::FeelPreset::Snappy
                                        : c.id == ID_MC_FEEL_MAC ? ui::FeelPreset::MacSmooth
@@ -1464,6 +1609,76 @@ void ControlCenterWindow::onClickControl(const Control& c, bool auxClicked) {
             host_.applyConfig(cfg);
         }
         break;
+    case ID_MC_REC_HOTKEY:
+        recordingHotkey_ = (recordingHotkey_ == 1) ? 0 : 1;
+        break;
+    case ID_MC_REC_APPEXPOSE:
+        recordingHotkey_ = (recordingHotkey_ == 2) ? 0 : 2;
+        break;
+    case ID_SYS_EXPORT_CFG:
+        if (host_.config) {
+            wchar_t file[MAX_PATH] = L"veloralumina-setup.json";
+            OPENFILENAMEW ofn{sizeof ofn};
+            ofn.hwndOwner = hwnd_;
+            ofn.lpstrFilter = L"JSON Config (*.json)\0*.json\0All files\0*.*\0";
+            ofn.lpstrFile = file;
+            ofn.nMaxFile = MAX_PATH;
+            ofn.lpstrDefExt = L"json";
+            ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
+            if (GetSaveFileNameW(&ofn)) {
+                const std::string text = serializeAnimationConfig(host_.config());
+                FILE* f = nullptr;
+                const bool ok = (_wfopen_s(&f, file, L"wb") == 0 && f && fwrite(text.data(), 1, text.size(), f) == text.size());
+                if (f) fclose(f);
+                configToastOk_ = ok;
+                configToast_ = ok ? L"Exported" : L"Export failed";
+            }
+        }
+        break;
+    case ID_SYS_IMPORT_CFG:
+        if (host_.config && host_.applyConfig) {
+            wchar_t file[MAX_PATH] = {};
+            OPENFILENAMEW ofn{sizeof ofn};
+            ofn.hwndOwner = hwnd_;
+            ofn.lpstrFilter = L"JSON Config (*.json)\0*.json\0All files\0*.*\0";
+            ofn.lpstrFile = file;
+            ofn.nMaxFile = MAX_PATH;
+            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+            if (GetOpenFileNameW(&ofn)) {
+                FILE* f = nullptr;
+                std::string text;
+                if (_wfopen_s(&f, file, L"rb") == 0 && f) {
+                    char buf[4096];
+                    for (std::size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0 && text.size() < 256 * 1024;)
+                        text.append(buf, n);
+                    fclose(f);
+                }
+                AnimationConfig loaded = host_.config();
+                const auto errs = loadAnimationConfig(text, loaded);
+                if (!text.empty() && errs.empty()) {
+                    host_.applyConfig(loaded);
+                    configToastOk_ = true;
+                    configToast_ = L"Imported";
+                } else {
+                    configToastOk_ = false;
+                    configToast_ = L"Invalid JSON";
+                }
+            }
+        }
+        break;
+    case ID_SYS_CHECK_UPDATE:
+        if (host_.updateStatus) {
+            const auto upd = host_.updateStatus();
+            if (upd.state == UpdateResult::State::UpdateAvailable && host_.openUrl && !upd.releaseUrl.empty()) {
+                host_.openUrl(toWide(upd.releaseUrl));
+                return;
+            }
+        }
+        if (host_.checkUpdates) host_.checkUpdates();
+        break;
+    case ID_SYS_OPEN_GITHUB:
+        if (host_.openGitHub) host_.openGitHub();
+        return;
     case ID_TL_MODE_ALL:
     case ID_TL_MODE_VERIFIED:
     case ID_TL_MODE_LISTED:
@@ -1548,7 +1763,7 @@ void ControlCenterWindow::updateSliderAt(int id, double x) {
     for (const auto& c : controls_) {
         if (c.id != id || c.kind != ControlKind::Slider) continue;
         const double t = ui::sliderValueFromX(c.hitRect, x);
-        if (id == ID_MC_SLD_DIM || id == ID_MC_SLD_BLUR || id == ID_MC_SLD_HOVER) {
+        if (id == ID_MC_SLD_DIM || id == ID_MC_SLD_BLUR || id == ID_MC_SLD_HOVER || id == ID_MC_SLD_DIMMER) {
             if (!host_.config || !host_.applyConfig) return;
             AnimationConfig cfg = host_.config();
             if (id == ID_MC_SLD_DIM) cfg.dimOpacity = std::round(t * 100.0) / 100.0;
@@ -1557,6 +1772,9 @@ void ControlCenterWindow::updateSliderAt(int id, double x) {
                 if (cfg.blurIntensity > 0.01) cfg.blurEnabled = true;
             } else if (id == ID_MC_SLD_HOVER) {
                 cfg.hoverScale = std::round((1.0 + t * 0.12) * 100.0) / 100.0;
+            } else if (id == ID_MC_SLD_DIMMER) {
+                cfg.focusDimmerOpacity = std::round((0.05 + t * 0.70) * 100.0) / 100.0;
+                cfg.focusDimmerEnabled = true;
             }
             host_.applyConfig(cfg);
         } else if (id >= ID_FX_SLD_DENSITY && id <= ID_FX_SLD_CURSTR) {
@@ -1682,8 +1900,14 @@ LRESULT ControlCenterWindow::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 }
             }
         }
-        if (hoverNav_ != prevNav || hoverCtrl_ != prevCtrl || hoverAux_ != prevAux)
+        if (hoverNav_ != prevNav || hoverCtrl_ != prevCtrl || hoverAux_ != prevAux) {
+            if (hoverCtrl_ != prevCtrl && hoverCtrl_ >= 0 && hoverCtrl_ < int(controls_.size()) &&
+                controls_[std::size_t(hoverCtrl_)].kind == ControlKind::EffectCard && !reducedMotion()) {
+                hoverAnimStart_ = nowSec();
+                scheduleAnim();
+            }
             InvalidateRect(hwnd_, nullptr, FALSE);
+        }
         return 0;
     }
 
@@ -1744,7 +1968,42 @@ LRESULT ControlCenterWindow::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
 
+    case WM_SYSKEYDOWN:
     case WM_KEYDOWN:
+        if (recordingHotkey_ != 0) {
+            if (wp == VK_ESCAPE) {
+                recordingHotkey_ = 0;
+                rebuildScene();
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return 0;
+            }
+            // Ignore bare modifier presses until a primary key is pressed
+            if (wp == VK_CONTROL || wp == VK_LCONTROL || wp == VK_RCONTROL ||
+                wp == VK_SHIFT || wp == VK_LSHIFT || wp == VK_RSHIFT ||
+                wp == VK_MENU || wp == VK_LMENU || wp == VK_RMENU ||
+                wp == VK_LWIN || wp == VK_RWIN) {
+                return 0;
+            }
+            unsigned mods = 0;
+            if (GetKeyState(VK_CONTROL) < 0) mods |= MOD_CONTROL;
+            if (GetKeyState(VK_SHIFT) < 0) mods |= MOD_SHIFT;
+            if (GetKeyState(VK_MENU) < 0) mods |= MOD_ALT;
+            if (GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0) mods |= MOD_WIN;
+            const std::string formatted = formatHotkey({mods, unsigned(wp)});
+            if (!formatted.empty() && host_.config && host_.applyConfig) {
+                AnimationConfig cfg = host_.config();
+                const std::string& other = (recordingHotkey_ == 1) ? cfg.appExposeHotkey : cfg.hotkey;
+                if (formatted != other) {
+                    if (recordingHotkey_ == 1) cfg.hotkey = formatted;
+                    else cfg.appExposeHotkey = formatted;
+                    host_.applyConfig(cfg);
+                    recordingHotkey_ = 0;
+                    rebuildScene();
+                    InvalidateRect(hwnd_, nullptr, FALSE);
+                }
+            }
+            return 0;
+        }
         if (wp == VK_ESCAPE) {
             DestroyWindow(hwnd_);
             return 0;

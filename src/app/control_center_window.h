@@ -12,6 +12,7 @@
 
 #include "animation/animation.h"
 #include "app/edge_poc.h"
+#include "app/update_checker.h"
 #include "config/animation_config.h"
 #include "effects/effects_types.h"
 #include "ui/control_center_layout.h"
@@ -44,6 +45,10 @@ struct ControlCenterHost {
     std::function<bool()> autostartEnabled;
     std::function<void(bool)> setAutostart;
     std::function<void()> openConfigFolder;
+    std::function<void()> openGitHub;
+    std::function<void(const std::wstring&)> openUrl;
+    std::function<UpdateResult()> updateStatus;
+    std::function<void()> checkUpdates;
     std::function<void()> onClosed;
 };
 
@@ -51,6 +56,7 @@ class ControlCenterWindow {
 public:
     void show(HINSTANCE inst, ControlCenterHost host, ui::ControlCenterPage initialPage = ui::ControlCenterPage::Home);
     void close();
+    void refresh();
     bool isOpen() const { return hwnd_ != nullptr; }
 
 private:
@@ -135,6 +141,10 @@ private:
     int fxCatFilter_ = 0;  // 0=All, 1..7=EffectCategory+1
     effects::EffectId fxSelected_ = effects::EffectId::E02_GoldenMai;
     int tlSubTab_ = 0;   // 0=Detected, 1=Custom Enabled, 2=Excluded
+    int recordingHotkey_ = 0;  // 0=none, 1=overview hotkey, 2=app expose hotkey
+    double hoverAnimStart_ = 0.0;
+    std::wstring configToast_;
+    bool configToastOk_ = true;
 
     int hoverNav_ = -1;
     int hoverCtrl_ = -1;

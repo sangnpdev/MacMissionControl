@@ -66,6 +66,18 @@ struct AnimationConfig {
     // App Expose ("integration.appExposeHotkey"): the overview with only the windows of the foreground app (macOS:
     // three-finger swipe down). Also a RegisterHotKey, so a touchpad gesture set to this custom shortcut works.
     std::string appExposeHotkey = "Ctrl+Shift+Alt+Down";
+    // UI language ("ui.language"): "en" or "vi".
+    std::string language = "en";
+    // Keyboard window tiling ("integration.tilingHotkeys"): Ctrl+Alt+Win+Arrows tile the active window. Off by default.
+    bool tilingHotkeys = false;
+    // Hot corners ("hotCorners.*"): "off", "overview", "appExpose", or "showDesktop". All off by default (zero idle windows).
+    std::string hotCornerTopLeft = "off";
+    std::string hotCornerTopRight = "off";
+    std::string hotCornerBottomLeft = "off";
+    std::string hotCornerBottomRight = "off";
+    // Focus Dimmer ("focusDimmer.*"): HazeOver-style click-through dimming behind the active window. Off by default.
+    bool focusDimmerEnabled = false;
+    double focusDimmerOpacity = 0.28;  // 0.05..0.75
 };
 
 // A RegisterHotKey chord: `mods` uses the MOD_ALT (1) / MOD_CONTROL (2) / MOD_SHIFT (4) / MOD_WIN (8) bits, `vk` a virtual key.
@@ -75,6 +87,10 @@ struct Hotkey {
 // "Ctrl+Alt+Space", "Ctrl+Shift+Alt+M", "Win+Alt+F12": modifiers Ctrl, Alt, Shift, Win (any order, case-insensitive) and
 // exactly one key: A-Z, 0-9, F1-F24, Space, Up, Down, Left, Right. At least one modifier. False when malformed.
 bool parseHotkey(std::string_view text, Hotkey& out);
+// Formats a validated chord back into canonical text (e.g. "Ctrl+Alt+Space"). Empty if unsupported/invalid.
+std::string formatHotkey(const Hotkey& hk);
+// Valid hot-corner action name ("off", "overview", "appExpose", "showDesktop").
+bool isValidHotCornerAction(std::string_view action);
 
 // Returns human-readable errors; empty means valid.
 std::vector<std::string> validate(const AnimationConfig& c);
