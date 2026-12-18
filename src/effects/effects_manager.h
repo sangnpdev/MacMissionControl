@@ -79,7 +79,7 @@ private:
     std::atomic<std::uint64_t> desktopToken_{1};
     std::atomic<bool> desktopValid_{true};
     std::atomic<int> pendingDesktopDir_{0};
-    std::atomic<bool> configDirty_{false};
+    std::atomic<bool> configDirty_{true};  // the scope and exclusions loaded from effects.json apply on the first frame
     std::atomic<bool> topologyDirty_{false};
     std::atomic<bool> clearDepositsReq_{false};
     std::atomic<bool> celebrationReq_{false};
