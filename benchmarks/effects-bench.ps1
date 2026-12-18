@@ -31,6 +31,12 @@ function Get-GpuMem([int]$procId) {
     } catch { [pscustomobject]@{ Dedicated = $null; Shared = $null } }
 }
 
+# Share of the GPU's 3D engine used by the process, summed over its engine instances.
+function Get-Gpu3d([int]$procId) {
+    try { ((Get-Counter -Counter "\GPU Engine(pid_${procId}_*engtype_3D)\Utilization Percentage" -MaxSamples 1 -ErrorAction Stop).CounterSamples | Measure-Object CookedValue -Sum).Sum }
+    catch { $null }
+}
+
 function Measure-Scenario([string]$label, [string]$jsonContent) {
     Set-Content -Path $cfgPath -Value $jsonContent -Encoding utf8
     $p = Start-Process $mc -ArgumentList '--no-takeover', '--bench-chrome' -PassThru
@@ -38,7 +44,7 @@ function Measure-Scenario([string]$label, [string]$jsonContent) {
     $p.Refresh()
     $t0 = Get-Date
     $cpu0 = $p.TotalProcessorTime.TotalSeconds
-    $wsPeak = 0.0; $privPeak = 0.0; $gpuDedPeak = 0.0; $gpuShPeak = 0.0
+    $wsPeak = 0.0; $privPeak = 0.0; $gpuDedPeak = 0.0; $gpuShPeak = 0.0; $gpu3d = @()
     $endAt = (Get-Date).AddSeconds($SampleSeconds)
     while ((Get-Date) -lt $endAt -and -not $p.HasExited) {
         Start-Sleep -Milliseconds 500
@@ -49,6 +55,8 @@ function Measure-Scenario([string]$label, [string]$jsonContent) {
         $g = Get-GpuMem $p.Id
         if ($null -ne $g.Dedicated) { $gpuDedPeak = [math]::Max($gpuDedPeak, $g.Dedicated / 1MB) }
         if ($null -ne $g.Shared) { $gpuShPeak = [math]::Max($gpuShPeak, $g.Shared / 1MB) }
+        $u = Get-Gpu3d $p.Id
+        if ($null -ne $u) { $gpu3d += $u }
     }
     $p.Refresh()
     $elapsed = ((Get-Date) - $t0).TotalSeconds
@@ -60,6 +68,7 @@ function Measure-Scenario([string]$label, [string]$jsonContent) {
         ws_mb = [math]::Round($wsPeak, 2)
         gpu_dedicated_mb = [math]::Round($gpuDedPeak, 2)
         gpu_shared_mb = [math]::Round($gpuShPeak, 2)
+        gpu_3d_pct = if ($gpu3d.Count) { [math]::Round(($gpu3d | Measure-Object -Average).Average, 2) } else { '' }
         handles = $p.HandleCount
         threads = $p.Threads.Count
     }

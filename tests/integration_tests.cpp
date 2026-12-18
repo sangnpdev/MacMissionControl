@@ -12,6 +12,7 @@
 #include "diagnostics/log.h"
 #include "effects/effects_assets.h"
 #include "effects/effects_manager.h"
+#include "effects/effects_renderer.h"
 #include "preview/thumbnail.h"
 #include "rendering/compositor_thread.h"
 #include "test_main.h"
@@ -674,6 +675,80 @@ TEST(effects_gpu_assets_distinct_botanical_textures) {
     auto* leaf = assets.spriteFor(SpriteKind::AutumnLeaf, 0);
     CHECK(maiW && maiP && peachW && peachP && sakura && leaf);
     CHECK(maiW != peachW && maiP != peachP && maiP != sakura && peachP != sakura && maiW != leaf);
+    assets.reset();
+}
+
+// Batched sprites (one DrawSpriteBatch from the atlas) must look like the one-DrawBitmap-per-sprite drawing they
+// replace: same place, rotation, mirroring and opacity.
+TEST(effects_sprite_batch_matches_draw_bitmap) {
+    using namespace mc::effects;
+    using Microsoft::WRL::ComPtr;
+    ComPtr<ID3D11Device> d3d;
+    ComPtr<IDXGIDevice> dxgi;
+    ComPtr<ID2D1Factory1> f;
+    ComPtr<ID2D1Device> d2d;
+    ComPtr<ID2D1DeviceContext> dc;
+    const D3D_FEATURE_LEVEL lv[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+    CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, lv, 2, D3D11_SDK_VERSION, &d3d, nullptr, nullptr)));
+    CHECK(SUCCEEDED(d3d.As(&dxgi)));
+    CHECK(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), nullptr, reinterpret_cast<void**>(f.GetAddressOf()))));
+    CHECK(SUCCEEDED(f->CreateDevice(dxgi.Get(), &d2d)));
+    CHECK(SUCCEEDED(d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc)));
+    if (!dc) return;
+    EffectAssets assets;
+    CHECK(assets.init(d2d.Get(), f.Get()));
+    CHECK(assets.atlas() != nullptr);
+
+    struct S { SpriteKind kind; std::uint8_t variant; float x, y, size, angle, opacity, flip; };
+    const S sprites[] = {
+        {SpriteKind::Snowflake, 0, 30, 30, 40, 0.f, 1.f, 1.f},
+        {SpriteKind::GoldenMaiWhole, 1, 95, 40, 52, 0.7f, 0.5f, 1.f},
+        {SpriteKind::SakuraPetal, 2, 50, 115, 36, 2.1f, 0.8f, -1.f},
+        {SpriteKind::Heart, 0, 125, 120, 30, -0.4f, 0.25f, 1.f},
+        {SpriteKind::Snowflake, 2, 60, 60, 20, 1.0f, 0.9f, 1.f},  // overlaps: order matters
+    };
+    constexpr UINT kSize = 160;
+    const auto render = [&](bool batched) {
+        std::vector<std::uint8_t> px(kSize * kSize * 4);
+        const auto fmt = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+        ComPtr<ID2D1Bitmap1> target, readback;
+        if (FAILED(dc->CreateBitmap(D2D1::SizeU(kSize, kSize), nullptr, 0, D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET, fmt), &target)) ||
+            FAILED(dc->CreateBitmap(D2D1::SizeU(kSize, kSize), nullptr, 0,
+                                    D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, fmt), &readback)))
+            return px;
+        dc->SetTarget(target.Get());
+        dc->BeginDraw();
+        dc->Clear(D2D1::ColorF(0, 0, 0, 0));
+        dc->SetTransform(D2D1::Matrix3x2F::Translation(3.f, -2.f));  // a viewport offset, as on a monitor
+        if (batched) {
+            SpriteRun run(dc.Get(), assets);
+            for (const S& s : sprites) run.draw(assets.spriteFor(s.kind, s.variant), s.x, s.y, s.size, s.angle, s.opacity, s.flip);
+        } else {
+            for (const S& s : sprites) {
+                const float h = s.size * 0.5f;
+                dc->SetTransform(D2D1::Matrix3x2F::Scale(s.flip, 1.f) * D2D1::Matrix3x2F::Rotation(s.angle * 180.f / 3.14159265f) *
+                                 D2D1::Matrix3x2F::Translation(s.x, s.y) * D2D1::Matrix3x2F::Translation(3.f, -2.f));
+                dc->DrawBitmap(assets.spriteFor(s.kind, s.variant), D2D1::RectF(-h, -h, h, h), s.opacity, D2D1_INTERPOLATION_MODE_LINEAR);
+            }
+        }
+        CHECK(SUCCEEDED(dc->EndDraw()));
+        dc->SetTarget(nullptr);
+        D2D1_MAPPED_RECT m{};
+        if (SUCCEEDED(readback->CopyFromBitmap(nullptr, target.Get(), nullptr)) && SUCCEEDED(readback->Map(D2D1_MAP_OPTIONS_READ, &m))) {
+            for (UINT y = 0; y < kSize; ++y) std::memcpy(&px[y * kSize * 4], m.bits + y * m.pitch, kSize * 4);
+            readback->Unmap();
+        }
+        return px;
+    };
+    const auto one = render(false), batch = render(true);
+    int maxDiff = 0, drawn = 0;
+    for (std::size_t i = 0; i < one.size(); ++i) {
+        maxDiff = std::max(maxDiff, std::abs(int(one[i]) - int(batch[i])));
+        if (i % 4 == 3 && one[i] > 8) ++drawn;
+    }
+    std::printf("  sprite batch vs DrawBitmap: largest channel difference %d of 255, %d pixels drawn\n", maxDiff, drawn);
+    CHECK(drawn > 1500);  // the sprites really were drawn
+    CHECK(maxDiff <= 6);
     assets.reset();
 }
 

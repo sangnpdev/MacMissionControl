@@ -620,7 +620,65 @@ bool EffectAssets::init(ID2D1Device* d2dDevice, ID2D1Factory1* factory) {
     glowOrb_ = makeGlowOrb();
 
     ready_ = snow_[0] && maiWhole_[0] && peachWhole_[0] && sakuraPetal_[0] && autumnLeaf_[0];
+    if (ready_) buildAtlas();
     return ready_;
+}
+
+void EffectAssets::buildAtlas() {
+    std::vector<ID2D1Bitmap1*> all;
+    for (auto* arr : {&snow_, &maiWhole_, &maiPetal_, &peachWhole_, &peachPetal_, &rosePetal_})
+        for (auto& b : *arr) all.push_back(b.Get());
+    for (auto* arr : {&sakuraPetal_, &autumnLeaf_})
+        for (auto& b : *arr) all.push_back(b.Get());
+    for (auto& b : butterfly_) all.push_back(b.Get());
+    for (ID2D1Bitmap1* b : {heart_.Get(), bubble_.Get(), tetLantern_.Get(), starLantern_.Get(), pumpkin_.Get(), petCat_.Get(),
+                            petDog_.Get(), penguin_.Get(), snowman_.Get(), glowOrb_.Get()})
+        all.push_back(b);
+
+    // Shelf packing; a 2 px transparent gutter keeps linear filtering from pulling in a neighbour's pixels.
+    constexpr UINT kWidth = 512, kGutter = 2;
+    UINT x = kGutter, y = kGutter, rowH = 0;
+    std::vector<std::pair<ID2D1Bitmap1*, D2D1_RECT_U>> placed;
+    for (ID2D1Bitmap1* b : all) {
+        if (!b) continue;
+        const D2D1_SIZE_U s = b->GetPixelSize();
+        if (x + s.width + kGutter > kWidth) { x = kGutter; y += rowH + kGutter; rowH = 0; }
+        placed.push_back({b, D2D1::RectU(x, y, x + s.width, y + s.height)});
+        x += s.width + kGutter;
+        rowH = std::max(rowH, s.height);
+    }
+    ComPtr<ID2D1DeviceContext> dc;
+    ComPtr<ID2D1Bitmap1> atlas;
+    const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
+                                               D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    if (FAILED(d2d_->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc)) ||
+        FAILED(dc->CreateBitmap(D2D1::SizeU(kWidth, y + rowH + kGutter), nullptr, 0, props, &atlas))) {
+        log::write("effects: sprite atlas not created, sprites are drawn one by one");
+        return;
+    }
+    dc->SetTarget(atlas.Get());
+    dc->BeginDraw();
+    dc->Clear(D2D1::ColorF(0, 0, 0, 0));
+    dc->EndDraw();
+    dc->SetTarget(nullptr);
+    for (const auto& [b, r] : placed) {
+        const D2D1_POINT_2U at = D2D1::Point2U(r.left, r.top);
+        if (FAILED(atlas->CopyFromBitmap(&at, b, nullptr))) return;
+    }
+    atlas_ = std::move(atlas);
+    for (const auto& [b, r] : placed) atlasRects_[b] = r;
+}
+
+bool EffectAssets::atlasRect(const ID2D1Bitmap1* sprite, D2D1_RECT_U& out) const {
+    const auto it = atlasRects_.find(sprite);
+    if (!atlas_ || it == atlasRects_.end()) return false;
+    out = it->second;
+    return true;
+}
+
+ID2D1SpriteBatch* EffectAssets::spriteBatch(ID2D1DeviceContext3* dc) {
+    if (!spriteBatch_ && dc) dc->CreateSpriteBatch(&spriteBatch_);
+    return spriteBatch_.Get();
 }
 
 void EffectAssets::reset() {
@@ -637,6 +695,9 @@ void EffectAssets::reset() {
     heart_.Reset(); bubble_.Reset(); tetLantern_.Reset(); starLantern_.Reset(); pumpkin_.Reset();
     petCat_.Reset(); petDog_.Reset(); penguin_.Reset(); snowman_.Reset(); glowOrb_.Reset();
     customCache_.clear();
+    spriteBatch_.Reset();
+    atlasRects_.clear();
+    atlas_.Reset();
     wic_.Reset();
     factory_.Reset();
     d2d_.Reset();

@@ -20,6 +20,25 @@ namespace mc::effects {
 
 inline constexpr wchar_t kEffectsOverlayClass[] = L"VeloraEffectsOverlay";
 
+// Draws sprites from EffectAssets' atlas in batches (see effects_renderer.cpp); falls back to one DrawBitmap each.
+class SpriteRun {
+public:
+    SpriteRun(ID2D1DeviceContext* dc, EffectAssets& assets);
+    ~SpriteRun() { flush(); }
+    void draw(ID2D1Bitmap1* sprite, float x, float y, float size, float angleRad, float opacity, float flipX = 1.f);
+    void flush();  // before drawing anything else
+
+private:
+    ID2D1DeviceContext* dc_;
+    EffectAssets& assets_;
+    Microsoft::WRL::ComPtr<ID2D1DeviceContext3> dc3_;
+    ID2D1SpriteBatch* batch_ = nullptr;
+    std::vector<D2D1_RECT_F> dst_;
+    std::vector<D2D1_RECT_U> src_;
+    std::vector<D2D1_COLOR_F> color_;
+    std::vector<D2D1_MATRIX_3X2_F> xf_;
+};
+
 // Shared GPU/D2D drawing routine used by both live desktop overlays and Effect Studio preview.
 void drawPacketToContext(ID2D1DeviceContext* dc, ID2D1Factory1* factory, IDWriteFactory* dwrite, EffectAssets& assets,
                          const RenderPacket& pkt, const CollisionScene& collision, const Rect& viewportRect,

@@ -44,6 +44,52 @@ void drawSprite(ID2D1DeviceContext* dc, ID2D1Bitmap1* bmp, float x, float y, flo
     dc->SetTransform(prev);
 }
 
+}  // namespace
+
+// Draws runs of sprites from the atlas in one DrawSpriteBatch call each, instead of one DrawBitmap (with its own
+// transform) per particle. flush() before drawing anything else keeps the order. Sprites are only appended to the
+// batch during a frame: a range already drawn is never changed before EndDraw.
+SpriteRun::SpriteRun(ID2D1DeviceContext* dc, EffectAssets& assets) : dc_(dc), assets_(assets) {
+    if (assets.atlas() && SUCCEEDED(dc->QueryInterface(IID_PPV_ARGS(&dc3_)))) batch_ = assets.spriteBatch(dc3_.Get());
+    if (batch_) batch_->Clear();
+}
+
+void SpriteRun::draw(ID2D1Bitmap1* bmp, float x, float y, float size, float angleRad, float opacity, float flipX) {
+    D2D1_RECT_U src;
+    if (!batch_ || !bmp || !assets_.atlasRect(bmp, src)) {
+        flush();
+        drawSprite(dc_, bmp, x, y, size, angleRad, opacity, flipX);
+        return;
+    }
+    if (size <= 0.5f || opacity <= 0.005f) return;
+    const float half = size * 0.5f;
+    dst_.push_back(D2D1::RectF(-half, -half, half, half));
+    src_.push_back(src);
+    // White with the opacity, as DrawBitmap's opacity: the sprite's premultiplied pixels times opacity.
+    color_.push_back(D2D1::ColorF(1.f, 1.f, 1.f, std::clamp(opacity, 0.f, 1.f)));
+    xf_.push_back(D2D1::Matrix3x2F::Scale(flipX, 1.f) * D2D1::Matrix3x2F::Rotation(angleRad * 180.f / kPiF) *
+                  D2D1::Matrix3x2F::Translation(x, y));
+}
+
+void SpriteRun::flush() {
+    if (dst_.empty()) return;
+    const UINT32 start = batch_->GetSpriteCount();
+    if (SUCCEEDED(batch_->AddSprites(UINT32(dst_.size()), dst_.data(), src_.data(), color_.data(), xf_.data()))) {
+        // DrawSpriteBatch requires aliased mode; the sprites' transparent borders make the quad edges invisible anyway.
+        const D2D1_ANTIALIAS_MODE aa = dc3_->GetAntialiasMode();
+        dc3_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+        dc3_->DrawSpriteBatch(batch_, start, UINT32(dst_.size()), assets_.atlas(), D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                              D2D1_SPRITE_OPTIONS_NONE);
+        dc3_->SetAntialiasMode(aa);
+    }
+    dst_.clear();
+    src_.clear();
+    color_.clear();
+    xf_.clear();
+}
+
+namespace {
+
 void drawSnowBank(ID2D1DeviceContext* dc, ID2D1Factory1* factory, const SnowBankState& bank,
                   const CollisionScene& collision, const SceneSnapshot& snap) {
     if (!bank.visible || bank.mass.size() < 2) return;
@@ -346,6 +392,7 @@ void drawPacketToContext(ID2D1DeviceContext* dc, ID2D1Factory1* factory, IDWrite
     }
 
     // 4. Discrete Botanical & Leaf Deposits (E02 Golden Mai, E03 Peach Blossom, E04 Sakura, E06 Autumn Leaves, E31 Rose)
+    SpriteRun sprites(dc, assets);
     for (const auto& dep : pkt.discreteDeposits) {
         if (!dep.visible) continue;
         if (monitorIndex >= 0 && dep.monitorIndex != monitorIndex) continue;
@@ -356,9 +403,10 @@ void drawPacketToContext(ID2D1DeviceContext* dc, ID2D1Factory1* factory, IDWrite
         const double wy = w->bounds.y + dep.localY;
         if (collision.isOccludedForZ(wx, wy, dep.zOrder, pkt.scene)) continue;
         const float fade = float(std::clamp(1.0 - std::max(0.0, dep.age - dep.maxAge * 0.75) / (dep.maxAge * 0.25), 0.0, 1.0));
-        drawSprite(dc, assets.spriteFor(dep.sprite, dep.variant), float(wx), float(wy), float(dep.sizePx), float(dep.angle),
-                   float(dep.opacity) * fade);
+        sprites.draw(assets.spriteFor(dep.sprite, dep.variant), float(wx), float(wy), float(dep.sizePx), float(dep.angle),
+                     float(dep.opacity) * fade);
     }
+    sprites.flush();
 
     // 5. Merging Water Droplets (E07 / E10)
     if (!pkt.waterDroplets.empty()) {
@@ -438,6 +486,13 @@ void drawPacketToContext(ID2D1DeviceContext* dc, ID2D1Factory1* factory, IDWrite
         const float alpha = float(p.opacity) * fadeIn * fadeOut;
         if (alpha <= 0.01f) continue;
 
+        const bool textured = !(p.sprite == SpriteKind::RainStreak || p.sprite == SpriteKind::ShootingStar ||
+                                p.sprite == SpriteKind::DigitalGlyph || p.sprite == SpriteKind::Firefly ||
+                                p.sprite == SpriteKind::StarPoint || p.sprite == SpriteKind::Ember || p.sprite == SpriteKind::MagicMote ||
+                                p.sprite == SpriteKind::DustMote || p.sprite == SpriteKind::DissolveSpark ||
+                                p.sprite == SpriteKind::Confetti || p.sprite == SpriteKind::HailPellet ||
+                                p.sprite == SpriteKind::RainSplash || p.sprite == SpriteKind::Balloon);
+        if (!textured) sprites.flush();  // keeps the order with the shapes drawn below
         if (p.sprite == SpriteKind::RainStreak || p.sprite == SpriteKind::ShootingStar) {
             ComPtr<ID2D1SolidColorBrush> br;
             dc->CreateSolidColorBrush(colorOf(p.colorRgb, alpha), &br);
@@ -503,8 +558,9 @@ void drawPacketToContext(ID2D1DeviceContext* dc, ID2D1Factory1* factory, IDWrite
         }
 
         // Textured GPU botanical / snow / bubble / heart sprites
-        drawSprite(dc, assets.spriteFor(p.sprite, p.variant), float(p.x), float(p.y), float(p.sizePx), float(p.angle), alpha);
+        sprites.draw(assets.spriteFor(p.sprite, p.variant), float(p.x), float(p.y), float(p.sizePx), float(p.angle), alpha);
     }
+    sprites.flush();
 
     // 8. Window Motion Geometry-Only Outlines (E33, E34, E37, E38-E40)
     for (const auto& m : pkt.motionOutlines) {

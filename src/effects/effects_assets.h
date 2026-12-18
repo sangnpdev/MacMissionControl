@@ -3,13 +3,14 @@
 // Procedurally authors distinct original botanical silhouettes for E02 Golden Mai, E03 Peach Blossom,
 // E04 Sakura, E06 Autumn Leaves, snowflakes, festive lanterns, and Living Desktop sprites on Direct2D.
 #include <windows.h>
-#include <d2d1_1.h>
+#include <d2d1_3.h>
 #include <wincodec.h>
 #include <wrl/client.h>
 
 #include <array>
 #include <map>
 #include <string>
+#include <unordered_map>
 
 #include "effects/effects_simulation.h"
 
@@ -29,6 +30,13 @@ public:
 
     // Returns the premultiplied BGRA sprite bitmap for (kind, variant).
     ID2D1Bitmap1* spriteFor(SpriteKind kind, std::uint8_t variant) const;
+
+    // Every sprite above copied into one bitmap, so many can be drawn in one DrawSpriteBatch call. atlasRect: where
+    // `sprite` (from spriteFor) sits in it; false if it is not there (no atlas, or a custom texture).
+    ID2D1Bitmap1* atlas() const { return atlas_.Get(); }
+    bool atlasRect(const ID2D1Bitmap1* sprite, D2D1_RECT_U& out) const;
+    // One sprite batch per device, made on first use (null before Windows 10 1607).
+    ID2D1SpriteBatch* spriteBatch(ID2D1DeviceContext3* dc);
 
     // Optional managed custom texture lookup by validated content ID (never raw path).
     ID2D1Bitmap1* customSprite(const std::string& assetId);
@@ -58,6 +66,7 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> makePenguin();
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> makeSnowman();
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> makeGlowOrb();
+    void buildAtlas();
 
     Microsoft::WRL::ComPtr<ID2D1Device> d2d_;
     Microsoft::WRL::ComPtr<ID2D1Factory1> factory_;
@@ -76,6 +85,9 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> heart_, bubble_, tetLantern_, starLantern_, pumpkin_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> petCat_, petDog_, penguin_, snowman_, glowOrb_;
     std::map<std::string, Microsoft::WRL::ComPtr<ID2D1Bitmap1>> customCache_;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> atlas_;
+    std::unordered_map<const ID2D1Bitmap1*, D2D1_RECT_U> atlasRects_;
+    Microsoft::WRL::ComPtr<ID2D1SpriteBatch> spriteBatch_;
 };
 
 }  // namespace mc::effects
