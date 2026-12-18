@@ -754,6 +754,16 @@ void drawPacketContents(ID2D1DeviceContext* dc, ID2D1Factory1* factory, IDWriteF
 
     sprites.flush();
 
+    // 6b. The user's stickers (Decorate mode), under the falling particles so snow and petals pass in front
+    for (const auto& st : pkt.stickers) {
+        if (monitorIndex >= 0 && st.monitorIndex != monitorIndex) continue;
+        const float size = float(st.size * std::max(0.0, st.appear));
+        if (size < 1.f) continue;
+        ID2D1Bitmap1* bmp = st.customAsset.empty() ? assets.spriteFor(st.sprite, st.variant) : assets.customSprite(st.customAsset);
+        sprites.draw(bmp, float(st.x), float(st.y), size, float(st.angleRad), 1.f, st.flipX ? -1.f : 1.f);
+    }
+    sprites.flush();
+
     // 7. Active Particles (All particle effects E01-E07, E10-E11, E13-E14, E16-E20, E26-E32, E36)
     ComPtr<IDWriteTextFormat> glyphFmt;
     for (const auto& p : pkt.particles) {

@@ -18,6 +18,7 @@
 
 #include "app/edge_poc.h"
 #include "app/control_center_window.h"
+#include "app/decorate_window.h"
 #include "app/focus_dimmer.h"
 #include "app/hot_corners.h"
 #include "app/tray_flyout.h"
@@ -205,6 +206,8 @@ private:
     LayoutParams layout_;
     RegistryData userApps_;           // changed from the tray menu, saved to %LOCALAPPDATA%\MissionControl\apps.json
     ControlCenterWindow controlCenter_;
+    DecorateWindow decorate_;
+    void openDecorate(const std::string& themeId);
     TrayFlyout trayFlyout_;
     HotCorners hotCorners_;
     FocusDimmer focusDimmer_;

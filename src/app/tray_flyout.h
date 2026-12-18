@@ -24,6 +24,7 @@ struct TrayFlyoutHost {
     std::function<void(bool)> setDimmer;
     std::function<void()> openOverview;
     std::function<void()> openControlCenter;
+    std::function<void()> celebrate;  // a burst of confetti now (turns effects on if they are off)
     std::function<void()> quitApp;
     std::function<void()> onClosed;
 };

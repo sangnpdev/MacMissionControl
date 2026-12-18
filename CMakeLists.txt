@@ -65,6 +65,7 @@ add_executable(MissionControl WIN32
   src/app/update_checker.cpp
   src/app/edge_poc.cpp
   src/app/control_center_window.cpp
+  src/app/decorate_window.cpp
   src/app/window_tiler.cpp
   src/app/tiling_menu.cpp
   src/effects/effects_assets.cpp

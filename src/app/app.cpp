@@ -136,6 +136,7 @@ int App::run(HINSTANCE inst, const Options& opt) {
     // Shutdown order: keyboard hook (Win+Tab back to Windows first) -> compositor (thumbnails, GPU) -> hooks.
     // The overlay is already destroyed.
     trayFlyout_.close();
+    decorate_.close();
     controlCenter_.close();
     updater_.cancelAndJoin();
     windowPin_.clearAll();
@@ -596,6 +597,7 @@ void App::openControlCenter(ui::ControlCenterPage page) {
     host.clearEffectsDeposits = [this] { effects_.clearDeposits(); };
     host.triggerEffectsCelebration = [this] { effects_.triggerCelebration(); };
     host.retryEffectsGpu = [this] { effects_.retryAfterFault(); };
+    host.openDecorate = [this](const std::string& themeId) { openDecorate(themeId); };
 
     host.autostartEnabled = [] { return autostart::state() == autostart::State::On; };
     host.setAutostart = [](bool on) {
@@ -621,6 +623,26 @@ void App::openControlCenter(ui::ControlCenterPage page) {
         if (state_ == State::Idle) trimWorkingSet();
     };
     controlCenter_.show(GetModuleHandleW(nullptr), std::move(host), page);
+}
+
+void App::openDecorate(const std::string& themeId) {
+    DecorateHost host;
+    host.load = [this] { return effects_.decor(); };
+    host.save = [this](const effects::DecorDocument& d) { return effects_.applyDecor(d); };
+    host.setEditing = [this](bool on) { effects_.setDecorEditing(on); };
+    host.useTheme = [this](const std::string& id) {
+        auto ec = effects_.config();
+        if (ec.manualThemeId == id && ec.masterEnabled) return;
+        ec.manualThemeId = id;
+        ec.masterEnabled = true;
+        effects_.applyConfig(ec, true);
+        controlCenter_.refresh();
+    };
+    host.onClosed = [this] {
+        if (state_ == State::Idle && !controlCenter_.isOpen()) trimWorkingSet();
+    };
+    host.vietnamese = cfg_.language == "vi";
+    decorate_.show(GetModuleHandleW(nullptr), std::move(host), themeId);
 }
 
 void App::loadConfig() {
@@ -1252,6 +1274,10 @@ void App::showTrayMenu(int x, int y) {
         if (state_ == State::Idle || state_ == State::Closing) open();
     };
     host.openControlCenter = [this] { openControlCenter(ui::ControlCenterPage::Home); };
+    host.celebrate = [this] {
+        if (!effects_.masterEnabled()) effects_.setMasterEnabled(true);
+        effects_.triggerCelebration();
+    };
     host.quitApp = [this] { DestroyWindow(overlay_); };
     host.onClosed = [this] {
         if (state_ == State::Idle && !controlCenter_.isOpen()) trimWorkingSet();
@@ -1601,6 +1627,7 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
         WTSUnRegisterSessionNotification(overlay_);
         trayFlyout_.close();
+        decorate_.close();
         controlCenter_.close();
         windowPin_.clearAll();
         focusDimmer_.stop();

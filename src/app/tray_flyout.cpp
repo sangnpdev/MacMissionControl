@@ -25,7 +25,7 @@ constexpr DWORD DWMWA_SYSTEMBACKDROP_TYPE = 38;
 constexpr DWORD kBackdropTransient = 3;  // DWMSBT_TRANSIENTWINDOW (Acrylic)
 constexpr DWORD kCornerRound = 2;
 
-enum FlyoutId { ID_OPEN_MC = 1, ID_TOGGLE_TRAFFIC, ID_TOGGLE_EFFECTS, ID_TOGGLE_DIMMER, ID_OPEN_CC, ID_QUIT };
+enum FlyoutId { ID_OPEN_MC = 1, ID_TOGGLE_TRAFFIC, ID_TOGGLE_EFFECTS, ID_TOGGLE_DIMMER, ID_OPEN_CC, ID_QUIT, ID_CELEBRATE };
 
 D2D1_COLOR_F toCol(const ui::ColorRGBA& c) { return D2D1::ColorF(c.r, c.g, c.b, c.a); }
 D2D1_RECT_F toRc(const Rect& r) { return D2D1::RectF(float(r.x), float(r.y), float(r.right()), float(r.bottom())); }
@@ -59,7 +59,7 @@ void TrayFlyout::showAt(HINSTANCE inst, int anchorX, int anchorY, TrayFlyoutHost
     GetMonitorInfoW(mon, &mi);
     dpi_ = int(GetDpiForSystem());
     width_ = MulDiv(292, dpi_, 96);
-    height_ = MulDiv(288, dpi_, 96);
+    height_ = MulDiv(330, dpi_, 96);
     const int margin = MulDiv(10, dpi_, 96);
 
     int x = anchorX - width_ / 2;
@@ -176,7 +176,9 @@ void TrayFlyout::rebuildItems() {
     items_.push_back({ID_TOGGLE_EFFECTS, {pad, y, cw, px(38.0)}, L"Velora Effects", true, fxOn, false, false});
     y += px(40.0);
     items_.push_back({ID_TOGGLE_DIMMER, {pad, y, cw, px(38.0)}, vi ? L"Làm dịu cửa sổ nền" : L"Focus Dimmer", true, dmOn, false, false});
-    y += px(48.0);
+    y += px(46.0);
+    items_.push_back({ID_CELEBRATE, {pad, y, cw, px(34.0)}, vi ? L"\U0001F389  Ăn mừng!" : L"\U0001F389  Celebrate!", false, false, false, false});
+    y += px(42.0);
 
     const double qW = px(74.0);
     items_.push_back({ID_OPEN_CC, {pad, y, cw - qW - px(8.0), px(34.0)}, vi ? L"Bảng điều khiển..." : L"Control Center...", false, false, false, false});
@@ -281,6 +283,7 @@ LRESULT TrayFlyout::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
             if (it.id == ID_OPEN_MC) { auto fn = host_.openOverview; close(); if (fn) fn(); }
             else if (it.id == ID_OPEN_CC) { auto fn = host_.openControlCenter; close(); if (fn) fn(); }
             else if (it.id == ID_QUIT) { auto fn = host_.quitApp; close(); if (fn) fn(); }
+            else if (it.id == ID_CELEBRATE) { auto fn = host_.celebrate; close(); if (fn) fn(); }
             else if (it.id == ID_TOGGLE_TRAFFIC) {
                 if (host_.setTraffic) host_.setTraffic(!it.checked);
                 rebuildItems();

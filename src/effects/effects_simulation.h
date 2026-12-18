@@ -387,6 +387,17 @@ struct BannerState {
     bool countdown = false;
 };
 
+// A Decorate-mode sticker placed by the user (decor.json), in physical px, ready to draw.
+struct PlacedSticker {
+    SpriteKind sprite = SpriteKind::GiftBox;
+    std::uint8_t variant = 0;
+    std::string customAsset;  // managed texture id, drawn instead of the sprite when set
+    int monitorIndex = 0;
+    double x = 0.0, y = 0.0, size = 0.0, angleRad = 0.0;
+    bool flipX = false;
+    double appear = 1.0;      // pop-in scale (spring, may overshoot a little)
+};
+
 struct EphemeralCursorInput {
     double x = 0.0, y = 0.0;
     bool valid = false;
@@ -415,6 +426,7 @@ struct RenderPacket {
     std::vector<CursorTrailNode> cursorTrail;
     AmbientOverlayState ambient;
     BannerState banner;
+    std::vector<PlacedSticker> stickers;  // filled by the manager, not the simulation
 };
 
 // The window rectangles effects must stay out of for a layering mode (empty for OverWindows): every shown window,

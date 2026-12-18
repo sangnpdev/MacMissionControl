@@ -10,6 +10,7 @@
 #include <thread>
 #include <vector>
 
+#include "effects/decor_model.h"
 #include "effects/effects_renderer.h"
 #include "effects/effects_rules.h"
 #include "effects/effects_simulation.h"
@@ -35,6 +36,13 @@ public:
     void applyConfig(const EffectsConfig& cfg, bool persist = true);
     void setMasterEnabled(bool on);
     bool masterEnabled() const;
+
+    // Decorate mode stickers in %LOCALAPPDATA%\MissionControl\decor.json (atomic write + backup). UI thread.
+    static std::wstring decorPath();
+    DecorDocument decor() const;
+    bool applyDecor(const DecorDocument& doc);  // saves; the overlay picks it up on its next frame
+    // While the editor is open it draws the stickers itself: the overlay leaves them out.
+    void setDecorEditing(bool on) { decorEditing_.store(on); }
 
     // Runtime user actions.
     void clearDeposits();
@@ -65,6 +73,8 @@ private:
     static LRESULT CALLBACK rawInputWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp);
     static double nowMonotonicSec();
     static LocalWallClock localWallClock();
+    bool loadDecor();
+    bool saveDecor(const DecorDocument& doc) const;
 
     HINSTANCE inst_ = nullptr;
     mutable std::mutex mutex_;
@@ -93,6 +103,9 @@ private:
     std::atomic<bool> pendingLeftClick_{false};
     std::atomic<bool> pendingRightClick_{false};
 
+    DecorDocument decor_;                   // guarded by mutex_
+    std::atomic<std::uint64_t> decorRev_{1};
+    std::atomic<bool> decorEditing_{false};
     HANDLE wakeEvent_ = nullptr;
     std::thread worker_;
     WeatherClient weather_;

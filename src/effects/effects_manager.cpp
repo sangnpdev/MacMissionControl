@@ -1,5 +1,6 @@
 #include "effects/effects_manager.h"
 #include "effects/effects_themes.h"
+#include "animation/animation.h"
 
 #include <objbase.h>
 #include <endpointvolume.h>
@@ -76,12 +77,87 @@ void EffectsManager::shutdown() {
     metrics_.activeSummary = "Off";
 }
 
+std::wstring EffectsManager::decorPath() {
+    return log::directory() + L"\\decor.json";
+}
+
+bool EffectsManager::loadDecor() {
+    const std::wstring path = decorPath();
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), L"rb") || !f) return false;
+    std::string text;
+    char buf[4096];
+    for (std::size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;) {
+        text.append(buf, n);
+        if (text.size() > kMaxDecorFileBytes) break;
+    }
+    fclose(f);
+    DecorDocument doc;
+    std::string err;
+    if (!parseDecor(text, doc, err)) {
+        log::write("decor.json ignored: %s", err.c_str());
+        return false;
+    }
+    {
+        std::lock_guard l(mutex_);
+        decor_ = std::move(doc);
+    }
+    decorRev_.fetch_add(1);
+    return true;
+}
+
+bool EffectsManager::saveDecor(const DecorDocument& doc) const {
+    const std::wstring dir = log::directory();
+    CreateDirectoryW(dir.c_str(), nullptr);
+    const std::wstring path = decorPath();
+    const std::wstring tmp = path + L".tmp";
+    const std::string text = serializeDecor(doc);
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, tmp.c_str(), L"wb") || !f) return false;
+    const bool wrote = fwrite(text.data(), 1, text.size(), f) == text.size();
+    fflush(f);
+    fclose(f);
+    if (!wrote) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    CopyFileW(path.c_str(), (path + L".bak").c_str(), FALSE);
+    if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmp.c_str());
+        log::write("decor.json atomic save failed");
+        return false;
+    }
+    return true;
+}
+
+DecorDocument EffectsManager::decor() const {
+    std::lock_guard l(mutex_);
+    return decor_;
+}
+
+bool EffectsManager::applyDecor(const DecorDocument& doc) {
+    {
+        std::lock_guard l(mutex_);
+        decor_ = doc;
+    }
+    decorRev_.fetch_add(1);
+    if (wakeEvent_) SetEvent(wakeEvent_);
+    return saveDecor(doc);
+}
+
 bool EffectsManager::loadConfig() {
+    loadDecor();
     const std::wstring path = configPath();
     FILE* f = nullptr;
     if (_wfopen_s(&f, path.c_str(), L"rb") || !f) {
-        std::lock_guard l(mutex_);
-        config_ = defaultEffectsConfig();
+        {
+            std::lock_guard l(mutex_);
+            config_ = defaultEffectsConfig();
+            const auto now = localWallClock();
+            char date[16];
+            std::snprintf(date, sizeof date, "%04d-%02d-%02d", now.year, now.month, now.day);
+            config_.firstRunDate = date;  // kept in memory; written with the first save
+        }
         return false;
     }
     std::string text;
@@ -413,6 +489,11 @@ void EffectsManager::workerLoop() {
     // E57: the default output's peak meter, opened only while E57 runs. A level, never the sound itself.
     Microsoft::WRL::ComPtr<IAudioMeterInformation> meter;
     double meterRetryAt = 0.0;
+    // Decorate-mode stickers of the theme on screen; they pop in one after another when the theme comes up.
+    DecorDocument decorLocal;
+    std::uint64_t decorSeen = 0;
+    std::string stickerTheme;
+    std::vector<anim::AnimatedValue> stickerAppear;
 
     while (running_.load()) {
         // Pump messages for this thread's overlay HWNDs & RAWINPUT sink.
@@ -590,6 +671,41 @@ void EffectsManager::workerLoop() {
         sim.update(dt, snap, cur, perf);
         RenderPacket pkt = sim.buildRenderPacket(snap);
         pkt.layering = cfg.windowLayering;
+        {
+            const std::uint64_t rev = decorRev_.load();
+            const bool edited = rev != decorSeen;
+            if (edited) {
+                std::lock_guard l(mutex_);
+                decorLocal = decor_;
+                decorSeen = rev;
+            }
+            const std::string theme = !eval.themeId.empty() ? eval.themeId : cfg.manualThemeId;
+            const DecorScene* scene = theme.empty() ? nullptr : findDecorScene(decorLocal, theme);
+            const std::size_t n = scene ? scene->items.size() : 0;
+            if (theme != stickerTheme || stickerAppear.size() != n) {
+                const bool popIn = theme != stickerTheme && !reduceMotion;
+                stickerTheme = theme;
+                stickerAppear.assign(n, anim::AnimatedValue(popIn ? 0.0 : 1.0));
+                if (popIn)
+                    for (std::size_t i = 0; i < n; ++i)
+                        stickerAppear[i].springTo(1.0, now, {420.0, 0.62, 1.0, 0.0}, 0.002, 0.25 + anim::staggerDelay(i, n, 0.06, 0.6));
+            }
+            if (scene && !decorEditing_.load()) {
+                for (std::size_t i = 0; i < n; ++i) {
+                    const DecorItem& it = scene->items[i];
+                    int mi = -1;
+                    for (int m = 0; m < int(snap.monitors.size()); ++m) {
+                        if (!it.monitor.empty() && snap.monitors[m].deviceName == it.monitor) { mi = m; break; }
+                        if (mi < 0 && snap.monitors[m].primary) mi = m;
+                    }
+                    if (mi < 0 || !snap.monitors[mi].enabled) continue;
+                    const auto& mon = snap.monitors[mi];
+                    const PlacedDecor pd = placeDecorItem(it, mon.bounds, mon.dpiScale);
+                    pkt.stickers.push_back({it.sprite, it.variant, it.customAsset, mi, pd.cx, pd.cy, pd.size,
+                                            it.angleDeg * 3.14159265358979323846 / 180.0, it.flipX, stickerAppear[i].value(now)});
+                }
+            }
+        }
         const double tSim1 = nowMonotonicSec();
 
         if (!overlaysShown) {
