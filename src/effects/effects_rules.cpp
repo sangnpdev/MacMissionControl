@@ -1,42 +1,15 @@
 #include "effects/effects_rules.h"
 
+#include "effects/effects_themes.h"
+#include "effects/event_calendar.h"
+
 #include <algorithm>
+#include <cstdlib>
 #include <vector>
 
 namespace mc::effects {
 
 namespace {
-
-struct DateRange {
-    int year, m1, d1, m2, d2;
-};
-
-int dayKey(int m, int d) { return m * 100 + d; }
-
-bool inRange(int year, int month, int day, const DateRange* table, std::size_t n) {
-    const int k = dayKey(month, day);
-    for (std::size_t i = 0; i < n; ++i) {
-        if (table[i].year == year && k >= dayKey(table[i].m1, table[i].d1) && k <= dayKey(table[i].m2, table[i].d2))
-            return true;
-    }
-    return false;
-}
-
-// Verified Gregorian dates for Vietnamese Tet Nguyen Dan (29th/30th Lunar Dec through 5th Lunar Jan) 2024-2036.
-constexpr DateRange kTetDates[] = {
-    {2024, 2, 8, 2, 15},  {2025, 1, 27, 2, 3},  {2026, 2, 15, 2, 22}, {2027, 2, 4, 2, 11},
-    {2028, 1, 24, 1, 31}, {2029, 2, 11, 2, 18}, {2030, 2, 1, 2, 8},   {2031, 1, 21, 1, 28},
-    {2032, 2, 9, 2, 16},  {2033, 1, 29, 2, 5},  {2034, 2, 17, 2, 24}, {2035, 2, 6, 2, 13},
-    {2036, 1, 26, 2, 2},
-};
-
-// Verified Gregorian dates for Vietnamese Mid-Autumn Festival (13th-15th of 8th lunar month) 2024-2036.
-constexpr DateRange kMidAutumnDates[] = {
-    {2024, 9, 15, 9, 18},  {2025, 10, 4, 10, 7}, {2026, 9, 23, 9, 26}, {2027, 9, 13, 9, 16},
-    {2028, 10, 1, 10, 4},  {2029, 9, 20, 9, 23}, {2030, 9, 10, 9, 13}, {2031, 9, 29, 10, 2},
-    {2032, 9, 17, 9, 20},  {2033, 9, 6, 9, 9},   {2034, 9, 25, 9, 28}, {2035, 9, 14, 9, 17},
-    {2036, 10, 2, 10, 5},
-};
 
 bool triggerMatches(const DynamicRule& r, const EffectsConfig& cfg, const RuleContext& ctx) {
     const auto& w = ctx.wall;
@@ -51,7 +24,7 @@ bool triggerMatches(const DynamicRule& r, const EffectsConfig& cfg, const RuleCo
     case RuleTrigger::FestivalHalloween: return w.month == 10 && w.day >= 29 && w.day <= 31;
     case RuleTrigger::FestivalValentine: return w.month == 2 && w.day == 14;
     case RuleTrigger::FestivalNewYear: return w.month == 1 && w.day == 1;
-    case RuleTrigger::UserBirthday: return cfg.birthdayMonth > 0 && w.month == cfg.birthdayMonth && w.day == cfg.birthdayDay;
+    case RuleTrigger::UserBirthday: return cfg.birthdayMonth > 0 && cfg.personalEvents.empty() && w.month == cfg.birthdayMonth && w.day == cfg.birthdayDay;
     case RuleTrigger::WeatherRain: return cfg.weather.enabled && ctx.weatherFresh && (ctx.weather == WeatherCondition::Rain || ctx.weather == WeatherCondition::Storm);
     case RuleTrigger::WeatherSnow: return cfg.weather.enabled && ctx.weatherFresh && ctx.weather == WeatherCondition::Snow;
     case RuleTrigger::ExplicitTaskDone: return ctx.explicitTaskCompleted;
@@ -62,11 +35,18 @@ bool triggerMatches(const DynamicRule& r, const EffectsConfig& cfg, const RuleCo
 }  // namespace
 
 bool isVietnameseTetWindow(int year, int month, int day) {
-    return inRange(year, month, day, kTetDates, sizeof(kTetDates) / sizeof(kTetDates[0]));
+    // Lunar 29/12 through 6/1: the window of the old 2024-2036 table, now for every year 1900-2199.
+    static constexpr DateRule kTet{DateRuleKind::Lunar, 1, 1, 0, 1, 2, 5};
+    return isActiveOn(kTet, {year, month, day});
 }
 
 bool isVietnameseMidAutumnWindow(int year, int month, int day) {
-    return inRange(year, month, day, kMidAutumnDates, sizeof(kMidAutumnDates) / sizeof(kMidAutumnDates[0]));
+    static constexpr DateRule kMidAutumn{DateRuleKind::Lunar, 8, 15, 0, 1, 2, 1};
+    return isActiveOn(kMidAutumn, {year, month, day});
+}
+
+long long localSeconds(const LocalWallClock& w) {
+    return daysFromCivil({w.year, w.month, w.day}) * 86400LL + w.hour * 3600LL + w.minute * 60LL + w.second;
 }
 
 std::string formatSuppressionReason(std::uint32_t mask) {
@@ -110,16 +90,96 @@ RuleEvaluation DynamicRuleEngine::evaluate(const EffectsConfig& cfg, const RuleC
         return ev;
     }
 
-    // Sort enabled rules by priority descending, tie-break by stable rule ID ascending (DYN-02).
-    std::vector<const DynamicRule*> candidates;
-    candidates.reserve(cfg.rules.size());
+    // Candidates: personal and calendar themes, then the user's rules, by priority (themes first on a tie), then id.
+    struct Candidate {
+        int priority;
+        std::string id;
+        const ThemeDescriptor* theme = nullptr;
+        const DynamicRule* rule = nullptr;
+        std::string banner;
+        long long target = -1;
+    };
+    std::vector<Candidate> cands;
+    const auto& w = ctx.wall;
+    const SolarDate today{w.year, w.month, w.day};
+    auto addTheme = [&](const ThemeDescriptor* t, int priority, std::string banner = {}, long long target = -1) {
+        if (t) cands.push_back({priority, t->id, t, nullptr, std::move(banner), target});
+    };
+
+    for (const auto& e : cfg.personalEvents) {
+        if (!personalEventActive(e, w)) continue;
+        const ThemeDescriptor* t = themeById(personalEventThemeId(e));
+        long long target = -1;
+        if (e.kind == PersonalEventKind::Countdown) {
+            const long long now = localSeconds(w);
+            const int year = e.year != 0 ? e.year : w.year;
+            SolarDate d = clampToMonth(year, e.month, e.day);
+            target = localSeconds({d.year, d.month, d.day, e.hour, e.minute, 0});
+            if (e.year == 0 && target + 3600 < now) {
+                d = clampToMonth(year + 1, e.month, e.day);
+                target = localSeconds({d.year, d.month, d.day, e.hour, e.minute, 0});
+            }
+        }
+        addTheme(t, 95, e.label, target);
+    }
+    if (cfg.firstRunDate.size() == 10) {
+        const int fy = std::atoi(cfg.firstRunDate.substr(0, 4).c_str());
+        const int fm = std::atoi(cfg.firstRunDate.substr(5, 2).c_str());
+        const int fd = std::atoi(cfg.firstRunDate.substr(8, 2).c_str());
+        const SolarDate d = clampToMonth(w.year, fm, fd);
+        if (fy > 0 && w.year > fy && d.month == w.month && d.day == w.day) {
+            const int years = w.year - fy;
+            addTheme(themeById("me-first-launch"), 94,
+                     years == 1 ? std::string() : "Tr\xC3\xB2n " + std::to_string(years) + " n\xC4\x83m c\xC3\xB9ng Velora");
+        }
+    }
+    if (cfg.morningGreeting && ctx.morningGreetingDue) addTheme(themeById("me-morning"), 96);
+    if (cfg.bedtimeHour >= 0) {
+        const int b = cfg.bedtimeHour;
+        const bool night = b >= 5 ? (w.hour >= b || w.hour < 5) : (w.hour >= b && w.hour < 5);
+        if (night) addTheme(themeById("weather-midnight"), 60);
+    }
+
+    const int dayKey = w.year * 10000 + w.month * 100 + w.day;
+    if (dayKey != cachedDayKey_) {
+        cachedDayKey_ = dayKey;
+        dayThemes_.clear();
+        const auto& cat = themeCatalog();
+        for (std::size_t i = 0; i < cat.size(); ++i)
+            for (const auto& r : cat[i].when)
+                if (isActiveOn(r, today)) { dayThemes_.push_back(int(i)); break; }
+    }
+    for (int i : dayThemes_) {
+        const ThemeDescriptor& t = themeCatalog()[std::size_t(i)];
+        if (!themeAutoEnabled(cfg, t) || !themeDateActive(t, w)) continue;
+        long long target = -1;
+        for (const auto& l : t.layers)
+            if (l.effectId == EffectId::E55_TextBanner && l.params.style == std::uint8_t(BannerStyle::Countdown))
+                for (const auto& r : t.when)
+                    if (const auto win = nextWindow(r, today)) target = localSeconds({win->anchor.year, win->anchor.month, win->anchor.day, 0, 0, 0});
+        addTheme(&t, t.priority, {}, target);
+    }
+
     for (const auto& r : cfg.rules)
-        if (r.enabled) candidates.push_back(&r);
-    std::sort(candidates.begin(), candidates.end(), [](const DynamicRule* a, const DynamicRule* b) {
-        return a->priority != b->priority ? a->priority > b->priority : a->id < b->id;
+        if (r.enabled) cands.push_back({r.priority, r.id, nullptr, &r, {}, -1});
+    std::stable_sort(cands.begin(), cands.end(), [](const Candidate& a, const Candidate& b) {
+        if (a.priority != b.priority) return a.priority > b.priority;
+        if ((a.theme != nullptr) != (b.theme != nullptr)) return a.theme != nullptr;
+        return a.id < b.id;
     });
 
-    for (const DynamicRule* r : candidates) {
+    for (const Candidate& c : cands) {
+        if (c.theme) {
+            ev.ruleMatched = true;
+            ev.themeId = c.theme->id;
+            ev.matchedRuleId = "theme:" + ev.themeId;
+            ev.matchedRuleName = c.theme->nameEn;
+            ev.bannerText = c.banner.empty() ? std::string(c.theme->greetingVi) : c.banner;
+            ev.countdownTargetSec = c.target;
+            ev.statusReason = std::string("Theme: ") + c.theme->nameEn;
+            return ev;
+        }
+        const DynamicRule* r = c.rule;
         if (!triggerMatches(*r, cfg, ctx)) continue;
         // Cooldown uses monotonic active time only (never wall clock jumps).
         if (r->trigger == RuleTrigger::ExplicitTaskDone) {

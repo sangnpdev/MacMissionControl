@@ -31,7 +31,11 @@ inline constexpr double kHardMaxSnowDepthDip = 32.0;
 inline constexpr int kHardMaxSnowballsGlobal = 24;
 inline constexpr int kHardMaxWaterRipplesGlobal = 96;
 
-inline constexpr int kEffectsSchemaVersion = 1;
+// 2: style/shootingRatio params, themes, personal events (v1 files still load; the first v2 save keeps a v1 backup).
+inline constexpr int kEffectsSchemaVersion = 2;
+inline constexpr std::size_t kMaxPersonalEvents = 32;
+inline constexpr std::size_t kMaxPersonalLabelBytes = 64;
+inline constexpr std::size_t kMaxThemeOverrides = 128;
 
 // Frame caps the user can pick. Each matches a common refresh rate, so the display paces it where the monitor allows.
 inline constexpr bool isSupportedFpsCap(int fps) {
@@ -91,9 +95,52 @@ enum class EffectId : std::uint8_t {
     E43_ClickRipple = 43,
     E44_ParticleAttraction = 44,
     E45_CursorSpotlight = 45,
+    // Event Themes building blocks (E46-E56, docs/docs-effects/26-EVENT-THEMES.md). `EffectParams::style` picks the
+    // material set; every style has its own sprites and motion profile.
+    E46_Fireworks = 46,
+    E47_SkyLanterns = 47,
+    E48_WaterLanterns = 48,
+    E49_ThemedDrift = 49,
+    E50_Flyers = 50,
+    E51_LedgeDecor = 51,
+    E52_Walkers = 52,
+    E53_SkyBackdrop = 53,
+    E54_ScreenAtmosphere = 54,
+    E55_TextBanner = 55,
+    E56_QuantumLinks = 56,
+    E57_MusicPulse = 57,
 };
 
-inline constexpr std::size_t kEffectCount = 45;
+inline constexpr std::size_t kEffectCount = 57;
+
+// Styles of the E46-E57 building blocks (and of E20). The value is stored in EffectParams::style.
+enum class FireworkStyle : std::uint8_t { Classic, Gold, Peony, Count };
+enum class SkyLanternStyle : std::uint8_t { Paper, Star, Count };
+enum class WaterLanternStyle : std::uint8_t { Lotus, Candle, Count };
+enum class DriftStyle : std::uint8_t {
+    LuckyEnvelope, LotusPetal, BambooLeaf, Clover, GoldCoin, GoldStar, WhiteFeather, TulipPetal, MarigoldPetal,
+    Candy, PaperLetter, CrystalHeart, GlowSpore, WhiteChocolate, GraduationCap, PixelCoin, Count
+};
+enum class FlyerStyle : std::uint8_t {
+    Dove, PaperPlane, Bat, Ghost, LacBird, ReindeerSleigh, GoldenCarp, Jellyfish, SkyWhale, Count
+};
+enum class DecorStyle : std::uint8_t {
+    VietnamFlag, WishStrips, DiyaLamp, Candle, MarigoldGarland, EasterEgg, Sprout, CrystalCluster, Pumpkin, Count
+};
+enum class WalkerStyle : std::uint8_t { Rabbit, PixelCritter, DragonBoat, Count };
+enum class BackdropStyle : std::uint8_t {
+    FullMoon, BloodMoon, SolarEclipse, MilkyWay, SolarSystem, BlackHole, BronzeDrum, AncientClouds, GoldenHour, Halo,
+    Count
+};
+enum class AtmosphereStyle : std::uint8_t {
+    TintMist, Scanlines, NeonEdges, PrideRibbon, DataWaves, OceanShimmer, Glitch, Count
+};
+enum class BannerStyle : std::uint8_t { Countdown, Greeting, Count };
+enum class DigitalRainStyle : std::uint8_t { Classic, Terminal, Count };
+enum class RainStyle : std::uint8_t { Classic, LiquidGlass, Count };  // E07: LiquidGlass = beads on glass, no streaks
+
+// Number of styles an effect offers (1 for effects without a style choice).
+int styleCountOf(EffectId id);
 
 enum class EffectCategory : std::uint8_t {
     Seasonal,
@@ -144,6 +191,8 @@ struct EffectParams {
     bool taskbarAccumulation = true;
     bool cursorInteraction = true;
     bool flashOptIn = false;         // E10 thunderstorm lightning flashes: OFF by default (M-11)
+    std::uint8_t style = 0;          // [0, styleCountOf(effect)) material set of E20 and E46-E57
+    double shootingRatio = 0.04;     // [0.0, 0.5] share of shooting stars in E14 Stardust
     std::string customTextureId;     // Managed content ID only (never raw filesystem path)
 
     bool operator==(const EffectParams&) const = default;
@@ -226,6 +275,28 @@ struct WeatherConfig {
     bool operator==(const WeatherConfig&) const = default;
 };
 
+// A date the user cares about (26-EVENT-THEMES.md, personal events). Stored only in the local effects.json; the
+// label is never logged or sent anywhere.
+enum class PersonalEventKind : std::uint8_t { Birthday, Anniversary, Graduation, Countdown, Surprise };
+
+struct PersonalEvent {
+    std::string id;
+    PersonalEventKind kind = PersonalEventKind::Birthday;
+    int month = 1, day = 1;
+    int year = 0;              // 0 = every year
+    int hour = 0, minute = 0;  // Countdown only: the moment it counts down to
+    std::string themeId;       // empty = the kind's own theme
+    std::string label;         // <= kMaxPersonalLabelBytes UTF-8 bytes
+    bool enabled = true;
+    bool operator==(const PersonalEvent&) const = default;
+};
+
+struct ThemeAutoOverride {
+    std::string themeId;
+    bool autoOn = true;
+    bool operator==(const ThemeAutoOverride&) const = default;
+};
+
 // Where effects draw relative to app windows: over everything (default), behind every window, or behind only the
 // window in focus (the one being worked in stays clear; the rest of the desktop keeps its weather).
 enum class WindowLayering : std::uint8_t { OverWindows, BehindWindows, BehindFocused };
@@ -260,6 +331,14 @@ struct EffectsConfig {
     int birthdayDay = 0;            // 1..31
     std::vector<DynamicRule> rules;
     WeatherConfig weather;
+
+    // Event themes: a theme picked by hand (empty = none), per-theme calendar switch overrides, personal dates.
+    std::string manualThemeId;
+    std::vector<ThemeAutoOverride> themeAuto;
+    std::vector<PersonalEvent> personalEvents;
+    std::string firstRunDate;       // "YYYY-MM-DD", written once on the first run with schema 2
+    int bedtimeHour = -1;           // -1 off, else 0..23: the Midnight theme from this hour until 05:00
+    bool morningGreeting = false;   // "Good morning" banner the first time the screen is unlocked after 05:00
 
     // User-authored presets (Effect Studio)
     std::vector<EffectsPreset> userPresets;
@@ -327,5 +406,11 @@ std::string serializePresetJson(const EffectsPreset& preset);
 
 // Safe managed texture ID validator (rejects path traversal, slashes, absolute paths).
 bool isSafeManagedAssetId(std::string_view id);
+
+// Cuts UTF-8 text to at most maxBytes without splitting a character; drops control characters.
+std::string clampUtf8(std::string_view text, std::size_t maxBytes);
+
+// Valid month/day pair (29 Feb allowed: it shows on 28 Feb in other years).
+bool isValidMonthDay(int month, int day);
 
 }  // namespace mc::effects

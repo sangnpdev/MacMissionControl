@@ -59,7 +59,7 @@ SpriteRun::SpriteRun(ID2D1DeviceContext* dc, EffectAssets& assets) : dc_(dc), as
 }
 
 void SpriteRun::draw(ID2D1Bitmap1* bmp, float x, float y, float size, float angleRad, float opacity, float flipX,
-                     float flatY, float shade) {
+                     float flatY, float shade, std::uint32_t tintRgb) {
     D2D1_RECT_U src;
     if (!batch_ || !bmp || !assets_.atlasRect(bmp, src)) {
         flush();
@@ -73,7 +73,8 @@ void SpriteRun::draw(ID2D1Bitmap1* bmp, float x, float y, float size, float angl
     // White with the opacity, as DrawBitmap's opacity: the sprite's premultiplied pixels times opacity.
     // The shade tints the sprite's colour (multiplied in), leaving its coverage alone.
     const float k = std::clamp(shade, 0.f, 1.f);
-    color_.push_back(D2D1::ColorF(k, k, k, std::clamp(opacity, 0.f, 1.f)));
+    color_.push_back(D2D1::ColorF(k * float((tintRgb >> 16) & 0xFF) / 255.f, k * float((tintRgb >> 8) & 0xFF) / 255.f,
+                                  k * float(tintRgb & 0xFF) / 255.f, std::clamp(opacity, 0.f, 1.f)));
     xf_.push_back(spriteTransform(x, y, angleRad, flipX, flatY));
 }
 

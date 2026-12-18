@@ -318,7 +318,19 @@ const std::pair<const wchar_t*, const wchar_t*> kEffectTextVi[] = {
     {L"Vệt con trỏ", L"Dải sáng và lấp lánh mờ dần theo con trỏ, chỉ giữ tạm trong bộ nhớ (không lưu)."},
     {L"Gợn sóng khi bấm", L"Vòng sóng trong mờ lan ra tại vị trí bấm chuột (không lưu lịch sử, không chặn chuột)."},
     {L"Hút/đẩy hạt", L"Trường hút hoặc đẩy quanh con trỏ tác động lên các hạt đang rơi."},
-    {L"Đèn chiếu con trỏ", L"Vùng sáng dịu quanh con trỏ và làm tối nhẹ phần còn lại, dùng khi trình chiếu."}
+    {L"Đèn chiếu con trỏ", L"Vùng sáng dịu quanh con trỏ và làm tối nhẹ phần còn lại, dùng khi trình chiếu."},
+    {L"Pháo hoa", L"Pháo bay lên rồi nở thành chùm sáng mềm, tắt dần chậm; tối đa 3 lần nổ mỗi giây, không bao giờ chớp cả màn hình."},
+    {L"Đèn trời", L"Đèn lồng giấy hoặc đèn ông sao bay lên chậm, đung đưa nhẹ, tỏa ánh ấm rồi mờ dần trên cao."},
+    {L"Hoa đăng", L"Đèn hoa sen và đèn nến trôi trên dải nước êm dọc đáy màn hình."},
+    {L"Vật rơi theo chủ đề", L"Lì xì, cánh sen, lá tre, cỏ bốn lá, đồng xu, lông vũ… mỗi loại một độ nặng và cách bay riêng, đọng trên mép cửa sổ."},
+    {L"Vật bay ngang", L"Bồ câu, máy bay giấy, dơi, ma nhỏ, chim Lạc, xe tuần lộc, cá chép vàng, sứa hay cá voi bay ngang màn hình."},
+    {L"Trang trí mép cửa sổ", L"Cờ, dải điều ước, đèn dầu, nến, vòng hoa, trứng màu, mầm cây và pha lê đứng trên mép trên của cửa sổ."},
+    {L"Sinh vật đi dạo", L"Thỏ, sinh vật pixel hay thuyền rồng di chuyển dọc mép cửa sổ và mặt nước."},
+    {L"Thiên thể", L"Trăng tròn, trăng máu, nhật thực, dải ngân hà, hành tinh quay, hố đen, hoa văn trống đồng, mây cổ, hoàng hôn hay hào quang."},
+    {L"Lớp không khí", L"Sương màu mờ, vệt quét VHS, viền neon, dải cầu vồng, sóng dữ liệu hay ánh nước; không bao giờ sáng quá 15 %."},
+    {L"Lời chúc", L"Đếm ngược hoặc lời chúc dịu ở mép trên màn hình, vẽ từ chữ đã dựng sẵn."},
+    {L"Liên kết lượng tử", L"Hạt năng lượng trôi, nối với nhau bằng sợi sáng mờ khi lại gần."},
+    {L"Theo nhạc", L"Hạt sáng phồng lên theo độ lớn của âm thanh đang phát, đọc từ đồng hồ mức âm của hệ thống (không ghi âm)."}
 };
 
 std::wstring effectName(const effects::EffectDescriptor& d, bool vi) {

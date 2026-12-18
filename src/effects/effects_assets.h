@@ -9,6 +9,7 @@
 
 #include <array>
 #include <map>
+#include <vector>
 #include <string>
 #include <unordered_map>
 
@@ -66,6 +67,7 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> makePenguin();
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> makeSnowman();
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> makeGlowOrb();
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> makeThemed(SpriteKind k, int variant);
     void buildAtlas();
 
     Microsoft::WRL::ComPtr<ID2D1Device> d2d_;
@@ -84,6 +86,8 @@ private:
     std::array<Microsoft::WRL::ComPtr<ID2D1Bitmap1>, 2> butterfly_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> heart_, bubble_, tetLantern_, starLantern_, pumpkin_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> petCat_, petDog_, penguin_, snowman_, glowOrb_;
+    // Event Themes sprites (SpriteKind::LuckyEnvelope and later), indexed by kind then variant.
+    std::array<std::vector<Microsoft::WRL::ComPtr<ID2D1Bitmap1>>, kSpriteKindCount> themed_;
     std::map<std::string, Microsoft::WRL::ComPtr<ID2D1Bitmap1>> customCache_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> atlas_;
     std::unordered_map<const ID2D1Bitmap1*, D2D1_RECT_U> atlasRects_;

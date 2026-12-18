@@ -27,8 +27,9 @@ public:
     ~SpriteRun() { flush(); }
     // flipX scales the sprite's own x axis (negative mirrors it: the back of a tumbling petal); flatY squashes it
     // vertically after the rotation (a petal lying on a ledge); shade darkens it (a face turned from the light).
+    // tintRgb multiplies the sprite's colour (white keeps it): one white glow orb serves every coloured spark.
     void draw(ID2D1Bitmap1* sprite, float x, float y, float size, float angleRad, float opacity, float flipX = 1.f,
-              float flatY = 1.f, float shade = 1.f);
+              float flatY = 1.f, float shade = 1.f, std::uint32_t tintRgb = 0xFFFFFF);
     void flush();  // before drawing anything else
 
 private:

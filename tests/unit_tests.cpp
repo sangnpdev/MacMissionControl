@@ -9,6 +9,8 @@
 #include "config/json.h"
 #include "desktop/desktop_state.h"
 #include "effects/effects_collision.h"
+#include "effects/effects_themes.h"
+#include "effects/event_calendar.h"
 #include "effects/effects_rules.h"
 #include "effects/effects_simulation.h"
 #include "effects/effects_types.h"
@@ -1439,10 +1441,12 @@ TEST(desktop_switch_steps) {
 
 // ---------- Velora Effects pure tests (catalog, validation, collision, physics, accumulation, rules) ----------
 
-TEST(effects_catalog_has_all_45_ids_and_defaults) {
+TEST(effects_catalog_has_all_ids_and_defaults) {
     using namespace mc::effects;
     const auto& cat = effectCatalog();
-    CHECK(cat.size() == 45);
+    CHECK(cat.size() == kEffectCount);
+    CHECK(kEffectCount == 57);
+    for (std::size_t i = 0; i < cat.size(); ++i) CHECK(int(cat[i].id) == int(i) + 1);  // descriptorOf indexes by id
     CHECK(descriptorOf(EffectId::E01_WinterSnow).priority == EffectPriority::P0);
     CHECK(descriptorOf(EffectId::E02_GoldenMai).priority == EffectPriority::P0);
     CHECK(descriptorOf(EffectId::E03_PeachBlossom).priority == EffectPriority::P0);
@@ -1450,7 +1454,7 @@ TEST(effects_catalog_has_all_45_ids_and_defaults) {
     CHECK(descriptorOf(EffectId::E10_Thunderstorm).defaults.flashOptIn == false);  // M-11
     CHECK(descriptorOf(EffectId::E38_ElasticWindow).priority == EffectPriority::POC);
     CHECK(descriptorOf(EffectId::E41_WorkspaceTransition).priority == EffectPriority::POC);
-    for (int i = 1; i <= 45; ++i) {
+    for (int i = 1; i <= int(kEffectCount); ++i) {
         const auto id = EffectId(i);
         const auto parsed = parseEffectId(effectCode(id));
         CHECK(parsed.has_value() && *parsed == id);
@@ -1499,6 +1503,51 @@ TEST(effects_config_and_preset_validation_security) {
     {
         EffectsConfig bad;
         CHECK(!parseEffectsConfigJson(R"({"schemaVersion":1,"windowLayering":"sideways"})", bad).empty());
+    }
+
+    // Schema 2: event-theme fields round-trip; a version 1 file still loads and its birthday becomes a personal event.
+    {
+        EffectsConfig v2 = cfg;
+        v2.manualThemeId = "int-christmas";
+        v2.themeAuto = {{"int-halloween", false}, {"vn-tet", true}};
+        PersonalEvent ev;
+        ev.id = "ev1";
+        ev.kind = PersonalEventKind::Countdown;
+        ev.month = 2; ev.day = 29; ev.year = 2028; ev.hour = 23; ev.minute = 59;
+        ev.label = "Sinh nh\xE1\xBA\xADt m\xE1\xBA\xB9";
+        v2.personalEvents = {ev};
+        v2.firstRunDate = "2026-12-19";
+        v2.bedtimeHour = 23;
+        v2.morningGreeting = true;
+        v2.layers.push_back({EffectId::E46_Fireworks, true, descriptorOf(EffectId::E46_Fireworks).defaults});
+        v2.layers.back().params.style = 2;
+        v2.layers.back().params.shootingRatio = 0.3;
+        EffectsConfig back;
+        CHECK(parseEffectsConfigJson(serializeEffectsConfigJson(v2), back).empty());
+        CHECK(back == v2);
+
+        EffectsConfig old;
+        CHECK(parseEffectsConfigJson(R"({"schemaVersion":1,"birthdayMonth":5,"birthdayDay":20})", old).empty());
+        CHECK(old.schemaVersion == kEffectsSchemaVersion && old.personalEvents.size() == 1);
+        CHECK(old.personalEvents[0].kind == PersonalEventKind::Birthday && old.personalEvents[0].month == 5 && old.personalEvents[0].day == 20);
+
+        EffectsConfig rej;
+        CHECK(!parseEffectsConfigJson(R"({"schemaVersion":3})", rej).empty());
+        CHECK(!parseEffectsConfigJson(R"({"schemaVersion":2,"bedtimeHour":24})", rej).empty());
+        CHECK(!parseEffectsConfigJson(R"({"schemaVersion":2,"personalEvents":[{"id":"a","month":2,"day":30}]})", rej).empty());
+        CHECK(!parseEffectsConfigJson(R"({"schemaVersion":2,"personalEvents":[{"id":"../x","month":1,"day":1}]})", rej).empty());
+        CHECK(!parseEffectsConfigJson(R"({"schemaVersion":2,"layers":[{"effectId":"E46","params":{"style":3}}]})", rej).empty());
+        CHECK(!parseEffectsConfigJson(R"({"schemaVersion":2,"layers":[{"effectId":"E01","params":{"style":1}}]})", rej).empty());
+        CHECK(parseEffectsConfigJson(R"({"schemaVersion":2,"layers":[{"effectId":"E49","params":{"style":15}}]})", rej).empty());
+        std::string many = R"({"schemaVersion":2,"personalEvents":[)";
+        for (int i = 0; i < int(kMaxPersonalEvents) + 1; ++i)
+            many += std::string(i ? "," : "") + R"({"id":"e)" + std::to_string(i) + R"(","month":1,"day":1})";
+        CHECK(!parseEffectsConfigJson(many + "]}", rej).empty());
+        // Labels: cut at a character boundary, control characters dropped.
+        CHECK(clampUtf8("ab\x01" "c", 64) == "abc");
+        CHECK(clampUtf8("\xE1\xBA\xAD\xE1\xBA\xAD", 4) == "\xE1\xBA\xAD");
+        CHECK(clampUtf8("\xFF\xE1\xBA", 64).empty());
+        CHECK(isValidMonthDay(2, 29) && !isValidMonthDay(4, 31) && !isValidMonthDay(13, 1) && !isValidMonthDay(0, 5));
     }
 
     // Preset JSON roundtrip
@@ -2180,7 +2229,8 @@ TEST(effects_dynamic_rules_calendar_lunar_and_suppression) {
     ctx.wall = {2026, 2, 17, 20, 0};
     ctx.monotonicSec = 100.0;
     auto ev = engine.evaluate(cfg, ctx);
-    CHECK(!ev.suppressed && ev.ruleMatched && ev.automatedEffect == EffectId::E26_VietnameseTet);
+    CHECK(!ev.suppressed && ev.ruleMatched && ev.themeId == "vn-tet");
+    CHECK(isVietnameseTetWindow(2040, 2, 12) && isVietnameseTetWindow(2040, 2, 10) && !isVietnameseTetWindow(2040, 2, 18));
 
     // Master off ALWAYS overrides automation (M-20)
     cfg.masterEnabled = false;
@@ -2207,6 +2257,221 @@ TEST(effects_dynamic_rules_calendar_lunar_and_suppression) {
     ctx.monotonicSec = 105.0;  // within 15 s cooldown
     ev = engine.evaluate(cfg, ctx);
     CHECK(!ev.burstTriggered);
+}
+
+static mc::effects::SolarDate SD(int y, int m, int d) { return {y, m, d}; }
+
+TEST(event_calendar_vietnamese_lunar_and_rules) {
+    using namespace mc::effects;
+    CHECK(lunarToSolarVN({2026, 1, 1}) == SD(2026, 2, 17));
+    CHECK(lunarToSolarVN({2025, 1, 1}) == SD(2025, 1, 29));
+    CHECK(lunarToSolarVN({2027, 1, 1}) == SD(2027, 2, 6));
+    CHECK(lunarToSolarVN({2025, 8, 15}) == SD(2025, 10, 6));
+    CHECK(lunarToSolarVN({2026, 8, 15}) == SD(2026, 9, 25));
+    CHECK(lunarToSolarVN({2040, 1, 1}) == SD(2040, 2, 12));
+    // 2025 (At Ty) has a leap 6th month starting 25 Jul 2025 in the published Vietnamese calendar.
+    CHECK(lunarToSolarVN({2025, 6, 1, true}) == SD(2025, 7, 25));
+    CHECK(!lunarToSolarVN({2026, 6, 1, true}));
+    // Every day 2024-2036 maps to a lunar day and back.
+    int checked = 0;
+    for (SolarDate d{2024, 1, 1}; d.year <= 2036; d = addDays(d, 1)) {
+        const auto l = solarToLunarVN(d);
+        CHECK(l.has_value());
+        if (l) CHECK(lunarToSolarVN(*l) == d);
+        ++checked;
+    }
+    CHECK(checked > 4700);
+    // Tet day 1 for 2024-2036. The old hard-coded table copied China's dates (UTC+8); in 2030 the new moon falls at
+    // 23:07 Hanoi time on 2 Feb, so Vietnam's Tet is 2 Feb 2030 (baolamdong.vn, lich am 02/02/2030) while China's is 3 Feb.
+    constexpr SolarDate kTetDay1[] = {{2024, 2, 10}, {2025, 1, 29}, {2026, 2, 17}, {2027, 2, 6},  {2028, 1, 26},
+                                      {2029, 2, 13}, {2030, 2, 2},  {2031, 1, 23}, {2032, 2, 11}, {2033, 1, 31},
+                                      {2034, 2, 19}, {2035, 2, 8},  {2036, 1, 28}};
+    for (const auto& d : kTetDay1) CHECK(lunarToSolarVN({d.year, 1, 1}) == d);
+    // Mid-Autumn 15/8 (UTC+7). 2034 is one day before China's date for the same reason as Tet 2030.
+    constexpr SolarDate kMid[] = {{2024, 9, 17}, {2025, 10, 6}, {2026, 9, 25}, {2027, 9, 15}, {2028, 10, 3},
+                                  {2029, 9, 22}, {2030, 9, 12}, {2031, 10, 1}, {2032, 9, 19}, {2033, 9, 8},
+                                  {2034, 9, 26}, {2035, 9, 16}, {2036, 10, 4}};
+    for (const auto& d : kMid) CHECK(lunarToSolarVN({d.year, 8, 15}) == d);
+
+    CHECK(easterSunday(2025) == SD(2025, 4, 20));
+    CHECK(easterSunday(2026) == SD(2026, 4, 5));
+    CHECK(easterSunday(2027) == SD(2027, 3, 28));
+    CHECK(weekdayOf({2026, 12, 19}) == 6);  // a Saturday
+    DateRule thanks{DateRuleKind::NthWeekday, 11, 1, 4, 4};
+    CHECK(isActiveOn(thanks, {2026, 11, 26}) && !isActiveOn(thanks, {2026, 11, 19}));
+    DateRule lastMon{DateRuleKind::NthWeekday, 5, 1, 1, -1};
+    CHECK(isActiveOn(lastMon, {2026, 5, 25}) && !isActiveOn(lastMon, {2026, 5, 18}));
+    DateRule tet{DateRuleKind::Lunar, 1, 1, 0, 1, 2, 5};
+    CHECK(isActiveOn(tet, {2026, 2, 15}) && isActiveOn(tet, {2026, 2, 22}) && !isActiveOn(tet, {2026, 2, 23}));
+    CHECK(!isActiveOn(tet, {2026, 2, 14}));
+    CHECK(clampToMonth(2027, 2, 29) == SD(2027, 2, 28));
+    CHECK(clampToMonth(2028, 2, 29) == SD(2028, 2, 29));
+    CHECK(!solarToLunarVN({2300, 1, 1}));
+    CHECK(nextOccurrence(tet, {2026, 3, 1}) == SD(2027, 2, 6));
+    CHECK(nextOccurrence(tet, {2026, 2, 20}) == SD(2026, 2, 17));  // still inside this year's window
+    // Kitchen Gods L(23/12) of lunar 2025 falls in Gregorian 2026: a window across the year boundary.
+    DateRule ongTao{DateRuleKind::Lunar, 12, 23};
+    CHECK(isActiveOn(ongTao, {2026, 2, 10}));
+    DateRule xmas{DateRuleKind::Fixed, 12, 25, 0, 1, 1, 1};
+    CHECK(isActiveOn(xmas, {2026, 12, 24}) && isActiveOn(xmas, {2026, 12, 26}) && !isActiveOn(xmas, {2026, 12, 27}));
+    DateRule ny{DateRuleKind::Fixed, 1, 1, 0, 1, 1, 0};
+    CHECK(isActiveOn(ny, {2026, 12, 31}) && isActiveOn(ny, {2027, 1, 1}));
+    CHECK(nextOccurrence(ny, {2026, 12, 31}) == SD(2027, 1, 1));
+    constexpr SolarDate tbl[] = {{2026, 11, 8}};
+    DateRule diwali{DateRuleKind::Table, 1, 1, 0, 1, 2, 2, tbl, 1};
+    CHECK(isActiveOn(diwali, {2026, 11, 6}) && !isActiveOn(diwali, {2026, 11, 11}) && !nextOccurrence(diwali, {2027, 1, 1}));
+}
+
+TEST(effects_themes_catalog_and_resolution) {
+    using namespace mc::effects;
+    const auto& cat = themeCatalog();
+    CHECK(cat.size() >= 70);
+    for (std::size_t i = 0; i < cat.size(); ++i) {
+        const auto& t = cat[i];
+        CHECK(t.layers.size() >= 1 && t.layers.size() <= kMaxPresetLayers);
+        CHECK(std::string(t.nameVi).size() > 0 && std::string(t.nameEn).size() > 0 && std::string(t.emoji).size() > 0);
+        CHECK(isSafeManagedAssetId(t.id));
+        CHECK(!t.stickers.empty());
+        for (std::size_t j = i + 1; j < cat.size(); ++j) CHECK(std::string(t.id) != cat[j].id);
+        EffectsPreset pr;
+        pr.id = t.id;
+        pr.name = t.nameEn;
+        pr.layers = t.layers;
+        CHECK(validatePreset(pr).empty());
+        for (const auto& l : t.layers) CHECK(l.params.style < styleCountOf(l.effectId));
+        CHECK(themeById(t.id) == &t);
+    }
+    CHECK(themeById("nope") == nullptr);
+
+    DynamicRuleEngine engine;
+    EffectsConfig cfg = defaultEffectsConfig();
+    cfg.masterEnabled = true;
+    cfg.automationEnabled = true;
+    RuleContext ctx;
+    auto at = [&](int y, int m, int d, int h, int mi = 0) {
+        ctx.wall = {y, m, d, h, mi, 0};
+        return engine.evaluate(cfg, ctx);
+    };
+    CHECK(at(2026, 2, 17, 20).themeId == "vn-tet");
+    CHECK(at(2026, 2, 16, 23, 30).themeId == "vn-tet-eve");  // Giao thua: 30 Tet, 23:00
+    CHECK(at(2026, 2, 17, 0, 30).themeId == "vn-tet-eve");
+    CHECK(at(2026, 2, 17, 1).themeId == "vn-tet");
+    CHECK(at(2026, 12, 25, 10).themeId == "int-christmas");
+    CHECK(at(2026, 12, 31, 17).themeId != "vn-new-year");
+    {
+        const auto ev = at(2026, 12, 31, 18);
+        CHECK(ev.themeId == "vn-new-year");
+        CHECK(ev.countdownTargetSec == localSeconds({2027, 1, 1, 0, 0, 0}));
+        CHECK(ev.countdownTargetSec - localSeconds(ctx.wall) == 6 * 3600);
+    }
+    CHECK(at(2026, 9, 25, 12).themeId == "vn-mid-autumn");
+    CHECK(at(2026, 9, 2, 12).themeId == "vn-national-day");
+    CHECK(at(2026, 3, 17, 12).themeId.empty());  // St. Patrick's is off unless the user turns it on
+    cfg.themeAuto.push_back({"int-st-patrick", true});
+    CHECK(at(2026, 3, 17, 12).themeId == "int-st-patrick");
+    cfg.themeAuto.push_back({"int-christmas", false});
+    {
+        const auto ev = at(2026, 12, 25, 10);
+        CHECK(ev.themeId.empty() && ev.automatedEffect == EffectId::E28_Christmas);  // the old Christmas rule
+    }
+    // A birthday on Tet day wins over Tet; its label becomes the banner.
+    PersonalEvent b;
+    b.id = "b1";
+    b.month = 2;
+    b.day = 17;
+    b.label = "Happy birthday, An";
+    cfg.personalEvents.push_back(b);
+    {
+        const auto ev = at(2026, 2, 17, 20);
+        CHECK(ev.themeId == "me-birthday" && ev.bannerText == "Happy birthday, An");
+    }
+    cfg.personalEvents[0].enabled = false;
+    CHECK(at(2026, 2, 17, 20).themeId == "vn-tet");
+    // 29 Feb birthdays show on 28 Feb in common years.
+    cfg.personalEvents[0] = b;
+    cfg.personalEvents[0].month = 2;
+    cfg.personalEvents[0].day = 29;
+    CHECK(at(2027, 2, 28, 9).themeId == "me-birthday");
+    CHECK(at(2028, 2, 28, 9).themeId != "me-birthday");
+    // Countdown: on from 24 h before until 1 h after.
+    PersonalEvent cd;
+    cd.id = "c1";
+    cd.kind = PersonalEventKind::Countdown;
+    cd.year = 2027;
+    cd.month = 6;
+    cd.day = 1;
+    cd.hour = 9;
+    cfg.personalEvents = {cd};
+    CHECK(at(2027, 5, 31, 8).themeId != "me-countdown");
+    {
+        const auto ev = at(2027, 5, 31, 10);
+        CHECK(ev.themeId == "me-countdown" && ev.countdownTargetSec == localSeconds({2027, 6, 1, 9, 0, 0}));
+    }
+    CHECK(at(2027, 6, 1, 9, 59).themeId == "me-countdown");
+    CHECK(at(2027, 6, 1, 10, 0).themeId != "me-countdown");
+    cfg.personalEvents.clear();
+    // First-launch anniversary, bedtime, morning greeting.
+    cfg.firstRunDate = "2026-07-10";
+    CHECK(at(2026, 7, 10, 12).themeId != "me-first-launch");
+    CHECK(at(2027, 7, 10, 12).themeId == "me-first-launch");
+    CHECK(at(2029, 7, 10, 12).bannerText.find("3") != std::string::npos);
+    cfg.bedtimeHour = 23;
+    CHECK(at(2026, 7, 11, 23, 30).themeId == "weather-midnight");
+    CHECK(at(2026, 7, 11, 22).themeId != "weather-midnight");
+    cfg.bedtimeHour = 1;
+    CHECK(at(2026, 7, 11, 2).themeId == "weather-midnight" && at(2026, 7, 11, 23).themeId != "weather-midnight");
+    cfg.morningGreeting = true;
+    ctx.morningGreetingDue = true;
+    CHECK(at(2026, 7, 11, 8).themeId == "me-morning");
+    ctx.morningGreetingDue = false;
+    // Master off and manual override still win.
+    cfg.masterEnabled = false;
+    {
+        const auto ev = at(2026, 2, 17, 20);
+        CHECK(ev.suppressed && ev.themeId.empty());
+    }
+    cfg.masterEnabled = true;
+    cfg.manualOverride = true;
+    CHECK(at(2026, 2, 17, 20).themeId.empty());
+    cfg.manualOverride = false;
+
+    // Next dates for the theme cards.
+    CHECK(themeNextDate(*themeById("vn-tet"), {2026, 12, 19}) == SD(2027, 2, 4));
+    CHECK(themeNextDate(*themeById("int-christmas"), {2026, 12, 25}) == SD(2026, 12, 25));
+    CHECK(!themeNextDate(*themeById("sky-aurora"), {2026, 12, 19}));
+    CHECK(themeNextDate(*themeById("int-easter"), {2027, 1, 1}) == SD(2027, 3, 26));
+    CHECK(themeNextDate(*themeById("int-thanksgiving"), {2026, 1, 1}) == SD(2026, 11, 26));
+}
+
+TEST(effects_compose_theme_layers) {
+    using namespace mc::effects;
+    EffectsConfig cfg = defaultEffectsConfig();
+    RuleEvaluation ev;
+    ev.ruleMatched = true;
+    ev.themeId = "vn-tet";
+    auto out = composeEffectiveLayers(cfg, ev);
+    CHECK(out.size() == themeById("vn-tet")->layers.size());
+    CHECK(out[0].effectId == EffectId::E02_GoldenMai);
+    RuleEvaluation none;
+    cfg.manualThemeId = "sky-aurora";
+    out = composeEffectiveLayers(cfg, none);
+    CHECK(out.size() == 2 && out[0].effectId == EffectId::E15_Aurora && out[1].effectId == EffectId::E14_Stardust);
+    cfg.manualThemeId.clear();
+    out = composeEffectiveLayers(cfg, none);
+    CHECK(out.size() == 1 && out[0].effectId == EffectId::E01_WinterSnow);
+    // Cap: a full theme plus cursor layers stays at kMaxPresetLayers.
+    cfg.cursorLayers = {{EffectId::E42_CursorTrail, true, descriptorOf(EffectId::E42_CursorTrail).defaults},
+                        {EffectId::E43_ClickRipple, true, descriptorOf(EffectId::E43_ClickRipple).defaults}};
+    cfg.layers.clear();
+    for (int i = 0; i < 8; ++i) cfg.layers.push_back({EffectId::E01_WinterSnow, true, descriptorOf(EffectId::E01_WinterSnow).defaults});
+    CHECK(composeEffectiveLayers(cfg, none).size() == kMaxPresetLayers);
+    // A rule's single effect still works when no theme matched.
+    RuleEvaluation rule;
+    rule.ruleMatched = true;
+    rule.automatedEffect = EffectId::E13_Fireflies;
+    cfg.cursorLayers.clear();
+    out = composeEffectiveLayers(cfg, rule);
+    CHECK(out.size() == 1 && out[0].effectId == EffectId::E13_Fireflies);
 }
 
 TEST(control_center_layout_and_feel_presets) {

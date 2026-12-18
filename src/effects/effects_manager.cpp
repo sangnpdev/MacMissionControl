@@ -1,4 +1,5 @@
 #include "effects/effects_manager.h"
+#include "effects/effects_themes.h"
 
 #include <objbase.h>
 
@@ -33,7 +34,7 @@ double EffectsManager::nowMonotonicSec() {
 LocalWallClock EffectsManager::localWallClock() {
     SYSTEMTIME st{};
     GetLocalTime(&st);
-    return {int(st.wYear), int(st.wMonth), int(st.wDay), int(st.wHour), int(st.wMinute)};
+    return {int(st.wYear), int(st.wMonth), int(st.wDay), int(st.wHour), int(st.wMinute), int(st.wSecond)};
 }
 
 std::wstring EffectsManager::configPath() {
@@ -98,9 +99,27 @@ bool EffectsManager::loadConfig() {
         metrics_.lastError = errs.front();
         return false;
     }
-    std::lock_guard l(mutex_);
-    config_ = std::move(parsed);
-    log::write("effects: loaded %ls (master=%d, layers=%zu)", path.c_str(), int(config_.masterEnabled), config_.layers.size());
+    // A version 1 file is kept once as effects.v1.json.bak before the first version 2 write replaces it.
+    const auto sv = text.find("\"schemaVersion\"");
+    if (sv != std::string::npos) {
+        const auto digit = text.find_first_not_of(" \t\r\n:", sv + 15);
+        if (digit != std::string::npos && text[digit] == '1' && (digit + 1 >= text.size() || text[digit + 1] < '0' || text[digit + 1] > '9'))
+            CopyFileW(path.c_str(), (log::directory() + L"\\effects.v1.json.bak").c_str(), TRUE);
+    }
+    bool stampFirstRun = false;
+    {
+        std::lock_guard l(mutex_);
+        config_ = std::move(parsed);
+        if (config_.firstRunDate.empty()) {
+            const auto now = localWallClock();
+            char date[16];
+            std::snprintf(date, sizeof date, "%04d-%02d-%02d", now.year, now.month, now.day);
+            config_.firstRunDate = date;
+            stampFirstRun = true;
+        }
+        log::write("effects: loaded %ls (master=%d, layers=%zu)", path.c_str(), int(config_.masterEnabled), config_.layers.size());
+    }
+    if (stampFirstRun) saveConfig();
     return true;
 }
 
@@ -337,22 +356,6 @@ void EffectsManager::updateRawMouseSink(HWND msgWnd, bool wantClickSignal) {
     rid.dwFlags = wantClickSignal ? RIDEV_INPUTSINK : RIDEV_REMOVE;
     rid.hwndTarget = wantClickSignal ? msgWnd : nullptr;
     RegisterRawInputDevices(&rid, 1, sizeof rid);
-}
-
-std::vector<EffectLayerConfig> EffectsManager::composeEffectiveLayers(const EffectsConfig& cfg, const RuleEvaluation& eval) const {
-    std::vector<EffectLayerConfig> out;
-    if (eval.ruleMatched && eval.automatedEffect) {
-        EffectLayerConfig autoLayer;
-        autoLayer.effectId = *eval.automatedEffect;
-        autoLayer.enabled = true;
-        autoLayer.params = descriptorOf(*eval.automatedEffect).defaults;
-        out.push_back(std::move(autoLayer));
-    } else {
-        for (const auto& l : cfg.layers) if (l.enabled) out.push_back(l);
-    }
-    for (const auto& l : cfg.motionLayers) if (l.enabled && out.size() < kMaxPresetLayers) out.push_back(l);
-    for (const auto& l : cfg.cursorLayers) if (l.enabled && out.size() < kMaxPresetLayers) out.push_back(l);
-    return out;
 }
 
 void EffectsManager::workerLoop() {

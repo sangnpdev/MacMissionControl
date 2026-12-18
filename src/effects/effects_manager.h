@@ -61,7 +61,6 @@ private:
     void stopWorker();
     void workerLoop();
     void updateRawMouseSink(HWND msgWnd, bool wantClickSignal);
-    std::vector<EffectLayerConfig> composeEffectiveLayers(const EffectsConfig& cfg, const RuleEvaluation& eval) const;
 
     static LRESULT CALLBACK rawInputWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp);
     static double nowMonotonicSec();

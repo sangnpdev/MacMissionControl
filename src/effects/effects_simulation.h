@@ -49,7 +49,73 @@ enum class SpriteKind : std::uint8_t {
     StarLantern,
     Pumpkin,
     FestiveLight,
+    // Event Themes (E46-E57) and decor stickers. Painted in effects_sprite_art*.cpp.
+    LuckyEnvelope,
+    LotusPetal,
+    BambooLeaf,
+    Clover,
+    GoldCoin,
+    GoldStar,
+    WhiteFeather,
+    TulipPetal,
+    MarigoldPetal,
+    Candy,          // 3 variants
+    PaperLetter,
+    CrystalHeart,
+    GlowSpore,
+    WhiteChocolate,
+    GraduationCap,
+    PixelCoin,
+    FireworkSpark,  // tinted glow (white glow orb, coloured per particle)
+    SkyLantern,     // 0 paper, 1 star
+    WaterLantern,   // 0 lotus, 1 candle
+    Dove,
+    PaperPlane,
+    Bat,
+    Ghost,
+    LacBird,
+    ReindeerSleigh,
+    GoldenCarp,
+    Jellyfish,
+    SkyWhale,
+    VietnamFlag,
+    WishStrip,      // 3 colours
+    DiyaLamp,
+    Candle,
+    MarigoldGarland,
+    EasterEgg,      // 3 patterns
+    Sprout,
+    CrystalCluster,
+    Rabbit,
+    PixelCritter,   // 3 creatures
+    DragonBoat,
+    Moon,           // 0 golden full moon, 1 blood moon, 2 eclipse corona, 3 moon with the jade rabbit
+    Planet,         // 0..7 Mercury..Neptune
+    BronzeDrum,
+    AncientCloud,
+    Halo,
+    GiftBox,        // 3 colours
+    SantaClaus,
+    ChristmasTree,
+    CandyCane,
+    Bell,
+    Ornament,       // 3 colours
+    Stocking,
+    BanhChung,
+    Mooncake,
+    Rose,
+    BirthdayCake,
+    PartyHat,
+    BalloonSprite,  // 3 colours
+    Firecracker,
+    Kumquat,
+    Count
 };
+
+inline constexpr int kSpriteKindCount = int(SpriteKind::Count);
+
+// Variants painted for a sprite kind (1 for single-image kinds).
+int spriteVariantCount(SpriteKind k);
 
 struct Particle {
     bool active = false;

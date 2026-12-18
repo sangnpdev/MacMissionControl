@@ -93,6 +93,32 @@ std::vector<Rect> visibleRegionRects(const Rect& area, const std::vector<Rect>& 
     return out;
 }
 
+int spriteVariantCount(SpriteKind k) {
+    switch (k) {
+    case SpriteKind::Snowflake:
+    case SpriteKind::GoldenMaiWhole:
+    case SpriteKind::GoldenMaiPetal:
+    case SpriteKind::PeachBlossomWhole:
+    case SpriteKind::PeachBlossomPetal:
+    case SpriteKind::RosePetal:
+    case SpriteKind::Candy:
+    case SpriteKind::WishStrip:
+    case SpriteKind::EasterEgg:
+    case SpriteKind::PixelCritter:
+    case SpriteKind::GiftBox:
+    case SpriteKind::Ornament:
+    case SpriteKind::BalloonSprite: return 3;
+    case SpriteKind::SakuraPetal:
+    case SpriteKind::AutumnLeaf:
+    case SpriteKind::Moon: return 4;
+    case SpriteKind::Butterfly:
+    case SpriteKind::SkyLantern:
+    case SpriteKind::WaterLantern: return 2;
+    case SpriteKind::Planet: return 8;
+    default: return 1;
+    }
+}
+
 // ---------- PerformancePolicy ----------
 
 void PerformancePolicy::configure(QualityLevel userQuality, int userFpsCap, bool batterySaver) {

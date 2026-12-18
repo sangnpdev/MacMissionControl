@@ -118,6 +118,28 @@ bool parseTrigger(std::string_view s, RuleTrigger& out) {
     return false;
 }
 
+constexpr const char* kPersonalKindNames[] = {"birthday", "anniversary", "graduation", "countdown", "surprise"};
+
+const char* personalKindToStr(PersonalEventKind k) {
+    const auto i = std::size_t(k);
+    return i < std::size(kPersonalKindNames) ? kPersonalKindNames[i] : "birthday";
+}
+
+bool parsePersonalKind(std::string_view s, PersonalEventKind& out) {
+    for (std::size_t i = 0; i < std::size(kPersonalKindNames); ++i)
+        if (s == kPersonalKindNames[i]) { out = PersonalEventKind(i); return true; }
+    return false;
+}
+
+bool isIsoDate(std::string_view s) {
+    if (s.size() != 10 || s[4] != '-' || s[7] != '-') return false;
+    for (std::size_t i : {0u, 1u, 2u, 3u, 5u, 6u, 8u, 9u})
+        if (s[i] < '0' || s[i] > '9') return false;
+    const int m = (s[5] - '0') * 10 + (s[6] - '0');
+    const int d = (s[8] - '0') * 10 + (s[9] - '0');
+    return isValidMonthDay(m, d);
+}
+
 bool validFps(int fps) { return isSupportedFpsCap(fps); }
 
 bool isFiniteInRange(double v, double lo, double hi) {
@@ -157,6 +179,8 @@ json::Value paramsToJson(const EffectParams& p) {
     put(o, "cursorInteraction", jBool(p.cursorInteraction));
     put(o, "flashOptIn", jBool(p.flashOptIn));
     if (!p.customTextureId.empty()) put(o, "customTextureId", jStr(p.customTextureId));
+    if (p.style != 0) put(o, "style", jNum(double(p.style)));
+    put(o, "shootingRatio", jNum(p.shootingRatio));
     return o;
 }
 
@@ -189,7 +213,7 @@ void parseParams(const json::Value& o, const std::string& path, EffectParams& ou
         "density", "size", "speed", "windStrength", "windDirection", "gravity", "opacity", "glow",
         "maxDepthDip", "meltRate", "adhesion", "petalRatio", "cursorRadiusDip", "cursorStrength",
         "tintRgb", "collision", "accumulation", "taskbarAccumulation", "cursorInteraction",
-        "flashOptIn", "customTextureId", "fallSpeed"
+        "flashOptIn", "customTextureId", "fallSpeed", "style", "shootingRatio"
     };
     for (const auto& [k, v] : o.object) {
         bool ok = false;
@@ -218,6 +242,12 @@ void parseParams(const json::Value& o, const std::string& path, EffectParams& ou
         else if (k == "petalRatio") num(out.petalRatio, 0.0, 1.0);
         else if (k == "cursorRadiusDip") num(out.cursorRadiusDip, 24.0, 320.0);
         else if (k == "cursorStrength") num(out.cursorStrength, -1.0, 1.0);
+        else if (k == "shootingRatio") num(out.shootingRatio, 0.0, 1.0);
+        else if (k == "style") {
+            if (v.type != json::Value::Type::Number || !isFiniteInRange(v.number, 0.0, 255.0) || v.number != double(int(v.number)))
+                errs.push_back(path + ".style must be an integer 0..255");
+            else out.style = std::uint8_t(v.number);
+        }
         else if (k == "tintRgb") {
             if (v.type != json::Value::Type::Number || !isFiniteInRange(v.number, 0.0, 16777215.0))
                 errs.push_back(path + ".tintRgb must be 0..16777215");
@@ -262,6 +292,7 @@ void parseLayers(const json::Value& arr, const std::string& path, std::vector<Ef
             else layer.enabled = en->boolean;
         }
         if (const auto* pr = elem.find("params")) parseParams(*pr, ep + ".params", layer.params, errs);
+        if (layer.params.style >= styleCountOf(layer.effectId)) errs.push_back(ep + ".params.style out of range for " + idVal->string);
         out.push_back(std::move(layer));
     }
 }
@@ -273,9 +304,9 @@ void parsePresetObj(const json::Value& o, const std::string& path, EffectsPreset
             errs.push_back("unknown key " + path + "." + k);
     }
     if (const auto* sv = o.find("schemaVersion")) {
-        if (sv->type != json::Value::Type::Number || sv->number != double(kEffectsSchemaVersion))
-            errs.push_back(path + ".schemaVersion must be 1");
-        else out.schemaVersion = int(sv->number);
+        // Version 1 presets read as version 2: every field they can hold means the same.
+        if (sv->type != json::Value::Type::Number || (sv->number != 1.0 && sv->number != double(kEffectsSchemaVersion)))
+            errs.push_back(path + ".schemaVersion must be 1 or 2");
     }
     if (const auto* id = o.find("id")) {
         if (id->type != json::Value::Type::String || id->string.empty() || id->string.size() > kMaxStringLen)
@@ -418,8 +449,77 @@ const std::vector<EffectDescriptor>& effectCatalog() {
          CapCursor, makeParams(0.50, 0.50, 0.50, 0.0, 0.70, 0.20, false, false, true)},
         {EffectId::E45_CursorSpotlight, "E45", "Cursor Spotlight", "Cursor Spotlight", "Opt-in presentation spotlight softly illuminating the area around the cursor with modest outer dimming.", EffectCategory::Cursor, EffectPriority::P1,
          CapCursor | CapLighting, makeParams(0.50, 0.75, 0.50, 0.0, 0.38, 0.40, false, false, true)},
+
+        // H. Event Themes building blocks (E46-E57, 26-EVENT-THEMES.md). Off unless a theme or the user turns them on.
+        {EffectId::E46_Fireworks, "E46", "Fireworks", "Fireworks (Phao hoa)", "Rockets rise and open into soft glowing bursts that fade slowly; at most three bursts a second per display, never a screen flash.", EffectCategory::Festive, EffectPriority::P2,
+         CapParticles | CapBurst | CapLighting, makeParams(0.45, 1.0, 1.0, 0.0, 0.92, 0.75, false, false, false)},
+        {EffectId::E47_SkyLanterns, "E47", "Sky Lanterns", "Sky Lanterns (Den troi)", "Warm paper or star lanterns rising slowly with a gentle sway and a soft glow, fading high above.", EffectCategory::Festive, EffectPriority::P2,
+         CapParticles | CapLighting | CapWind, makeParams(0.40, 1.0, 0.7, 0.15, 0.92, 0.65, false, false, false)},
+        {EffectId::E48_WaterLanterns, "E48", "Water Lanterns", "Water Lanterns (Hoa dang)", "Lotus and candle lanterns drifting on a calm strip of water along the bottom of the screen.", EffectCategory::Festive, EffectPriority::P2,
+         CapEntities | CapLighting, makeParams(0.45, 1.0, 0.6, 0.0, 0.92, 0.7, false, false, false)},
+        {EffectId::E49_ThemedDrift, "E49", "Themed Drift", "Themed Drift (Vat roi theo chu de)", "Lucky envelopes, lotus petals, bamboo leaves, clovers, coins, feathers and more, each with its own weight and flutter, settling on window ledges.", EffectCategory::Ambient, EffectPriority::P2,
+         CapParticles | CapCollision | CapAccumulation | CapWind | CapCursor, makeParams(0.40, 1.0, 0.8, 0.2, 0.95, 0.3, true, true, true)},
+        {EffectId::E50_Flyers, "E50", "Flyers", "Flyers (Vat bay ngang)", "Doves, paper planes, bats, ghosts, Lac birds, a reindeer sleigh, golden carp, jellyfish or a sky whale gliding across the screen.", EffectCategory::LivingDesktop, EffectPriority::P2,
+         CapEntities | CapCursor, makeParams(0.40, 1.0, 1.0, 0.0, 0.92, 0.2, false, false, true)},
+        {EffectId::E51_LedgeDecor, "E51", "Ledge Decor", "Ledge Decor (Trang tri mep cua so)", "Flags, wish strips, oil lamps, candles, garlands, eggs, sprouts and crystals standing on the top edges of visible windows.", EffectCategory::LivingDesktop, EffectPriority::P2,
+         CapEntities | CapCollision, makeParams(0.45, 1.0, 1.0, 0.0, 0.95, 0.4, true, false, false)},
+        {EffectId::E52_Walkers, "E52", "Walkers", "Walkers (Sinh vat di tren mep)", "A rabbit, small pixel creatures or a dragon boat moving along window ledges and the water line.", EffectCategory::LivingDesktop, EffectPriority::P2,
+         CapEntities | CapCollision | CapCursor, makeParams(0.40, 1.0, 1.0, 0.0, 0.95, 0.0, true, false, true)},
+        {EffectId::E53_SkyBackdrop, "E53", "Sky Backdrop", "Sky Backdrop (Thien the)", "A full moon, blood moon, eclipse, Milky Way, orbiting planets, a black hole, a bronze drum motif, old-style clouds, golden hour or a halo.", EffectCategory::Ambient, EffectPriority::P2,
+         CapLighting, makeParams(0.5, 1.0, 0.5, 0.0, 0.85, 0.6, false, false, false)},
+        {EffectId::E54_ScreenAtmosphere, "E54", "Screen Atmosphere", "Screen Atmosphere (Lop khong khi)", "Faint tinted mist, VHS scanlines, neon edges, a rainbow ribbon, data waves or ocean shimmer, never brighter than 15 %.", EffectCategory::Weather, EffectPriority::P2,
+         CapLighting | CapFlashesOptIn, makeParams(0.5, 1.0, 0.5, 0.0, 0.6, 0.5, false, false, false)},
+        {EffectId::E55_TextBanner, "E55", "Text Banner", "Text Banner (Loi chuc)", "A soft countdown or greeting at the top of the screen, drawn from pre-rendered glyphs.", EffectCategory::Festive, EffectPriority::P2,
+         CapLighting, makeParams(0.5, 1.0, 0.5, 0.0, 0.92, 0.5, false, false, false)},
+        {EffectId::E56_QuantumLinks, "E56", "Quantum Links", "Quantum Links", "Drifting energy points joined by faint light links when they come close.", EffectCategory::Ambient, EffectPriority::P2,
+         CapParticles | CapCursor | CapLighting, makeParams(0.45, 1.0, 0.6, 0.0, 0.85, 0.5, false, false, true)},
+        {EffectId::E57_MusicPulse, "E57", "Music Pulse", "Music Pulse (Theo nhac)", "Light motes that swell with the loudness of what is playing, read from the system output level meter (no audio is captured).", EffectCategory::Ambient, EffectPriority::P2,
+         CapParticles | CapLighting, makeParams(0.5, 1.0, 0.8, 0.0, 0.9, 0.6, false, false, false)},
     };
     return kCatalog;
+}
+
+int styleCountOf(EffectId id) {
+    switch (id) {
+    case EffectId::E07_Rain: return int(RainStyle::Count);
+    case EffectId::E20_DigitalRain: return int(DigitalRainStyle::Count);
+    case EffectId::E46_Fireworks: return int(FireworkStyle::Count);
+    case EffectId::E47_SkyLanterns: return int(SkyLanternStyle::Count);
+    case EffectId::E48_WaterLanterns: return int(WaterLanternStyle::Count);
+    case EffectId::E49_ThemedDrift: return int(DriftStyle::Count);
+    case EffectId::E50_Flyers: return int(FlyerStyle::Count);
+    case EffectId::E51_LedgeDecor: return int(DecorStyle::Count);
+    case EffectId::E52_Walkers: return int(WalkerStyle::Count);
+    case EffectId::E53_SkyBackdrop: return int(BackdropStyle::Count);
+    case EffectId::E54_ScreenAtmosphere: return int(AtmosphereStyle::Count);
+    case EffectId::E55_TextBanner: return int(BannerStyle::Count);
+    default: return 1;
+    }
+}
+
+std::string clampUtf8(std::string_view text, std::size_t maxBytes) {
+    std::string out;
+    out.reserve(std::min(text.size(), maxBytes));
+    std::size_t i = 0;
+    while (i < text.size()) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        std::size_t len = c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xE ? 3 : (c >> 3) == 0x1E ? 4 : 0;
+        if (len == 0 || i + len > text.size()) { ++i; continue; }  // stray or truncated byte: drop it
+        bool ok = true;
+        for (std::size_t k = 1; k < len; ++k)
+            ok = ok && (static_cast<unsigned char>(text[i + k]) & 0xC0) == 0x80;
+        if (!ok) { ++i; continue; }
+        if (len == 1 && (c < 0x20 || c == 0x7F)) { ++i; continue; }  // control characters
+        if (out.size() + len > maxBytes) break;
+        out.append(text.substr(i, len));
+        i += len;
+    }
+    return out;
+}
+
+bool isValidMonthDay(int month, int day) {
+    static constexpr int kDays[] = {31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    return month >= 1 && month <= 12 && day >= 1 && day <= kDays[month - 1];
 }
 
 const EffectDescriptor& descriptorOf(EffectId id) {
@@ -477,6 +577,7 @@ void clampParams(EffectParams& p) {
     p.petalRatio = cl(p.petalRatio, 0.0, 1.0, 0.55);
     p.cursorRadiusDip = cl(p.cursorRadiusDip, 24.0, 320.0, 120.0);
     p.cursorStrength = cl(p.cursorStrength, -1.0, 1.0, 0.50);
+    p.shootingRatio = cl(p.shootingRatio, 0.0, 1.0, 0.04);
     p.tintRgb &= 0x00FFFFFFu;
     if (!p.customTextureId.empty() && !isSafeManagedAssetId(p.customTextureId)) p.customTextureId.clear();
 }
@@ -541,7 +642,7 @@ EffectsConfig defaultEffectsConfig() {
 
 std::vector<std::string> validatePreset(const EffectsPreset& preset) {
     std::vector<std::string> errs;
-    if (preset.schemaVersion != kEffectsSchemaVersion) errs.push_back("unsupported preset schemaVersion");
+    if (preset.schemaVersion != 1 && preset.schemaVersion != kEffectsSchemaVersion) errs.push_back("unsupported preset schemaVersion");
     if (preset.id.empty() || preset.id.size() > kMaxStringLen) errs.push_back("preset.id invalid");
     if (preset.name.empty() || preset.name.size() > kMaxStringLen) errs.push_back("preset.name invalid");
     if (preset.layers.size() > kMaxPresetLayers) errs.push_back("preset.layers exceeds cap");
@@ -560,7 +661,7 @@ std::vector<std::string> validatePreset(const EffectsPreset& preset) {
 
 std::vector<std::string> validateConfig(const EffectsConfig& cfg) {
     std::vector<std::string> errs;
-    if (cfg.schemaVersion != kEffectsSchemaVersion) errs.push_back("unsupported schemaVersion");
+    if (cfg.schemaVersion != 1 && cfg.schemaVersion != kEffectsSchemaVersion) errs.push_back("unsupported schemaVersion");
     if (!validFps(cfg.fpsLimit)) errs.push_back("fpsLimit must be 30, 60, 120, 144, 180, or 240");
     if (cfg.layers.size() > kMaxPresetLayers) errs.push_back("layers exceeds cap");
     if (cfg.motionLayers.size() > kMaxPresetLayers) errs.push_back("motionLayers exceeds cap");
@@ -570,6 +671,23 @@ std::vector<std::string> validateConfig(const EffectsConfig& cfg) {
     if (cfg.excludedApps.size() > kMaxExcludedApps) errs.push_back("excludedApps exceeds cap");
     if (cfg.birthdayMonth < 0 || cfg.birthdayMonth > 12 || cfg.birthdayDay < 0 || cfg.birthdayDay > 31)
         errs.push_back("invalid birthday date");
+    if (cfg.personalEvents.size() > kMaxPersonalEvents) errs.push_back("personalEvents exceeds cap");
+    for (std::size_t i = 0; i < cfg.personalEvents.size(); ++i) {
+        const auto& e = cfg.personalEvents[i];
+        const std::string ep = "personalEvents[" + std::to_string(i) + "]";
+        if (e.id.empty() || !isSafeManagedAssetId(e.id)) errs.push_back(ep + ".id invalid");
+        if (!isValidMonthDay(e.month, e.day)) errs.push_back(ep + " date invalid");
+        if (e.year != 0 && (e.year < 1900 || e.year > 2200)) errs.push_back(ep + ".year invalid");
+        if (e.hour < 0 || e.hour > 23 || e.minute < 0 || e.minute > 59) errs.push_back(ep + " time invalid");
+        if (e.label.size() > kMaxPersonalLabelBytes) errs.push_back(ep + ".label too long");
+        if (e.themeId.size() > 64 || (!e.themeId.empty() && !isSafeManagedAssetId(e.themeId))) errs.push_back(ep + ".themeId invalid");
+    }
+    if (cfg.themeAuto.size() > kMaxThemeOverrides) errs.push_back("themeAuto exceeds cap");
+    for (const auto& t : cfg.themeAuto)
+        if (!isSafeManagedAssetId(t.themeId)) errs.push_back("themeAuto themeId invalid");
+    if (!cfg.manualThemeId.empty() && !isSafeManagedAssetId(cfg.manualThemeId)) errs.push_back("manualThemeId invalid");
+    if (cfg.bedtimeHour < -1 || cfg.bedtimeHour > 23) errs.push_back("bedtimeHour must be -1..23");
+    if (!cfg.firstRunDate.empty() && !isIsoDate(cfg.firstRunDate)) errs.push_back("firstRunDate must be YYYY-MM-DD");
     if (cfg.weather.refreshMinutes < 15 || cfg.weather.refreshMinutes > 180)
         errs.push_back("weather.refreshMinutes must be in [15, 180]");
     if (!isFiniteInRange(cfg.weather.latitude, -90.0, 90.0) || !isFiniteInRange(cfg.weather.longitude, -180.0, 180.0))
@@ -612,7 +730,8 @@ std::vector<std::string> parseEffectsConfigJson(std::string_view jsonText, Effec
         "schemaVersion", "masterEnabled", "fpsLimit", "quality", "monitorScope", "selectedMonitors",
         "excludedApps", "pauseOnFullscreen", "pauseOnBatterySaver", "respectReduceMotion", "quietMode",
         "allowPocEffects", "windowLayering", "activePresetId", "layers", "motionLayers", "cursorLayers",
-        "automationEnabled", "manualOverride", "birthdayMonth", "birthdayDay", "rules", "weather", "userPresets"
+        "automationEnabled", "manualOverride", "birthdayMonth", "birthdayDay", "rules", "weather", "userPresets",
+        "manualThemeId", "themeAuto", "personalEvents", "firstRunDate", "bedtimeHour", "morningGreeting"
     };
     for (const auto& [k, _] : root.object) {
         bool ok = false;
@@ -639,9 +758,11 @@ std::vector<std::string> parseEffectsConfigJson(std::string_view jsonText, Effec
         }
     };
 
+    int fileVersion = kEffectsSchemaVersion;
     if (const auto* sv = root.find("schemaVersion")) {
-        if (sv->type != json::Value::Type::Number || sv->number != double(kEffectsSchemaVersion))
-            errs.push_back("schemaVersion must be 1");
+        if (sv->type != json::Value::Type::Number || (sv->number != 1.0 && sv->number != double(kEffectsSchemaVersion)))
+            errs.push_back("schemaVersion must be 1 or 2");
+        else fileVersion = int(sv->number);
     }
     readBool("masterEnabled", c.masterEnabled);
     if (const auto* fps = root.find("fpsLimit")) {
@@ -731,6 +852,85 @@ std::vector<std::string> parseEffectsConfigJson(std::string_view jsonText, Effec
         }
     }
 
+    readBool("morningGreeting", c.morningGreeting);
+    if (const auto* v = root.find("manualThemeId")) {
+        if (v->type != json::Value::Type::String) errs.push_back("manualThemeId must be string");
+        else c.manualThemeId = v->string;
+    }
+    if (const auto* v = root.find("firstRunDate")) {
+        if (v->type != json::Value::Type::String) errs.push_back("firstRunDate must be string");
+        else c.firstRunDate = v->string;
+    }
+    if (const auto* v = root.find("bedtimeHour")) {
+        if (v->type != json::Value::Type::Number || v->number != double(int(v->number))) errs.push_back("bedtimeHour must be integer");
+        else c.bedtimeHour = int(v->number);
+    }
+    if (const auto* ta = root.find("themeAuto")) {
+        if (ta->type != json::Value::Type::Array || ta->array.size() > kMaxThemeOverrides) errs.push_back("themeAuto invalid or exceeds cap");
+        else {
+            c.themeAuto.clear();
+            for (const auto& e : ta->array) {
+                const auto* id = e.type == json::Value::Type::Object ? e.find("themeId") : nullptr;
+                const auto* on = e.type == json::Value::Type::Object ? e.find("auto") : nullptr;
+                if (!id || id->type != json::Value::Type::String || !on || on->type != json::Value::Type::Bool || e.object.size() != 2) {
+                    errs.push_back("themeAuto item invalid");
+                    continue;
+                }
+                c.themeAuto.push_back({id->string, on->boolean});
+            }
+        }
+    }
+    if (const auto* pe = root.find("personalEvents")) {
+        if (pe->type != json::Value::Type::Array || pe->array.size() > kMaxPersonalEvents) errs.push_back("personalEvents invalid or exceeds cap");
+        else {
+            c.personalEvents.clear();
+            for (std::size_t i = 0; i < pe->array.size(); ++i) {
+                const auto& e = pe->array[i];
+                const std::string ep = "personalEvents[" + std::to_string(i) + "]";
+                if (e.type != json::Value::Type::Object) { errs.push_back(ep + " must be object"); continue; }
+                PersonalEvent ev;
+                for (const auto& [k, v] : e.object) {
+                    auto integer = [&](int& dst) {
+                        if (v.type != json::Value::Type::Number || !std::isfinite(v.number) || v.number != double(int(v.number)))
+                            errs.push_back(ep + "." + k + " must be integer");
+                        else dst = int(v.number);
+                    };
+                    auto str = [&](std::string& dst) {
+                        if (v.type != json::Value::Type::String) errs.push_back(ep + "." + k + " must be string");
+                        else dst = v.string;
+                    };
+                    if (k == "id") str(ev.id);
+                    else if (k == "kind") {
+                        if (v.type != json::Value::Type::String || !parsePersonalKind(v.string, ev.kind)) errs.push_back(ep + ".kind invalid");
+                    }
+                    else if (k == "month") integer(ev.month);
+                    else if (k == "day") integer(ev.day);
+                    else if (k == "year") integer(ev.year);
+                    else if (k == "hour") integer(ev.hour);
+                    else if (k == "minute") integer(ev.minute);
+                    else if (k == "themeId") str(ev.themeId);
+                    else if (k == "label") { str(ev.label); ev.label = clampUtf8(ev.label, kMaxPersonalLabelBytes); }
+                    else if (k == "enabled") {
+                        if (v.type != json::Value::Type::Bool) errs.push_back(ep + ".enabled must be boolean");
+                        else ev.enabled = v.boolean;
+                    }
+                    else errs.push_back("unknown key " + ep + "." + k);
+                }
+                c.personalEvents.push_back(std::move(ev));
+            }
+        }
+    }
+    // Version 1 kept one birthday as two numbers; version 2 keeps it as a personal event too.
+    if (fileVersion == 1 && c.birthdayMonth > 0 && isValidMonthDay(c.birthdayMonth, c.birthdayDay) && c.personalEvents.empty()) {
+        PersonalEvent b;
+        b.id = "birthday";
+        b.kind = PersonalEventKind::Birthday;
+        b.month = c.birthdayMonth;
+        b.day = c.birthdayDay;
+        c.personalEvents.push_back(std::move(b));
+    }
+    c.schemaVersion = kEffectsSchemaVersion;
+
     if (errs.empty()) errs = validateConfig(c);
     if (errs.empty()) {
         for (auto& l : c.layers) clampParams(l.params);
@@ -797,6 +997,34 @@ std::string serializeEffectsConfigJson(const EffectsConfig& cfg) {
     auto up = jArr();
     for (const auto& pr : cfg.userPresets) up.array.push_back(presetToJsonValue(pr));
     put(o, "userPresets", std::move(up));
+    put(o, "manualThemeId", jStr(cfg.manualThemeId));
+    auto ta = jArr();
+    for (const auto& t : cfg.themeAuto) {
+        auto to = jObj();
+        put(to, "themeId", jStr(t.themeId));
+        put(to, "auto", jBool(t.autoOn));
+        ta.array.push_back(std::move(to));
+    }
+    put(o, "themeAuto", std::move(ta));
+    auto pe = jArr();
+    for (const auto& e : cfg.personalEvents) {
+        auto eo = jObj();
+        put(eo, "id", jStr(e.id));
+        put(eo, "kind", jStr(personalKindToStr(e.kind)));
+        put(eo, "month", jNum(double(e.month)));
+        put(eo, "day", jNum(double(e.day)));
+        put(eo, "year", jNum(double(e.year)));
+        put(eo, "hour", jNum(double(e.hour)));
+        put(eo, "minute", jNum(double(e.minute)));
+        put(eo, "themeId", jStr(e.themeId));
+        put(eo, "label", jStr(e.label));
+        put(eo, "enabled", jBool(e.enabled));
+        pe.array.push_back(std::move(eo));
+    }
+    put(o, "personalEvents", std::move(pe));
+    put(o, "firstRunDate", jStr(cfg.firstRunDate));
+    put(o, "bedtimeHour", jNum(double(cfg.bedtimeHour)));
+    put(o, "morningGreeting", jBool(cfg.morningGreeting));
     return json::stringify(o, 2);
 }
 

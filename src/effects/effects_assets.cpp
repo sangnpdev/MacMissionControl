@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "diagnostics/log.h"
+#include "effects/effects_sprite_art.h"
 
 namespace mc::effects {
 
@@ -588,6 +589,20 @@ ComPtr<ID2D1Bitmap1> EffectAssets::makeGlowOrb() {
     return bmp;
 }
 
+ComPtr<ID2D1Bitmap1> EffectAssets::makeThemed(SpriteKind k, int variant) {
+    ComPtr<ID2D1DeviceContext> dc;
+    const UINT sz = spriteArtSize(k);
+    auto bmp = createOffscreen(sz, dc);
+    if (!bmp) return nullptr;
+    const bool painted = paintSpriteArtA(dc.Get(), factory_.Get(), k, variant, float(sz)) ||
+                         paintSpriteArtB(dc.Get(), factory_.Get(), k, variant, float(sz));
+    dc->SetTransform(D2D1::Matrix3x2F::Identity());
+    const HRESULT hr = dc->EndDraw();
+    dc->SetTarget(nullptr);
+    if (!painted || FAILED(hr)) return nullptr;
+    return bmp;
+}
+
 bool EffectAssets::init(ID2D1Device* d2dDevice, ID2D1Factory1* factory) {
     reset();
     if (!d2dDevice || !factory) return false;
@@ -618,6 +633,12 @@ bool EffectAssets::init(ID2D1Device* d2dDevice, ID2D1Factory1* factory) {
     penguin_ = makePenguin();
     snowman_ = makeSnowman();
     glowOrb_ = makeGlowOrb();
+    for (int k = int(SpriteKind::LuckyEnvelope); k < kSpriteKindCount; ++k) {
+        if (SpriteKind(k) == SpriteKind::FireworkSpark) continue;  // the glow orb, tinted per particle
+        const int n = spriteVariantCount(SpriteKind(k));
+        themed_[k].resize(std::size_t(n));
+        for (int v = 0; v < n; ++v) themed_[k][v] = makeThemed(SpriteKind(k), v);
+    }
 
     ready_ = snow_[0] && maiWhole_[0] && peachWhole_[0] && sakuraPetal_[0] && autumnLeaf_[0];
     if (ready_) buildAtlas();
@@ -634,9 +655,17 @@ void EffectAssets::buildAtlas() {
     for (ID2D1Bitmap1* b : {heart_.Get(), bubble_.Get(), tetLantern_.Get(), starLantern_.Get(), pumpkin_.Get(), petCat_.Get(),
                             petDog_.Get(), penguin_.Get(), snowman_.Get(), glowOrb_.Get()})
         all.push_back(b);
+    // Tallest first keeps the shelves tight; the big backdrops and stickers go in their own rows.
+    std::vector<ID2D1Bitmap1*> themed;
+    for (const auto& kind : themed_)
+        for (const auto& b : kind) if (b) themed.push_back(b.Get());
+    std::stable_sort(themed.begin(), themed.end(), [](ID2D1Bitmap1* a, ID2D1Bitmap1* b) {
+        return a->GetPixelSize().height > b->GetPixelSize().height;
+    });
+    all.insert(all.end(), themed.begin(), themed.end());
 
     // Shelf packing; a 2 px transparent gutter keeps linear filtering from pulling in a neighbour's pixels.
-    constexpr UINT kWidth = 512, kGutter = 2;
+    constexpr UINT kWidth = 1024, kGutter = 2;
     UINT x = kGutter, y = kGutter, rowH = 0;
     std::vector<std::pair<ID2D1Bitmap1*, D2D1_RECT_U>> placed;
     for (ID2D1Bitmap1* b : all) {
@@ -694,6 +723,7 @@ void EffectAssets::reset() {
     for (auto& b : butterfly_) b.Reset();
     heart_.Reset(); bubble_.Reset(); tetLantern_.Reset(); starLantern_.Reset(); pumpkin_.Reset();
     petCat_.Reset(); petDog_.Reset(); penguin_.Reset(); snowman_.Reset(); glowOrb_.Reset();
+    for (auto& kind : themed_) kind.clear();
     customCache_.clear();
     spriteBatch_.Reset();
     atlasRects_.clear();
@@ -724,7 +754,14 @@ ID2D1Bitmap1* EffectAssets::spriteFor(SpriteKind kind, std::uint8_t variant) con
     case SpriteKind::Butterfly: return butterfly_[variant % 2].Get();
     case SpriteKind::Penguin: return penguin_.Get();
     case SpriteKind::Snowman: return snowman_.Get();
-    default: return glowOrb_.Get();
+    default: {
+        const int k = int(kind);
+        if (k >= int(SpriteKind::LuckyEnvelope) && k < kSpriteKindCount && !themed_[k].empty()) {
+            ID2D1Bitmap1* b = themed_[k][variant % themed_[k].size()].Get();
+            if (b) return b;
+        }
+        return glowOrb_.Get();
+    }
     }
 }
 

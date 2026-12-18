@@ -32,7 +32,9 @@ add_library(mc_core STATIC
   src/effects/effects_catalog.cpp
   src/effects/effects_collision.cpp
   src/effects/effects_rules.cpp
-  src/effects/effects_simulation.cpp)
+  src/effects/effects_simulation.cpp
+  src/effects/effects_themes.cpp
+  src/effects/event_calendar.cpp)
 target_include_directories(mc_core PUBLIC src)
 
 # Native application.
@@ -64,6 +66,9 @@ add_executable(MissionControl WIN32
   src/app/window_tiler.cpp
   src/app/tiling_menu.cpp
   src/effects/effects_assets.cpp
+  src/effects/effects_sprite_art.cpp
+  src/effects/effects_sprite_art_a.cpp
+  src/effects/effects_sprite_art_b.cpp
   src/effects/effects_window_tracker.cpp
   src/effects/effects_renderer.cpp
   src/effects/weather_client.cpp
@@ -91,7 +96,7 @@ add_test(NAME unit_tests COMMAND unit_tests)
 # Needs an interactive desktop (real DWM). Run with: ctest -L integration
 add_executable(integration_tests tests/integration_tests.cpp src/window/window_manager.cpp src/preview/thumbnail.cpp
   src/rendering/compositor_thread.cpp src/rendering/scene_renderer.cpp src/rendering/traffic_lights_draw.cpp src/rendering/frame_pacer.cpp src/app/autostart.cpp src/diagnostics/log.cpp src/diagnostics/present_stats.cpp
-  src/effects/effects_assets.cpp src/effects/effects_window_tracker.cpp src/effects/effects_renderer.cpp src/effects/weather_client.cpp src/effects/effects_manager.cpp src/app/edge_poc.cpp src/app/tiling_menu.cpp src/app/window_tiler.cpp)
+  src/effects/effects_assets.cpp src/effects/effects_sprite_art.cpp src/effects/effects_sprite_art_a.cpp src/effects/effects_sprite_art_b.cpp src/effects/effects_window_tracker.cpp src/effects/effects_renderer.cpp src/effects/weather_client.cpp src/effects/effects_manager.cpp src/app/edge_poc.cpp src/app/tiling_menu.cpp src/app/window_tiler.cpp)
 target_link_libraries(integration_tests PRIVATE mc_core dwmapi dcomp avrt d3d11 d2d1 dwrite windowscodecs dxgi dxguid ole32 shell32 shcore user32 advapi32 wtsapi32 winhttp)
 add_test(NAME integration_tests COMMAND integration_tests $<TARGET_FILE:mc_testwin>)
 set_tests_properties(integration_tests PROPERTIES LABELS integration)
@@ -107,3 +112,8 @@ target_link_libraries(desktop_move_probe PRIVATE mc_core dwmapi ole32 shell32 us
 # Probe for ADR-011 (thumbnails as composition visuals). Not part of the app.
 add_executable(visual_thumbnail_probe experiments/visual-thumbnail/visual_thumbnail_probe.cpp)
 target_link_libraries(visual_thumbnail_probe PRIVATE dwmapi dcomp d3d11 dxgi dxguid user32 gdi32)
+
+# Renders every effects sprite into one PNG for reviewing the procedural art. Not part of the app.
+add_executable(sprite_sheet experiments/sprite-sheet/sprite_sheet.cpp src/effects/effects_assets.cpp src/effects/effects_sprite_art.cpp
+  src/effects/effects_sprite_art_a.cpp src/effects/effects_sprite_art_b.cpp src/diagnostics/log.cpp)
+target_link_libraries(sprite_sheet PRIVATE mc_core d3d11 d2d1 dwrite windowscodecs dxgi ole32 shell32 user32)
