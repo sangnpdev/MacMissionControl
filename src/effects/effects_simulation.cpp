@@ -584,19 +584,23 @@ void EffectsSimulation::spawnLayerParticles(const EffectLayerConfig& layer, doub
 
         switch (layer.effectId) {
         case EffectId::E01_WinterSnow:
-        case EffectId::E28_Christmas:
+        case EffectId::E28_Christmas: {
+            const bool foreground = rand01() < 0.45;
             p->sprite = SpriteKind::Snowflake;
             p->variant = std::uint8_t(rand01() * 3.0);
             p->x = topX; p->y = topY;
             p->vx = randRange(-18.0, 18.0) * d;
             p->vy = randRange(36.0, 92.0) * d * pr.speed;
             p->omega = randRange(-1.2, 1.2);
-            p->sizePx = randRange(4.0, 11.5) * d * pr.size;
-            p->lifetime = randRange(12.0, 24.0);
+            p->sizePx = randRange(4.0, 11.5) * d * pr.size * (foreground ? 1.12 : 0.94);
+            p->lifetime = randRange(18.0, 32.0);
             p->colorRgb = pr.tintRgb ? pr.tintRgb : 0xF8FAFC;
+            if (foreground) { p->canCollide = false; p->canAccumulate = false; }
             break;
+        }
 
         case EffectId::E02_GoldenMai: {
+            const bool foreground = rand01() < 0.65;
             const bool whole = rand01() < pr.petalRatio;
             p->sprite = whole ? SpriteKind::GoldenMaiWhole : SpriteKind::GoldenMaiPetal;
             p->variant = std::uint8_t(rand01() * 3.0);
@@ -604,13 +608,15 @@ void EffectsSimulation::spawnLayerParticles(const EffectLayerConfig& layer, doub
             p->vx = randRange(-26.0, 26.0) * d;
             p->vy = (whole ? randRange(52.0, 96.0) : randRange(34.0, 68.0)) * d * pr.speed;
             p->omega = whole ? randRange(-2.2, 2.2) : randRange(-4.2, 4.2);
-            p->sizePx = (whole ? randRange(15.0, 24.0) : randRange(9.0, 15.0)) * d * pr.size;
-            p->lifetime = randRange(11.0, 22.0);
+            p->sizePx = (whole ? randRange(15.0, 24.0) : randRange(9.0, 15.0)) * d * pr.size * (foreground ? 1.08 : 0.94);
+            p->lifetime = randRange(18.0, 32.0);
             p->colorRgb = pr.tintRgb ? pr.tintRgb : kGoldenMaiColors[int(rand01() * 5.0) % 5];
+            if (foreground) { p->canCollide = false; p->canAccumulate = false; }
             break;
         }
 
         case EffectId::E03_PeachBlossom: {
+            const bool foreground = rand01() < 0.65;
             const bool whole = rand01() < pr.petalRatio;
             p->sprite = whole ? SpriteKind::PeachBlossomWhole : SpriteKind::PeachBlossomPetal;
             p->variant = std::uint8_t(rand01() * 3.0);
@@ -618,26 +624,31 @@ void EffectsSimulation::spawnLayerParticles(const EffectLayerConfig& layer, doub
             p->vx = randRange(-32.0, 32.0) * d;
             p->vy = (whole ? randRange(44.0, 82.0) : randRange(30.0, 58.0)) * d * pr.speed;
             p->omega = randRange(-3.2, 3.2);
-            p->sizePx = (whole ? randRange(14.0, 22.0) : randRange(8.5, 14.0)) * d * pr.size;
-            p->lifetime = randRange(12.0, 22.0);
+            p->sizePx = (whole ? randRange(14.0, 22.0) : randRange(8.5, 14.0)) * d * pr.size * (foreground ? 1.08 : 0.94);
+            p->lifetime = randRange(18.0, 32.0);
             p->colorRgb = pr.tintRgb ? pr.tintRgb : kPeachBlossomColors[int(rand01() * 5.0) % 5];
+            if (foreground) { p->canCollide = false; p->canAccumulate = false; }
             break;
         }
 
-        case EffectId::E04_Sakura:
+        case EffectId::E04_Sakura: {
+            const bool foreground = rand01() < 0.65;
             p->sprite = SpriteKind::SakuraPetal;
             p->variant = std::uint8_t(rand01() * 4.0);
             p->x = topX; p->y = topY;
             p->vx = randRange(-40.0, 40.0) * d;
             p->vy = randRange(28.0, 62.0) * d * pr.speed;
             p->omega = randRange(-4.8, 4.8);
-            p->sizePx = randRange(9.0, 16.0) * d * pr.size;
-            p->lifetime = randRange(12.0, 24.0);
+            p->sizePx = randRange(9.0, 16.0) * d * pr.size * (foreground ? 1.08 : 0.94);
+            p->lifetime = randRange(18.0, 32.0);
             p->colorRgb = pr.tintRgb ? pr.tintRgb : kSakuraColors[int(rand01() * 5.0) % 5];
+            if (foreground) { p->canCollide = false; p->canAccumulate = false; }
             break;
+        }
 
         case EffectId::E26_VietnameseTet: {
             // Composes distinct E02 Golden Mai & E03 Peach Blossom according to petalRatio (mai vs dao mix).
+            const bool foreground = rand01() < 0.65;
             const bool isMai = rand01() < pr.petalRatio;
             const bool whole = rand01() < 0.50;
             p->sprite = isMai ? (whole ? SpriteKind::GoldenMaiWhole : SpriteKind::GoldenMaiPetal)
@@ -647,25 +658,29 @@ void EffectsSimulation::spawnLayerParticles(const EffectLayerConfig& layer, doub
             p->vx = randRange(-28.0, 28.0) * d;
             p->vy = randRange(36.0, 84.0) * d * pr.speed;
             p->omega = randRange(-3.5, 3.5);
-            p->sizePx = (whole ? randRange(15.0, 23.0) : randRange(9.0, 14.5)) * d * pr.size;
-            p->lifetime = randRange(12.0, 22.0);
+            p->sizePx = (whole ? randRange(15.0, 23.0) : randRange(9.0, 14.5)) * d * pr.size * (foreground ? 1.08 : 0.94);
+            p->lifetime = randRange(18.0, 32.0);
             p->colorRgb = isMai ? kGoldenMaiColors[int(rand01() * 5.0) % 5]
                                 : kPeachBlossomColors[int(rand01() * 5.0) % 5];
+            if (foreground) { p->canCollide = false; p->canAccumulate = false; }
             break;
         }
 
         case EffectId::E06_AutumnLeaves:
-        case EffectId::E30_Halloween:
+        case EffectId::E30_Halloween: {
+            const bool foreground = rand01() < 0.62;
             p->sprite = SpriteKind::AutumnLeaf;
             p->variant = std::uint8_t(rand01() * 4.0);  // Maple, Oak, Ginkgo, Birch
             p->x = topX; p->y = topY;
             p->vx = randRange(-36.0, 36.0) * d;
             p->vy = randRange(50.0, 105.0) * d * pr.speed;
             p->omega = randRange(-3.8, 3.8);
-            p->sizePx = randRange(15.0, 28.0) * d * pr.size;
-            p->lifetime = randRange(10.0, 20.0);
+            p->sizePx = randRange(15.0, 28.0) * d * pr.size * (foreground ? 1.08 : 0.94);
+            p->lifetime = randRange(16.0, 28.0);
             p->colorRgb = pr.tintRgb ? pr.tintRgb : kAutumnColors[int(rand01() * 5.0) % 5];
+            if (foreground) { p->canCollide = false; p->canAccumulate = false; }
             break;
+        }
 
         case EffectId::E05_SummerBreeze:
             p->sprite = SpriteKind::DustMote;
@@ -681,15 +696,18 @@ void EffectsSimulation::spawnLayerParticles(const EffectLayerConfig& layer, doub
             break;
 
         case EffectId::E07_Rain:
-        case EffectId::E10_Thunderstorm:
+        case EffectId::E10_Thunderstorm: {
+            const bool foreground = rand01() < 0.55;
             p->sprite = SpriteKind::RainStreak;
             p->x = topX; p->y = topY;
             p->vx = (pr.windDirection * 220.0 * pr.windStrength + randRange(-15.0, 15.0)) * d;
             p->vy = randRange(520.0, 820.0) * d * pr.speed;
             p->sizePx = randRange(14.0, 26.0) * d * pr.size;
-            p->lifetime = 3.0;
+            p->lifetime = 3.5;
             p->colorRgb = 0xBAE6FD;
+            if (foreground) { p->canCollide = false; p->canAccumulate = false; }
             break;
+        }
 
         case EffectId::E11_Hail:
             p->sprite = SpriteKind::HailPellet;
@@ -801,6 +819,7 @@ void EffectsSimulation::spawnLayerParticles(const EffectLayerConfig& layer, doub
 
         case EffectId::E31_ValentinesDay: {
             const bool heart = rand01() < (1.0 - pr.petalRatio);
+            const bool foreground = !heart && (rand01() < 0.65);
             p->sprite = heart ? SpriteKind::Heart : SpriteKind::RosePetal;
             p->variant = std::uint8_t(rand01() * 3.0);
             p->x = topX;
@@ -809,9 +828,9 @@ void EffectsSimulation::spawnLayerParticles(const EffectLayerConfig& layer, doub
             p->vy = (heart ? -randRange(34.0, 72.0) : randRange(36.0, 74.0)) * d * pr.speed;
             p->omega = randRange(-2.5, 2.5);
             p->sizePx = randRange(10.0, 18.0) * d * pr.size;
-            p->lifetime = randRange(9.0, 18.0);
+            p->lifetime = randRange(16.0, 28.0);
             p->colorRgb = heart ? 0xFB7185 : 0xE11D48;
-            if (heart) { p->canCollide = false; p->canAccumulate = false; }
+            if (heart || foreground) { p->canCollide = false; p->canAccumulate = false; }
             break;
         }
 
@@ -1506,12 +1525,15 @@ void EffectsSimulation::stepFixed(double h, const SceneSnapshot& snap, const Eph
                      p.sprite == SpriteKind::PeachBlossomWhole || p.sprite == SpriteKind::PeachBlossomPetal ||
                      p.sprite == SpriteKind::SakuraPetal || p.sprite == SpriteKind::AutumnLeaf ||
                      p.sprite == SpriteKind::RosePetal) && p.canAccumulate && hit.segment->kind == EdgeKind::Top) {
-                    if (rand01() < 0.72) {
+                    if (rand01() < 0.65) {
                         depositDiscrete(*hit.segment, hit.hitX, p);
                         p.active = false;
                         --activeParticleCount_;
                         continue;
                     }
+                    // Glide cleanly past this ledge instead of re-rolling collision on the next 10 frames.
+                    p.canCollide = false;
+                    p.vx += randRange(-28.0, 28.0) * d;
                 }
                 if (p.sprite == SpriteKind::RainStreak) {
                     if (p.canAccumulate && hit.segment->kind == EdgeKind::Top && rand01() < 0.28)
