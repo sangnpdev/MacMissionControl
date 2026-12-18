@@ -1,99 +1,141 @@
-# Native Windows Mission Control
+<p align="center">
+  <img src="resources/app-icon.png" width="112" alt="Mission Control for Windows icon">
+</p>
 
-A native Windows 11 overview of open windows, inspired by how macOS Mission Control organizes
-windows and spaces. C++20, Win32, DWM thumbnails, DirectComposition. No Electron, no WebView,
-no Explorer changes.
+<h1 align="center">Mission Control for Windows</h1>
 
-**Status: 0.8.0 — Phases 0–6 done.** See `docs/benchmarks/phase-1.md` … `phase-6.md` for what
-works, what was measured and the known issues.
+<p align="center">
+  A native Windows 11 overview of every open window, inspired by macOS Mission Control.<br>
+  C++20 · Win32 · DWM thumbnails · DirectComposition. No Electron, no WebView, no Explorer patching.
+</p>
+
+<p align="center">
+  <a href="https://github.com/sangnpdev/VeloraLumina/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/sangnpdev/VeloraLumina?label=release"></a>
+  <a href="https://github.com/sangnpdev/VeloraLumina/actions/workflows/build.yml"><img alt="Build" src="https://github.com/sangnpdev/VeloraLumina/actions/workflows/build.yml/badge.svg"></a>
+  <img alt="Platform" src="https://img.shields.io/badge/Windows%2011-x64-0078D4">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green"></a>
+</p>
+
+---
+
+**Status: 0.9.0.** Phases 0–6 done. What works, what was measured and the known issues:
+[`docs/benchmarks/phase-1.md`](docs/benchmarks/phase-1.md) … [`phase-6.md`](docs/benchmarks/phase-6.md).
+
+## Highlights
+
+- **Overview on Win+Tab.** All windows spread out with spring animations; windows of the same app sit together (ADR-015).
+- **Virtual desktops.** A desktop strip on top: switch, create, and drag windows between desktops (ADR-003, ADR-010).
+- **Smooth previews.** On build 26200, previews are composition visuals and are kept between opens (ADR-011, ADR-013).
+- **Gestures.** Scroll or swipe to scrub the overview closed; three-finger swipes map to the hotkeys.
+- **Quick Look and App Exposé.** `Space` enlarges a window; one chord shows only the foreground app's windows.
+- **Traffic lights and tiling (experimental, off by default).** macOS-style buttons on app windows, with a nine-layout
+  tiling menu on the green dot (ADR-008, ADR-009).
+- **Velora Effects (opt-in).** GPU desktop effects in click-through overlays, zero idle cost when off.
+- **Leaves your system alone.** No Windows setting, policy or shortcut is changed. Quit the app and everything is back.
 
 ## Download
 
-Get the zip from [Releases](https://github.com/sangnpdev/MacMissionControl/releases), extract it anywhere and run
-`MissionControl.exe`. Windows 11 x64; nothing to install. The exe is not signed, so SmartScreen may warn: click
-**More info**, then **Run anyway**. Moving windows between desktops and the smoothest previews need Windows build 26200;
-on other builds those parts fall back or stay off (ADR-010, ADR-011).
+1. Get `MissionControl-<version>-x64.zip` from [Releases](https://github.com/sangnpdev/VeloraLumina/releases/latest).
+2. Extract it anywhere and run `MissionControl.exe`. Nothing to install; Windows 11 x64.
+3. The exe is not signed. If SmartScreen warns, click **More info**, then **Run anyway**.
 
-To publish a release: set the version in `CMakeLists.txt`, commit, then push a tag with that version, for example
-`git tag v0.8.0 && git push origin v0.8.0`. `.github/workflows/build.yml` builds, runs the unit tests and attaches the zip.
+Moving windows between desktops and the smoothest previews need Windows build 26200. On other builds those parts fall
+back or stay off (ADR-010, ADR-011).
 
-## Build
+## Keys and gestures
 
-Requirements: Visual Studio 2022 or later with the C++ x64 toolset and Windows SDK 10.0.22000+
-(developed with VS 2026 / MSVC 14.50 / SDK 10.0.26100). CMake and Ninja come with Visual Studio.
+| Action | Input |
+|---|---|
+| Open / close the overview | `Win+Tab` or `Ctrl+Alt+Space` |
+| Switch to a window | Click it, or arrow keys + `Enter` |
+| Leave the overview | `Esc`, click the background, or scroll down |
+| Quick Look | `Space` (again, `Esc` or a click outside to put it back) |
+| Rearrange windows | Drag a window over the others (`Esc` undoes) |
+| Move a window to a desktop | Drag it onto a desktop tile, or onto `+` for a new one |
+| Go to a desktop | Click its tile (`Alt`+click stays in the overview) |
+| Switch desktop and stay | Scroll sideways, `Ctrl+←` / `Ctrl+→`, or `1`–`9` |
+| New desktop | `Ctrl+N` or the `+` tile |
+| App Exposé | `Ctrl+Shift+Alt+Down` |
+
+The app lives in the notification area. Click the icon to open the overview. Right-click for **Start with Windows**,
+**Velora Effects**, **Velora Effects Settings & Studio...** and **Quit**.
+
+With Windows "Animation effects" off (Settings › Accessibility › Visual effects), the overview fades instead of moving
+windows.
+
+## Command line
+
+```powershell
+MissionControl.exe                          # resident; Win+Tab (or Ctrl+Alt+Space) toggles the overview
+MissionControl.exe --show                   # also opens the overview immediately
+MissionControl.exe --no-takeover            # leave Win+Tab to Windows Task View
+MissionControl.exe --quit                   # stop the running instance (Win+Tab goes back to Task View)
+MissionControl.exe --autostart on|off       # Start with Windows
+MissionControl.exe --desktop next|prev|new|N  # send a desktop command to the running instance
+MissionControl.exe --effects-settings       # open Velora Effects Settings & Studio
+```
+
+Launching the exe again while it runs toggles the overview.
+
+## Configuration
+
+Copy [`resources/config.default.json`](resources/config.default.json) to `%LOCALAPPDATA%\MissionControl\config.json`
+and edit it. Restart the app to apply. Any error rejects the whole file; the log lists each error with its key path.
+The file holds springs, easings, durations, stagger, dim, hover, desktop transition, gesture and blur.
+
+Useful `integration` keys:
+
+| Key | Default | Effect |
+|---|---|---|
+| `takeoverWinTab` | `true` | `false` gives Win+Tab back to Windows Task View |
+| `winKeyAlone` | `false` | `true`: a tap of Win alone opens the overview. Start still opens by click or `Ctrl+Esc` |
+| `hotkey` | `Ctrl+Alt+Space` | Always-on hotkey: Ctrl, Alt, Shift, Win + A–Z, 0–9, F1–F24, Space or an arrow |
+| `appExposeHotkey` | `Ctrl+Shift+Alt+Down` | App Exposé chord; press it again to close |
+| `moveBetweenDesktops` | `true` | Drag windows between desktops (build 26200 only) |
+| `compositionThumbnails` | `true` | `false` uses plain DWM thumbnails everywhere |
+
+**Touchpad gestures.** The hotkeys are `RegisterHotKey` chords, so they also answer synthetic keys. In Settings ›
+Bluetooth & devices › Touchpad › Advanced gestures, set the three-finger swipe up to `hotkey` and the swipe down to
+`appExposeHotkey`. That gives the macOS gestures. (The Win+Tab hook ignores synthetic Win+Tab.)
+
+## Velora Effects
+
+Opt-in native GPU desktop effects: per-monitor `D3D11 + Direct2D 1.1 + DirectComposition` overlays. They are
+click-through and never take focus. They are off by default and cost nothing while off.
+
+- Turn them on from the tray menu, or open **Velora Effects Settings & Studio...** (`--effects-settings`).
+- Settings and user presets are saved atomically in `%LOCALAPPDATA%\MissionControl\effects.json`.
+- Effects pause on their own during Mission Control transitions, session lock, fullscreen apps and battery saver.
+
+Specification: [`docs/docs-effects/`](docs/docs-effects/README.md).
+
+## Privacy and system changes
+
+- **No system changes.** No Windows setting, policy, shortcut or Explorer file is changed.
+- **Win+Tab takeover** is a low-level keyboard hook owned by the app (ADR-005). If the app quits or crashes, Win+Tab
+  opens Task View again. The taskbar Task View button always opens Windows Task View.
+- **One registry value, only on request.** Start with Windows writes
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MissionControl` when you tick it and removes it when you untick it.
+  It also shows in Settings › Apps › Startup.
+- **Network.** The app makes no network requests by default. Only the weather-driven dynamic effect, when you turn it
+  on and give a city or coordinates, asks `api.open-meteo.com` (and `geocoding-api.open-meteo.com` for a city name)
+  for the current weather.
+- **Files.** Log: `%LOCALAPPDATA%\MissionControl\mc.log`, rewritten on every start. Crash dumps go to the same folder.
+
+## Build from source
+
+Requirements: Visual Studio 2022 or later with the C++ x64 toolset and Windows SDK 10.0.22000+ (developed with VS 2026,
+MSVC 14.50, SDK 10.0.26100). CMake and Ninja come with Visual Studio.
 
 ```powershell
 scripts\build.ps1                 # Release build + unit tests
 scripts\build.ps1 -Config Debug
+scripts\package.ps1               # dist\MissionControl-<version>-x64.zip
 ```
 
-Output: `build\Release\MissionControl.exe`, `mc_testwin.exe`, `unit_tests.exe`, `integration_tests.exe`.
-
-## Run
-
-```powershell
-build\Release\MissionControl.exe                 # resident; Win+Tab (or Ctrl+Alt+Space) toggles the overview
-build\Release\MissionControl.exe --show          # also opens the overview immediately
-build\Release\MissionControl.exe --no-takeover   # leave Win+Tab to Windows Task View
-build\Release\MissionControl.exe --quit          # stops the running instance (Win+Tab goes back to Task View)
-```
-
-Release package: `scripts\package.ps1` → `dist\MissionControl-<version>-x64.zip`.
-
-The app shows an icon in the notification area: click it to open the overview; right-click for
-**Start with Windows** and **Quit**. Start with Windows writes one per-user value
-(`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MissionControl`) only when you tick it, and
-removes it when you untick it; it also shows in Settings › Apps › Startup. From a script:
-`MissionControl.exe --autostart on|off`.
+Output in `build\Release\`: `MissionControl.exe`, `mc_testwin.exe`, `unit_tests.exe`, `integration_tests.exe`.
 
 App icon: `resources\app-icon.png` → `scripts\make-icon.ps1` → `resources\app.ico` (16–256 px).
-
-In the overview: click a window (or select it with the arrow keys and press `Enter`) to switch to
-it; click the background or press `Esc` to go back. Scroll down (two-finger swipe or wheel) to
-scrub the overview closed. `Space` enlarges the selected window (Quick Look); `Space`, `Esc` or a click
-outside puts it back. Windows of the same app are placed next to each other (ADR-015). Click a tile in the top strip to go to that desktop and leave the overview
-(`Alt`+click stays in it). Drag a window over the others to rearrange them: they slide out of the way, `Esc` puts everything back, and the arrangement is kept until the app quits (ADR-012). Drag a window onto a tile to move it to that desktop, or onto `+` for a new one (Windows build 26200 only, see ADR-010;
-off with `"integration": {"moveBetweenDesktops": false}`); scroll sideways, `Ctrl+←`/`Ctrl+→` or `1`–`9` switch virtual desktops and stay; `Ctrl+N` or the `+` tile creates one. Launching the exe again while it runs toggles the overview;
-`MissionControl.exe --desktop next|prev|new|N` sends a desktop command to it.
-
-Window previews move as composition visuals on Windows build 26200, which is much smoother with many windows (ADR-011), and are kept for the next open (ADR-013). Other
-builds use plain DWM thumbnails. To use those everywhere: `"integration": {"compositionThumbnails": false}`.
-
-Win+Tab takeover is a low-level keyboard hook owned by the app (ADR-005): no Windows setting is
-changed, and if the app quits or crashes, Win+Tab opens Windows Task View again. Turn it off with
-`"integration": {"takeoverWinTab": false}` in the config or `--no-takeover`. The taskbar Task View
-button keeps opening Windows Task View. With `"integration": {"winKeyAlone": true}` (off by default), a tap of
-the Win key on its own also opens the overview instead of Start; Start still opens by click or Ctrl+Esc.
-
-The always-on hotkey (default `Ctrl+Alt+Space`) is set with `"integration": {"hotkey": "Ctrl+Shift+Alt+Space"}`
-(Ctrl, Alt, Shift, Win + one of A-Z, 0-9, F1-F24, Space, arrows). It is a `RegisterHotKey`, so it also answers
-synthetic keys: to open the overview with a three-finger swipe up, set that gesture to this chord in Settings ›
-Bluetooth & devices › Touchpad › Advanced gestures › Custom shortcut (the Win+Tab hook ignores synthetic Win+Tab).
-
-App Exposé (`"integration": {"appExposeHotkey": "Ctrl+Shift+Alt+Down"}`, the default) opens the overview with only the
-windows of the foreground app (same exe), without the desktop strip; pressing it again closes it. Set the three-finger
-swipe down to this chord to get the macOS gesture.
-
-Log: `%LOCALAPPDATA%\MissionControl\mc.log` (rewritten on every start).
-
-With Windows "Animation effects" off (Settings › Accessibility › Visual effects), the overview fades instead of moving windows.
-
-### Configuration
-
-Copy `resources\config.default.json` to `%LOCALAPPDATA%\MissionControl\config.json` and edit it
-(springs, easings, durations, stagger, dim, hover, desktop transition, gesture, blur). Restart the
-app to apply. Any error rejects the whole file; the log lists each error with its key path.
-
-### Velora Effects
-
-Opt-in native GPU desktop effects (`D3D11 + Direct2D 1.1 + DirectComposition` click-through per-monitor overlays, off by default with zero idle overhead).
-Right-click the notification-area icon for **Velora Effects** (quick toggle) and **Velora Effects Settings & Studio...**, or launch with:
-
-```powershell
-build\Release\MissionControl.exe --effects-settings
-```
-
-Settings and user presets persist atomically in `%LOCALAPPDATA%\MissionControl\effects.json`. Effects suspend automatically during Mission Control transitions, session lock, fullscreen apps, and battery saver.
 
 ### Animation demo
 
@@ -102,11 +144,8 @@ build\Release\mc_animdemo.exe                                     # uses %LOCALA
 build\Release\mc_animdemo.exe --config resources\config.default.json
 ```
 
-One panel per primitive: easing, springs, stagger, scale/hover, translation with interruption,
-opacity/dim, desktop switch with parallax, gesture (drag it), shared transition. `R` reloads the
-config while it runs; `Esc` quits.
-
-The app changes no system settings, registry keys or shortcuts. Win+Tab still opens Task View.
+One panel per primitive: easing, springs, stagger, scale/hover, translation with interruption, opacity/dim, desktop
+switch with parallax, gesture (drag it), shared transition. `R` reloads the config while it runs; `Esc` quits.
 
 ## Test
 
@@ -127,10 +166,10 @@ benchmarks\run-phase1.ps1                                  # idle 300 s + 5/10/2
 benchmarks\run-phase1.ps1 -SoakCycles 200 -IdleSeconds 0   # add a soak with window churn
 ```
 
-Results go to `benchmarks\results\` (`summary.csv`, per-frame `frames_*.csv`, per-sample `samples_*.csv`).
-The overlay takes over the screen while the benchmark runs.
+Results go to `benchmarks\results\` (`summary.csv`, per-frame `frames_*.csv`, per-sample `samples_*.csv`). The overlay
+takes over the screen while the benchmark runs.
 
-## Layout
+## Project layout
 
 | Path | Content |
 |---|---|
@@ -139,9 +178,16 @@ The overlay takes over the screen while the benchmark runs.
 | `src/window` | Window filter (pure) and Win32 enumeration/activation |
 | `src/preview` | RAII DWM thumbnail |
 | `src/rendering` | DComp chrome and the compositor-clock frame thread |
+| `src/effects` | Velora Effects: overlays, particles, settings and studio |
 | `src/app` | Lifecycle, overlay window, input, CLI |
-| `docs/` | Research, architecture, ADRs, benchmark reports |
+| `docs/` | Research, architecture, [ADRs](docs/decisions/), benchmark reports |
+
+## Releasing
+
+Set the version in `CMakeLists.txt`, commit, then push a tag with that version, for example
+`git tag v0.9.0 && git push origin v0.9.0`. [`build.yml`](.github/workflows/build.yml) builds, runs the unit tests,
+checks the tag against the version and publishes the zip as a GitHub release.
 
 ## License
 
-MIT, see `LICENSE`.
+MIT, see [`LICENSE`](LICENSE).
