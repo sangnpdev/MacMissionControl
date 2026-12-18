@@ -35,10 +35,29 @@ std::vector<Span1D> subtractIntervals(double start, double end, const std::vecto
     return out;
 }
 
+const WindowGeom* resolveSurface(const SceneSnapshot& snap, SurfaceId id, WindowGeom& ground) {
+    if (isGroundSurface(id)) {
+        const int mi = groundMonitorIndex(id);
+        if (mi < 0 || mi >= int(snap.monitors.size()) || !snap.monitors[mi].enabled) return nullptr;
+        const auto& mon = snap.monitors[mi];
+        ground = {};
+        ground.id = id;
+        ground.bounds = {mon.bounds.x, mon.bounds.bottom(), mon.bounds.w, 0.0};
+        ground.zOrder = kGroundZOrder;
+        ground.monitorIndex = mi;
+        ground.dpiScale = mon.dpiScale;
+        return &ground;
+    }
+    for (const auto& w : snap.windows)
+        if (w.id == id) return &w;
+    return nullptr;
+}
+
 void CollisionScene::rebuild(const SceneSnapshot& snap, bool includeTaskbar, double depositFootprintDip) {
     revision_ = snap.revision;
     topSegments_.clear();
     allSegments_.clear();
+    groundSegments_.clear();
     excludedRegions_.clear();
     topGrid_.assign(kGridBands, {});
 
@@ -113,6 +132,7 @@ void CollisionScene::rebuild(const SceneSnapshot& snap, bool includeTaskbar, dou
                         seg.ay = w.ay;
                         seg.isTaskbar = w.isTaskbar;
                         seg.teleported = w.teleported;
+                        seg.surfaceWidth = w.bounds.w;
                         const std::size_t idx = topSegments_.size();
                         topSegments_.push_back(seg);
                         allSegments_.push_back(seg);
@@ -200,6 +220,58 @@ void CollisionScene::rebuild(const SceneSnapshot& snap, bool includeTaskbar, dou
             }
         }
     }
+
+    // Ground: the bottom edge of every enabled monitor. Like the floor of a snow globe it lies in front of the windows
+    // that reach down to it (a maximized window keeps its snow at the bottom); only a taskbar, whose controls must stay
+    // clear, and an excluded app, which never gets effects (COL-02), cut it out.
+    for (int mi = 0; mi < int(snap.monitors.size()); ++mi) {
+        const auto& mon = snap.monitors[mi];
+        if (!mon.enabled || mon.bounds.empty()) continue;
+        const double gy = mon.bounds.bottom();
+        const double footH = std::max(4.0, depositFootprintDip * mon.dpiScale) * 1.6;
+        std::vector<Span1D> blockers;
+        for (const auto& occ : snap.windows) {
+            if (occ.minimized || occ.bounds.empty() || !(occ.isTaskbar || occ.isExcluded)) continue;
+            // An auto-hidden taskbar keeps a sliver of its window on screen: only a shown one clears the ground.
+            if (occ.isTaskbar && std::min(occ.bounds.bottom(), gy) - std::max(occ.bounds.y, mon.bounds.y) < 8.0 * mon.dpiScale) continue;
+            if (occ.bounds.y < gy + 2.0 && occ.bounds.bottom() > gy - footH)
+                blockers.push_back({occ.bounds.x, occ.bounds.right()});
+        }
+        for (const auto& sp : subtractIntervals(mon.bounds.x, mon.bounds.right(), blockers)) {
+            if (sp.length() < 8.0 * mon.dpiScale) continue;
+            ExposedSegment seg;
+            seg.surface = groundSurfaceId(mi);
+            seg.kind = EdgeKind::Top;
+            seg.zOrder = kGroundZOrder;
+            seg.monitorIndex = mi;
+            seg.dpiScale = mon.dpiScale;
+            seg.coord = gy;
+            seg.start = sp.a;
+            seg.end = sp.b;
+            seg.originX = mon.bounds.x;
+            seg.originY = gy;
+            seg.isGround = true;
+            seg.surfaceWidth = mon.bounds.w;
+            groundSegments_.push_back(seg);
+        }
+    }
+}
+
+CollisionHit CollisionScene::sweepGround(double x0, double y0, double x1, double y1, double radius, int monitorIndex) const {
+    CollisionHit best;
+    const double dy = y1 - y0;
+    if (dy <= 1e-4) return best;
+    for (const auto& seg : groundSegments_) {
+        if (seg.monitorIndex != monitorIndex) continue;
+        const double num = seg.coord - radius - y0;
+        if (num < -radius - 2.0) continue;
+        const double t = num <= 0.0 ? 0.0 : num / dy;
+        if (t > 1.0) continue;
+        const double hx = x0 + (x1 - x0) * t;
+        if (hx < seg.start || hx > seg.end) continue;
+        if (!best.hit || t < best.t) best = {true, t, hx, seg.coord, 0.0, -1.0, &seg};
+    }
+    return best;
 }
 
 bool CollisionScene::isExcludedPoint(double x, double y) const {
@@ -208,7 +280,18 @@ bool CollisionScene::isExcludedPoint(double x, double y) const {
     return false;
 }
 
+bool CollisionScene::groundCovers(double x, int monitorIndex) const {
+    for (const auto& g : groundSegments_)
+        if (g.monitorIndex == monitorIndex && x >= g.start && x <= g.end) return true;
+    return false;
+}
+
 bool CollisionScene::isOccludedForZ(double x, double y, int zOrder, const SceneSnapshot& snap) const {
+    if (zOrder == kGroundZOrder) {  // the ground is in front of windows: hidden only where it was cut out
+        for (const auto& g : groundSegments_)
+            if (x >= g.start && x <= g.end && std::abs(y - g.coord) < 96.0 * g.dpiScale) return false;
+        return true;
+    }
     for (const auto& w : snap.windows) {
         if (w.zOrder >= zOrder) break;
         if (w.minimized || w.bounds.empty()) continue;
@@ -306,6 +389,16 @@ std::vector<Span1D> CollisionScene::visibleDepositSpans(double x0, double x1, do
     const double cx0 = std::max(x0, mon.bounds.x);
     const double cx1 = std::min(x1, mon.bounds.right());
     if (cx1 <= cx0) return {};
+
+    if (zOrder == kGroundZOrder) {
+        std::vector<Span1D> out;
+        for (const auto& g : groundSegments_) {
+            if (g.monitorIndex != monitorIndex) continue;
+            const double a = std::max(cx0, g.start), b = std::min(cx1, g.end);
+            if (b > a) out.push_back({a, b});
+        }
+        return out;
+    }
 
     std::vector<Span1D> blockers;
     for (const auto& w : snap.windows) {

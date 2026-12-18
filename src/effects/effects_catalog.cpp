@@ -64,6 +64,22 @@ bool parseScope(std::string_view s, MonitorScope& out) {
     return false;
 }
 
+const char* layeringToStr(WindowLayering l) {
+    switch (l) {
+    case WindowLayering::OverWindows: return "over";
+    case WindowLayering::BehindWindows: return "behind";
+    case WindowLayering::BehindFocused: return "behindFocused";
+    }
+    return "over";
+}
+
+bool parseLayering(std::string_view s, WindowLayering& out) {
+    if (s == "over") { out = WindowLayering::OverWindows; return true; }
+    if (s == "behind") { out = WindowLayering::BehindWindows; return true; }
+    if (s == "behindFocused") { out = WindowLayering::BehindFocused; return true; }
+    return false;
+}
+
 const char* triggerToStr(RuleTrigger t) {
     switch (t) {
     case RuleTrigger::TimeMorning: return "morning";
@@ -102,7 +118,7 @@ bool parseTrigger(std::string_view s, RuleTrigger& out) {
     return false;
 }
 
-bool validFps(int fps) { return fps == 30 || fps == 60 || fps == 120; }
+bool validFps(int fps) { return isSupportedFpsCap(fps); }
 
 bool isFiniteInRange(double v, double lo, double hi) {
     return std::isfinite(v) && v >= lo && v <= hi;
@@ -282,7 +298,7 @@ void parsePresetObj(const json::Value& o, const std::string& path, EffectsPreset
             for (const auto& [k, v] : rn->object) {
                 if (k == "fpsLimit") {
                     if (v.type != json::Value::Type::Number || !validFps(int(v.number)))
-                        errs.push_back(path + ".render.fpsLimit must be 30, 60, or 120");
+                        errs.push_back(path + ".render.fpsLimit must be 30, 60, 120, 144, 180, or 240");
                     else out.fpsLimit = int(v.number);
                 } else if (k == "quality") {
                     if (v.type != json::Value::Type::String || !parseQuality(v.string, out.quality))
@@ -529,7 +545,7 @@ std::vector<std::string> validatePreset(const EffectsPreset& preset) {
     if (preset.id.empty() || preset.id.size() > kMaxStringLen) errs.push_back("preset.id invalid");
     if (preset.name.empty() || preset.name.size() > kMaxStringLen) errs.push_back("preset.name invalid");
     if (preset.layers.size() > kMaxPresetLayers) errs.push_back("preset.layers exceeds cap");
-    if (!validFps(preset.fpsLimit)) errs.push_back("preset.fpsLimit must be 30, 60, or 120");
+    if (!validFps(preset.fpsLimit)) errs.push_back("preset.fpsLimit must be 30, 60, 120, 144, 180, or 240");
     for (std::size_t i = 0; i < preset.layers.size(); ++i) {
         const auto& p = preset.layers[i].params;
         if (!isFiniteInRange(p.density, 0.0, 1.0) || !isFiniteInRange(p.opacity, 0.05, 1.0) ||
@@ -545,7 +561,7 @@ std::vector<std::string> validatePreset(const EffectsPreset& preset) {
 std::vector<std::string> validateConfig(const EffectsConfig& cfg) {
     std::vector<std::string> errs;
     if (cfg.schemaVersion != kEffectsSchemaVersion) errs.push_back("unsupported schemaVersion");
-    if (!validFps(cfg.fpsLimit)) errs.push_back("fpsLimit must be 30, 60, or 120");
+    if (!validFps(cfg.fpsLimit)) errs.push_back("fpsLimit must be 30, 60, 120, 144, 180, or 240");
     if (cfg.layers.size() > kMaxPresetLayers) errs.push_back("layers exceeds cap");
     if (cfg.motionLayers.size() > kMaxPresetLayers) errs.push_back("motionLayers exceeds cap");
     if (cfg.cursorLayers.size() > kMaxPresetLayers) errs.push_back("cursorLayers exceeds cap");
@@ -595,7 +611,7 @@ std::vector<std::string> parseEffectsConfigJson(std::string_view jsonText, Effec
     static constexpr const char* kRootKeys[] = {
         "schemaVersion", "masterEnabled", "fpsLimit", "quality", "monitorScope", "selectedMonitors",
         "excludedApps", "pauseOnFullscreen", "pauseOnBatterySaver", "respectReduceMotion", "quietMode",
-        "allowPocEffects", "activePresetId", "layers", "motionLayers", "cursorLayers",
+        "allowPocEffects", "windowLayering", "activePresetId", "layers", "motionLayers", "cursorLayers",
         "automationEnabled", "manualOverride", "birthdayMonth", "birthdayDay", "rules", "weather", "userPresets"
     };
     for (const auto& [k, _] : root.object) {
@@ -629,7 +645,7 @@ std::vector<std::string> parseEffectsConfigJson(std::string_view jsonText, Effec
     }
     readBool("masterEnabled", c.masterEnabled);
     if (const auto* fps = root.find("fpsLimit")) {
-        if (fps->type != json::Value::Type::Number || !validFps(int(fps->number))) errs.push_back("fpsLimit must be 30, 60, or 120");
+        if (fps->type != json::Value::Type::Number || !validFps(int(fps->number))) errs.push_back("fpsLimit must be 30, 60, 120, 144, 180, or 240");
         else c.fpsLimit = int(fps->number);
     }
     if (const auto* q = root.find("quality")) {
@@ -645,6 +661,9 @@ std::vector<std::string> parseEffectsConfigJson(std::string_view jsonText, Effec
     readBool("respectReduceMotion", c.respectReduceMotion);
     readBool("quietMode", c.quietMode);
     readBool("allowPocEffects", c.allowPocEffects);
+    if (const auto* wl = root.find("windowLayering")) {
+        if (wl->type != json::Value::Type::String || !parseLayering(wl->string, c.windowLayering)) errs.push_back("windowLayering invalid");
+    }
     if (const auto* ap = root.find("activePresetId")) {
         if (ap->type != json::Value::Type::String || ap->string.size() > kMaxStringLen) errs.push_back("activePresetId invalid");
         else c.activePresetId = ap->string;
@@ -740,6 +759,7 @@ std::string serializeEffectsConfigJson(const EffectsConfig& cfg) {
     put(o, "respectReduceMotion", jBool(cfg.respectReduceMotion));
     put(o, "quietMode", jBool(cfg.quietMode));
     put(o, "allowPocEffects", jBool(cfg.allowPocEffects));
+    put(o, "windowLayering", jStr(layeringToStr(cfg.windowLayering)));
     put(o, "activePresetId", jStr(cfg.activePresetId));
     auto ly = jArr();
     for (const auto& l : cfg.layers) ly.array.push_back(layerToJson(l));

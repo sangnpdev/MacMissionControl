@@ -1474,6 +1474,32 @@ TEST(effects_config_and_preset_validation_security) {
     CHECK(parseEffectsConfigJson(text, roundtrip).empty());
     CHECK(roundtrip.masterEnabled == true && roundtrip.fpsLimit == 120 && roundtrip.excludedApps.size() == 2);
     CHECK(roundtrip.birthdayMonth == 5 && roundtrip.birthdayDay == 20);
+    for (int fps : {30, 60, 120, 144, 180, 240}) {
+        EffectsConfig c3 = cfg;
+        c3.fpsLimit = fps;
+        EffectsConfig back;
+        CHECK(parseEffectsConfigJson(serializeEffectsConfigJson(c3), back).empty() && back.fpsLimit == fps);
+        PerformancePolicy pp;
+        pp.configure(QualityLevel::High, fps, false);
+        CHECK(pp.effectiveFpsCap() == fps);
+    }
+    for (int fps : {0, 59, 90, 165, 241, 1000}) {
+        EffectsConfig c3 = cfg;
+        c3.fpsLimit = fps;
+        CHECK(!validateConfig(c3).empty());
+    }
+    CHECK(defaultEffectsConfig().windowLayering == WindowLayering::OverWindows);  // default: over windows
+    for (auto mode : {WindowLayering::BehindWindows, WindowLayering::BehindFocused, WindowLayering::OverWindows}) {
+        EffectsConfig c2 = cfg;
+        c2.windowLayering = mode;
+        EffectsConfig back;
+        CHECK(parseEffectsConfigJson(serializeEffectsConfigJson(c2), back).empty());
+        CHECK(back.windowLayering == mode);
+    }
+    {
+        EffectsConfig bad;
+        CHECK(!parseEffectsConfigJson(R"({"schemaVersion":1,"windowLayering":"sideways"})", bad).empty());
+    }
 
     // Preset JSON roundtrip
     const auto presets = builtInPresets();
@@ -1608,6 +1634,326 @@ TEST(effects_snow_growth_melt_shedding_and_hwnd_reuse) {
     for (const auto& b : sim.snowBanks()) CHECK(!(b.surface.handle == 101 && b.surface.generation == 1));
 }
 
+TEST(effects_ground_surface_collects_what_misses_windows) {
+    using namespace mc::effects;
+    SceneSnapshot snap;
+    snap.revision = 1;
+    snap.desktopValid = true;
+    snap.desktopToken = 1;
+    snap.monitors = {{"M0", {0, 0, 1280, 720}, {0, 0, 1280, 720}, 1.0f, 60, true, true}};
+    // The ground lies in front of a window that reaches the bottom (a maximized one keeps its snow at the bottom);
+    // an excluded app and the taskbar cut it out.
+    WindowGeom w;
+    w.id = {700, 1}; w.bounds = {0, 560, 400, 300}; w.zOrder = 1; w.isExcluded = true;
+    WindowGeom tb;
+    tb.id = {701, 1}; tb.bounds = {1000, 680, 280, 40}; tb.zOrder = 0; tb.isTaskbar = true;
+    WindowGeom big;
+    big.id = {702, 1}; big.bounds = {300, 0, 980, 720}; big.zOrder = 2;
+    snap.windows = {tb, w, big};
+
+    CollisionScene col;
+    col.rebuild(snap, false, 12.0);
+    CHECK(col.groundSegments().size() == 1);
+    for (const auto& g : col.groundSegments()) {
+        CHECK(g.isGround && isGroundSurface(g.surface) && groundMonitorIndex(g.surface) == 0);
+        CHECK_NEAR(g.start, 400.0, 1e-6);  // excluded app cut out
+        CHECK_NEAR(g.end, 1000.0, 1e-6);   // taskbar cut out
+        CHECK_NEAR(g.coord, 720.0, 1e-6);
+    }
+    CHECK(col.sweepGround(800, 700, 800, 730, 2.0, 0).hit);
+    CHECK(!col.sweepGround(200, 700, 200, 730, 2.0, 0).hit);   // excluded app
+    CHECK(!col.sweepGround(1100, 700, 1100, 730, 2.0, 0).hit); // taskbar
+    CHECK(!col.sweepGround(800, 700, 800, 730, 2.0, 1).hit);   // other monitor
+    CHECK(!col.isOccludedForZ(800, 715, kGroundZOrder, snap));  // in front of the big window
+    CHECK(col.isOccludedForZ(200, 715, kGroundZOrder, snap));
+    const auto spans = col.visibleDepositSpans(0, 1280, 720, 20, 2, kGroundZOrder, 0, snap);
+    CHECK(spans.size() == 1 && std::abs(spans[0].a - 400.0) < 1e-6 && std::abs(spans[0].b - 1000.0) < 1e-6);
+    // An auto-hidden taskbar (a 2 px sliver on screen) leaves the ground alone.
+    snap.windows[0].bounds = {1000, 718, 280, 48};
+    col.rebuild(snap, false, 12.0);
+    CHECK(col.groundSegments().size() == 1 && std::abs(col.groundSegments()[0].end - 1280.0) < 1e-6);
+    snap.windows[0].bounds = tb.bounds;
+
+    WindowGeom tmp;
+    const WindowGeom* g = resolveSurface(snap, groundSurfaceId(0), tmp);
+    CHECK(g && g->bounds.y == 720.0 && g->bounds.w == 1280.0 && g->zOrder == kGroundZOrder);
+    CHECK(resolveSurface(snap, groundSurfaceId(3), tmp) == nullptr);
+    CHECK(!isGroundSurface(w.id));
+
+    // Snow with no window to land on settles across the bottom of the screen, within the bin cap.
+    snap.windows.clear();
+    snap.revision = 2;
+    EffectsSimulation sim(7);
+    PerformancePolicy perf;
+    perf.configure(QualityLevel::High, 60, false);
+    EffectLayerConfig snow{EffectId::E01_WinterSnow, true, descriptorOf(EffectId::E01_WinterSnow).defaults};
+    snow.params.density = 1.0;
+    snow.params.speed = 1.6;
+    snow.params.meltRate = 0.0;
+    sim.setEffectiveLayers({snow}, false, false);
+    for (int f = 0; f < 600; ++f) sim.update(1.0 / 60.0, snap, {}, perf);
+    const SnowBankState* ground = nullptr;
+    for (const auto& b : sim.snowBanks()) if (isGroundSurface(b.surface)) ground = &b;
+    CHECK(ground != nullptr);
+    if (ground) {
+        CHECK(int(ground->mass.size()) <= kHardMaxSnowBinsPerSegment);
+        CHECK(double(ground->mass.size()) * ground->binWidthPx >= 1280.0 - ground->binWidthPx);
+        float peak = 0.0f;
+        for (float m : ground->mass) { CHECK(m >= 0.0f && m <= float(ground->maxDepthPx) + 0.01f); peak = std::max(peak, m); }
+        CHECK(peak > 1.0f);
+        CHECK(ground->maxDepthPx > snow.params.maxDepthDip);  // the ground holds a deeper layer
+    }
+    const auto pkt = sim.buildRenderPacket(snap);
+    CHECK(!pkt.snowBanks.empty());
+}
+
+TEST(effects_petals_tumble_in_3d_and_lie_flat_on_the_ground) {
+    using namespace mc::effects;
+    SceneSnapshot snap;
+    snap.revision = 1;
+    snap.desktopValid = true;
+    snap.desktopToken = 1;
+    snap.monitors = {{"M0", {0, 0, 1280, 720}, {0, 0, 1280, 720}, 1.0f, 60, true, true}};
+    PerformancePolicy perf;
+    perf.configure(QualityLevel::High, 60, false);
+    EffectsSimulation sim(11);
+    EffectLayerConfig sakura{EffectId::E04_Sakura, true, descriptorOf(EffectId::E04_Sakura).defaults};
+    sakura.params.density = 1.0;
+    sakura.params.speed = 1.8;
+    sim.setEffectiveLayers({sakura}, false, false);
+
+    bool sawTumble = false, sawBackFace = false;
+    for (int f = 0; f < 900; ++f) {
+        sim.update(1.0 / 60.0, snap, {}, perf);
+        for (const auto& p : sim.particlePool()) {
+            if (!p.active || p.sprite != SpriteKind::SakuraPetal) continue;
+            CHECK(std::isfinite(p.tumble) && std::abs(p.tumble) <= 3.15);
+            if (p.tumbleRate != 0.0) sawTumble = true;
+            if (std::cos(p.tumble) < -0.5) sawBackFace = true;
+        }
+    }
+    CHECK(sawTumble && sawBackFace);
+    int onGround = 0;
+    for (const auto& dep : sim.discreteDeposits()) {
+        if (!isGroundSurface(dep.surface)) continue;
+        ++onGround;
+        CHECK(dep.flatY > 0.3 && dep.flatY < 0.7);
+        CHECK(dep.maxAge >= 45.0);
+    }
+    CHECK(onGround > 0);
+
+    // A brisk pointer sweep along the bottom scatters the pile; nothing is kept about the pointer.
+    const auto shedBefore = sim.shedDeposits();
+    for (int f = 0; f < 40; ++f)
+        sim.update(1.0 / 60.0, snap, {20.0 + f * 30.0, 717.0, true, false, false}, perf);
+    CHECK(sim.shedDeposits() > shedBefore);
+
+    // Reduce Motion keeps the turn slow.
+    EffectsSimulation calm(12);
+    calm.setEffectiveLayers({sakura}, true, false);
+    for (int f = 0; f < 120; ++f) calm.update(1.0 / 60.0, snap, {}, perf);
+    for (const auto& p : calm.particlePool())
+        if (p.active && p.sprite == SpriteKind::SakuraPetal) CHECK(std::abs(p.tumbleRate) <= 7.4 * 0.35 + 1e-9);
+}
+
+TEST(effects_snowballs_roll_merge_stack_and_fall) {
+    using namespace mc::effects;
+    // Contact rule
+    CHECK(classifySnowballContact(10, 9, false, false, 10, 0) == SnowballContact::Merge);
+    CHECK(classifySnowballContact(14, 8, false, false, 14, 0) == SnowballContact::Climb);
+    CHECK(classifySnowballContact(14, 8, true, false, 10, 1) == SnowballContact::Climb);   // third ball: the head
+    CHECK(classifySnowballContact(14, 8, true, false, 9, 2) == SnowballContact::Bump);     // snowman complete
+    CHECK(classifySnowballContact(14, 3, false, false, 14, 0) == SnowballContact::Bump);   // too small to climb
+    CHECK(classifySnowballContact(14, 12, true, false, 14, 0) == SnowballContact::Climb);  // a rider blocks merging
+
+    SceneSnapshot snap;
+    snap.revision = 1;
+    snap.desktopValid = true;
+    snap.desktopToken = 1;
+    snap.monitors = {{"M0", {0, 0, 1280, 720}, {0, 0, 1280, 720}, 1.0f, 60, true, true}};
+    WindowGeom w;
+    w.id = {800, 1}; w.bounds = {200, 160, 800, 300}; w.zOrder = 0;
+    snap.windows = {w};
+    PerformancePolicy perf;
+    perf.configure(QualityLevel::High, 60, false);
+    EffectsSimulation sim(21);
+    EffectLayerConfig snow{EffectId::E01_WinterSnow, true, descriptorOf(EffectId::E01_WinterSnow).defaults};
+    snow.params.density = 1.0;
+    snow.params.speed = 1.6;
+    snow.params.meltRate = 0.0;
+    snow.params.cursorInteraction = true;
+    sim.setEffectiveLayers({snow}, false, false);
+    for (int f = 0; f < 900; ++f) sim.update(1.0 / 60.0, snap, {}, perf);
+
+    // A slow pointer sweep along the window's snow rolls a ball that grows as it goes.
+    for (int f = 0; f < 120; ++f)
+        sim.update(1.0 / 60.0, snap, {300.0 + f * 2.0, 156.0, true, false, false}, perf);
+    double maxR = 0.0;
+    bool onWindow = false;
+    for (const auto& b : sim.snowballs()) {
+        CHECK(std::isfinite(b.x) && std::isfinite(b.y) && b.radius > 0.0);
+        if (!b.falling && b.surface == w.id) { onWindow = true; maxR = std::max(maxR, b.radius); }
+    }
+    CHECK(onWindow);
+    CHECK(maxR > 3.6);
+    CHECK(int(sim.snowballs().size()) <= kHardMaxSnowballsGlobal);
+
+    // A quick drag throws loose balls off; they land (or break) below within a few seconds. (No new balls form meanwhile.)
+    snow.params.accumulation = false;
+    sim.setEffectiveLayers({snow}, false, false);
+    snap.windows[0].vx = 1000.0;
+    for (int f = 0; f < 40; ++f) {
+        snap.revision = 2 + f;
+        snap.windows[0].bounds.x += 1000.0 / 60.0;
+        sim.update(1.0 / 60.0, snap, {}, perf);
+    }
+    snap.revision = 100;
+    snap.windows[0].vx = 0.0;
+    for (int f = 0; f < 240; ++f) sim.update(1.0 / 60.0, snap, {}, perf);
+    for (const auto& b : sim.snowballs()) {
+        CHECK(!b.falling);
+        bool rider = false;
+        for (const auto& o : sim.snowballs()) if (o.below == b.id) rider = true;
+        CHECK(!(b.below == 0 && !rider && b.surface == w.id));  // no loose ball stayed on the shaken window
+    }
+
+    // Closing the window drops everything; clearing resets.
+    sim.clearRuntimeDeposits();
+    CHECK(sim.snowballs().empty());
+}
+
+TEST(effects_rain_fills_water_at_the_bottom_and_drains) {
+    using namespace mc::effects;
+    SceneSnapshot snap;
+    snap.revision = 1;
+    snap.desktopValid = true;
+    snap.desktopToken = 1;
+    snap.monitors = {{"M0", {0, 0, 1280, 720}, {0, 0, 1280, 720}, 1.0f, 60, true, true}};
+    PerformancePolicy perf;
+    perf.configure(QualityLevel::High, 60, false);
+    EffectsSimulation sim(31);
+    EffectLayerConfig rain{EffectId::E07_Rain, true, descriptorOf(EffectId::E07_Rain).defaults};
+    rain.params.density = 1.0;
+    sim.setEffectiveLayers({rain}, false, false);
+    bool sawRipple = false;
+    for (int f = 0; f < 420; ++f) {
+        sim.update(1.0 / 60.0, snap, {}, perf);
+        if (!sim.waterRipples().empty()) sawRipple = true;
+        CHECK(int(sim.waterRipples().size()) <= kHardMaxWaterRipplesGlobal);
+    }
+    CHECK(sawRipple);
+    CHECK(sim.groundWater().size() == 1);
+    if (!sim.groundWater().empty()) {
+        CHECK(sim.groundWater()[0].level > 0.5 && sim.groundWater()[0].level <= 1.0);
+    }
+    const auto pkt = sim.buildRenderPacket(snap);
+    CHECK(pkt.groundWater.size() == 1);
+
+    // Rain off: the water drains away and nothing is left behind.
+    sim.setEffectiveLayers({}, false, false);
+    for (int f = 0; f < 60 * 20; ++f) sim.update(1.0 / 60.0, snap, {}, perf);
+    CHECK(sim.groundWater().empty());
+    CHECK(sim.waterRipples().empty());
+}
+
+TEST(effects_window_layering_masks) {
+    using namespace mc::effects;
+    SceneSnapshot snap;
+    snap.monitors = {{"M0", {0, 0, 1000, 800}, {0, 0, 1000, 760}, 1.0f, 60, true, true}};
+    WindowGeom a; a.id = {1, 1}; a.bounds = {100, 100, 300, 200}; a.zOrder = 0; a.focused = true;
+    WindowGeom b; b.id = {2, 1}; b.bounds = {300, 200, 400, 300}; b.zOrder = 1;
+    WindowGeom m; m.id = {3, 1}; m.bounds = {0, 0, 0, 0}; m.minimized = true;
+    WindowGeom tb; tb.id = {4, 1}; tb.bounds = {0, 760, 1000, 40}; tb.isTaskbar = true; tb.focused = true;
+    snap.windows = {a, b, m, tb};
+
+    CHECK(layeringHoles(snap, WindowLayering::OverWindows).empty());
+    CHECK(layeringHoles(snap, WindowLayering::BehindWindows).size() == 3);  // minimized skipped, taskbar kept
+    const auto focusHoles = layeringHoles(snap, WindowLayering::BehindFocused);
+    CHECK(focusHoles.size() == 1 && focusHoles[0] == a.bounds);              // focused app window only
+
+    // Region = area minus holes: disjoint, outside every hole, and the areas add up.
+    const Rect area{0, 0, 1000, 800};
+    const auto holes = layeringHoles(snap, WindowLayering::BehindWindows);
+    const auto rects = visibleRegionRects(area, holes);
+    double sum = 0.0;
+    for (std::size_t i = 0; i < rects.size(); ++i) {
+        const auto& r = rects[i];
+        CHECK(!r.empty());
+        sum += r.w * r.h;
+        for (const auto& h : holes) CHECK(!r.intersects(h));
+        for (std::size_t j = i + 1; j < rects.size(); ++j) CHECK(!r.intersects(rects[j]));
+    }
+    // union of holes: 300*200 + 400*300 - overlap(100*100) + 1000*40
+    CHECK_NEAR(sum, 1000.0 * 800.0 - (60000.0 + 120000.0 - 10000.0 + 40000.0), 1e-6);
+    CHECK(rects.size() <= 12);  // repeated bands merge
+    // No holes: the area itself.
+    const auto whole = visibleRegionRects(area, {});
+    CHECK(whole.size() == 1 && whole[0] == area);
+    // A hole covering everything leaves nothing.
+    CHECK(visibleRegionRects(area, {{-10, -10, 2000, 2000}}).empty());
+}
+
+TEST(effects_items_ride_and_follow_the_pointer) {
+    using namespace mc::effects;
+    SceneSnapshot snap;
+    snap.revision = 1;
+    snap.desktopValid = true;
+    snap.desktopToken = 1;
+    snap.monitors = {{"M0", {0, 0, 1280, 720}, {0, 0, 1280, 720}, 1.0f, 60, true, true}};
+    PerformancePolicy perf;
+    perf.configure(QualityLevel::High, 60, false);
+    EffectsSimulation sim(41);
+    EffectLayerConfig sakura{EffectId::E04_Sakura, true, descriptorOf(EffectId::E04_Sakura).defaults};
+    sakura.params.density = 1.0;
+    sakura.params.speed = 1.6;
+    sakura.params.cursorInteraction = true;
+    sim.setEffectiveLayers({sakura}, false, false);
+
+    // A still pointer catches petals on its tip and arrow edge, never more than the cap.
+    int maxPerched = 0;
+    for (int f = 0; f < 60 * 40; ++f) {
+        sim.update(1.0 / 60.0, snap, {640.0, 360.0, true, false, false}, perf);
+        maxPerched = std::max(maxPerched, sim.perchedOnCursorCount());
+    }
+    CHECK(maxPerched > 0 && maxPerched <= 8);
+    // While resting they move with the pointer.
+    sim.update(1.0 / 60.0, snap, {650.0, 362.0, true, false, false}, perf);
+    const auto pkt = sim.buildRenderPacket(snap);
+    for (const auto& p : pkt.particles) {
+        if (!p.perched) continue;
+        CHECK(std::abs(p.x - (650.0 + p.perchDx)) < 1e-6 && std::abs(p.y - (362.0 + p.perchDy)) < 1e-6);
+        CHECK(p.perchDx > -2.5 && p.perchDx < 13.5);
+    }
+    // A flick throws them off: none left on the pointer, and they fly the flick's way.
+    for (int f = 0; f < 6; ++f) sim.update(1.0 / 60.0, snap, {650.0 + 30.0 * (f + 1), 362.0, true, false, false}, perf);
+    CHECK(sim.perchedOnCursorCount() == 0);
+
+    // Wake: a sweep across falling petals carries the ones near its path along.
+    EffectsSimulation calm(42);
+    calm.setEffectiveLayers({sakura}, false, false);
+    for (int f = 0; f < 60 * 10; ++f) calm.update(1.0 / 60.0, snap, {}, perf);
+    int carried = 0;
+    double cx = 100.0;
+    for (int f = 0; f < 40; ++f) {
+        cx += 25.0;  // 1500 px/s to the right along y = 300
+        calm.update(1.0 / 60.0, snap, {cx, 300.0, true, false, false}, perf);
+    }
+    for (const auto& p : calm.particlePool())
+        if (p.active && !p.perched && std::abs(p.y - 300.0) < 60.0 && p.x < cx && p.vx > 200.0) ++carried;
+    CHECK(carried > 0);
+    for (const auto& p : calm.particlePool())
+        if (p.active) CHECK(std::isfinite(p.x) && std::isfinite(p.vx) && std::abs(p.omega) <= 9.0 + 1e-9);
+
+    // Interaction off: nothing ever rests on the pointer.
+    EffectsSimulation off(43);
+    sakura.params.cursorInteraction = false;
+    off.setEffectiveLayers({sakura}, false, false);
+    for (int f = 0; f < 60 * 20; ++f) {
+        off.update(1.0 / 60.0, snap, {640.0, 360.0, true, false, false}, perf);
+        CHECK(off.perchedOnCursorCount() == 0);
+    }
+}
+
 TEST(effects_paced_sync_interval) {
     using mc::effects::pacedSyncInterval;
     CHECK(pacedSyncInterval(240.0, 60) == 4);
@@ -1616,6 +1962,13 @@ TEST(effects_paced_sync_interval) {
     CHECK(pacedSyncInterval(59.94, 60) == 1);
     CHECK(pacedSyncInterval(60.0, 120) == 1);   // slower than the cap: every refresh
     CHECK(pacedSyncInterval(240.0, 120) == 2);
+    CHECK(pacedSyncInterval(144.0, 144) == 1);
+    CHECK(pacedSyncInterval(143.9, 144) == 1);
+    CHECK(pacedSyncInterval(240.0, 240) == 1);
+    CHECK(pacedSyncInterval(360.0, 180) == 2);
+    CHECK(pacedSyncInterval(240.0, 144) == 0);  // 1.67: the timer paces
+    CHECK(pacedSyncInterval(240.0, 180) == 0);
+    CHECK(pacedSyncInterval(60.0, 240) == 1);   // slower monitor: every refresh
     CHECK(pacedSyncInterval(144.0, 60) == 0);   // 2.4: no whole number, the timer paces
     CHECK(pacedSyncInterval(165.0, 60) == 0);
     CHECK(pacedSyncInterval(75.0, 60) == 0);    // would be 75 FPS, over the cap

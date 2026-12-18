@@ -56,6 +56,10 @@ struct SceneSnapshot {
     std::vector<WindowGeom> windows;  // Sorted top-to-bottom (increasing zOrder)
 };
 
+// Resolves a surface id to its geometry: the window itself, or for a ground id a zero-height strip along the bottom
+// of the monitor, written into `ground`. Returns null when the surface no longer exists.
+const WindowGeom* resolveSurface(const SceneSnapshot& snap, SurfaceId id, WindowGeom& ground);
+
 enum class EdgeKind : std::uint8_t { Top, Bottom, Left, Right };
 
 struct Span1D {
@@ -79,9 +83,22 @@ struct ExposedSegment {
     double vx = 0.0, vy = 0.0;
     double ax = 0.0, ay = 0.0;
     bool isTaskbar = false;
+    bool isGround = false;   // Bottom edge of a monitor: the floor everything falls onto
+    double surfaceWidth = 0.0;  // width of the whole surface (window or monitor), for Top segments
     bool teleported = false;
     double length() const { return end - start; }
 };
+
+// The bottom of each monitor is a surface of its own ("ground"): snow, petals, leaves, snowballs and rain water
+// settle there. Its id is synthetic (a tag no HWND uses); it lies in front of the windows that reach down to it.
+inline constexpr std::uint64_t kGroundSurfaceTag = 0x4752'4F55'0000'0000ull;  // "GROU"
+inline constexpr int kGroundZOrder = 1 << 20;  // marks ground deposits; the ground draws in front of windows
+inline SurfaceId groundSurfaceId(int monitorIndex) {
+    return {kGroundSurfaceTag | std::uint64_t(std::uint32_t(monitorIndex) + 1u), 1};
+}
+inline bool isGroundSurface(SurfaceId id) { return (id.handle & 0xFFFF'FFFF'0000'0000ull) == kGroundSurfaceTag; }
+inline int groundMonitorIndex(SurfaceId id) { return int(std::uint32_t(id.handle & 0xFFFF'FFFFull)) - 1; }
+
 
 struct CollisionHit {
     bool hit = false;
@@ -113,6 +130,13 @@ public:
     // Checks if a point (x, y) on a surface with `zOrder` is occluded by any higher Z-order window.
     bool isOccludedForZ(double x, double y, int zOrder, const SceneSnapshot& snap) const;
 
+    // Each monitor's bottom edge, in front of the windows; a taskbar or an excluded app covering it is cut out.
+    // isOccludedForZ and visibleDepositSpans treat kGroundZOrder by these segments.
+    const std::vector<ExposedSegment>& groundSegments() const { return groundSegments_; }
+    // Swept test against the ground of `monitorIndex` only (the floor is static).
+    CollisionHit sweepGround(double x0, double y0, double x1, double y1, double radius, int monitorIndex) const;
+    bool groundCovers(double x, int monitorIndex) const;
+
     // Swept collision query from (x0, y0) to (x1, y1) with radius `r`.
     // When `sideAndBottom` is false, tests only top exposed ledges (fast path for snow/petals/leaves/rain).
     CollisionHit sweep(double x0, double y0, double x1, double y1, double radius, double dt, bool sideAndBottom = false) const;
@@ -126,6 +150,7 @@ private:
     std::uint64_t revision_ = 0;
     std::vector<ExposedSegment> topSegments_;
     std::vector<ExposedSegment> allSegments_;
+    std::vector<ExposedSegment> groundSegments_;
     std::vector<Rect> excludedRegions_;
 
     // Uniform Y-band spatial index for topSegments_ (avoids O(particles * windows)).

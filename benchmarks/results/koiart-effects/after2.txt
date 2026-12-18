@@ -1,0 +1,89 @@
+
+scenario         : Effects OFF (idle)
+cpu_pct          : 0
+private_mb       : 51.37
+ws_mb            : 38.58
+gpu_dedicated_mb : 11.55
+gpu_shared_mb    : 33.03
+gpu_3d_pct       : 0
+handles          : 1105
+threads          : 26
+loop_fps         : 
+work_mean_ms     : 0
+work_max_ms      : 0
+
+scenario         : E01 Winter Snow (60 FPS)
+cpu_pct          : 1.06
+private_mb       : 88.09
+ws_mb            : 73.54
+gpu_dedicated_mb : 24.21
+gpu_shared_mb    : 108.06
+gpu_3d_pct       : 14.41
+handles          : 1959
+threads          : 43
+loop_fps         : 60.0
+work_mean_ms     : 2.48
+work_max_ms      : 22.38
+m0               : 291 frames (32% of expected counted: UNRELIABLE), 91.8% on beat (4 refr.), 1:0 2:0 3:12 4:267 5:12 6+:0
+m1               : 894 frames (99% of expected counted), 93.8% on beat (4 refr.), 1:0 2:0 3:28 4:839 5:26 6+:1
+
+scenario         : E01 Snow + E02 Golden Mai (60 FPS)
+cpu_pct          : 1.039
+private_mb       : 90.02
+ws_mb            : 76.25
+gpu_dedicated_mb : 23.72
+gpu_shared_mb    : 110.06
+gpu_3d_pct       : 16.86
+handles          : 1969
+threads          : 43
+loop_fps         : 60.2
+work_mean_ms     : 2.37
+work_max_ms      : 7.76
+m0               : 889 frames (99% of expected counted), 96.9% on beat (4 refr.), 1:0 2:0 3:14 4:861 5:14 6+:0
+m1               : 891 frames (99% of expected counted), 97.5% on beat (4 refr.), 1:0 2:0 3:11 4:869 5:11 6+:0
+
+scenario         : E01 Snow + E02 Golden Mai (120 FPS)
+cpu_pct          : 1.868
+private_mb       : 88.23
+ws_mb            : 73.23
+gpu_dedicated_mb : 23.71
+gpu_shared_mb    : 108.06
+gpu_3d_pct       : 21.38
+handles          : 1963
+threads          : 43
+loop_fps         : 120.1
+work_mean_ms     : 2.19
+work_max_ms      : 5.77
+m0               : 933 frames (52% of expected counted: UNRELIABLE), 84.9% on beat (2 refr.), 1:71 2:792 3:68 4:2 5:0 6+:0
+m1               : 1658 frames (92% of expected counted), 75.7% on beat (2 refr.), 1:183 2:1255 3:202 4:18 5:0 6+:0
+
+scenario         : E04 Sakura (60 FPS)
+cpu_pct          : 0.308
+private_mb       : 88.86
+ws_mb            : 72.81
+gpu_dedicated_mb : 28.93
+gpu_shared_mb    : 94.06
+gpu_3d_pct       : 3.19
+handles          : 1963
+threads          : 43
+loop_fps         : 60.1
+work_mean_ms     : 1.29
+work_max_ms      : 39.47
+m0               : 293 frames (33% of expected counted: UNRELIABLE), 97.6% on beat (4 refr.), 1:0 2:0 3:4 4:286 5:3 6+:0
+m1               : 891 frames (99% of expected counted), 97% on beat (4 refr.), 1:0 2:0 3:14 4:864 5:11 6+:2
+
+scenario         : E07 Rain (60 FPS)
+cpu_pct          : 0.912
+private_mb       : 84.4
+ws_mb            : 67.89
+gpu_dedicated_mb : 26.64
+gpu_shared_mb    : 98.06
+gpu_3d_pct       : 12.01
+handles          : 1965
+threads          : 43
+loop_fps         : 60.1
+work_mean_ms     : 1.9
+work_max_ms      : 6.37
+m0               : 898 frames (100% of expected counted), 95.8% on beat (4 refr.), 1:0 2:0 3:19 4:860 5:19 6+:0
+m1               : 898 frames (100% of expected counted), 95.9% on beat (4 refr.), 1:0 2:0 3:19 4:861 5:18 6+:0
+

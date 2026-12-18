@@ -114,8 +114,14 @@ enum CtrlId {
     ID_FX_FPS_30,
     ID_FX_FPS_60,
     ID_FX_FPS_120,
+    ID_FX_FPS_144,
+    ID_FX_FPS_180,
+    ID_FX_FPS_240,
     ID_FX_SCOPE_ALL,
     ID_FX_SCOPE_PRIMARY,
+    ID_FX_LAYER_OVER,
+    ID_FX_LAYER_BEHIND,
+    ID_FX_LAYER_BEHIND_FOCUSED,
     ID_FX_PAUSE_FS,
     ID_FX_PAUSE_BATT,
     ID_FX_REDUCE_MOTION,
@@ -264,13 +270,87 @@ bool isEffectActive(const effects::EffectsConfig& cfg, effects::EffectId id) {
     return l && l->enabled;
 }
 
-std::wstring effectsStatusBadge(const effects::EffectsConfig& ec, const effects::RuntimeMetrics& m, bool& okOut) {
+// Vietnamese name and description for each catalog effect, in E01..E45 order.
+const std::pair<const wchar_t*, const wchar_t*> kEffectTextVi[] = {
+    {L"Tuyết mùa đông", L"Bông tuyết rơi tự nhiên, đọng thành lớp tuyết trên mép cửa sổ và thanh tác vụ, rơi khi kéo nhanh và tan dần."},
+    {L"Hoa mai vàng", L"Hoa mai vàng năm cánh ngày Tết với nhụy vàng cam, cánh rơi lả tả và đọng trên các mép."},
+    {L"Hoa đào", L"Hoa đào hồng ngày Tết với cánh nhọn, bay nhẹ và đọng thưa trên mép cửa sổ."},
+    {L"Hoa anh đào", L"Cánh anh đào hồng phấn có khía, đung đưa ngang rõ rệt và trôi nhẹ."},
+    {L"Gió hè", L"Nắng ấm nơi góc màn hình cùng bụi vàng lơ lửng và làn gió nhẹ."},
+    {L"Lá thu", L"Lá phong, sồi, bạch quả và bạch dương sắc vàng, hổ phách, đỏ thẫm xoay rơi, chồng và trượt trên mép."},
+    {L"Mưa", L"Vệt mưa xiên, bắn tung trên mép, mặt nước gợn sóng ở đáy màn hình và giọt nước trượt dọc viền cửa sổ."},
+    {L"Sương giá", L"Tinh thể băng phân nhánh mọc dần từ góc và viền cửa sổ mà không che nội dung."},
+    {L"Sương mù", L"Màn sương mỏng trôi nhẹ dọc mép dưới màn hình và thanh tác vụ."},
+    {L"Giông bão", L"Mưa giật kèm ánh chớp dịu tùy chọn (mặc định tắt, bị chặn khi bật Giảm chuyển động)."},
+    {L"Mưa đá", L"Hạt băng nặng nảy và giảm dần trên mép cửa sổ và thanh tác vụ."},
+    {L"Cầu vồng", L"Vòng cung quang phổ trong mờ mờ dần nơi góc trên, không chụp màn hình."},
+    {L"Đom đóm", L"Đốm sáng vàng xanh ấm trôi lững lờ, nhấp nháy lệch nhịp và né con trỏ nhẹ nhàng."},
+    {L"Bụi sao", L"Điểm sao lấp lánh li ti và thỉnh thoảng có sao băng vụt qua."},
+    {L"Cực quang", L"Dải sáng xanh ngọc và tím trong mờ uốn lượn dọc mép trên màn hình."},
+    {L"Than hồng", L"Tia lửa hổ phách ấm bốc lên với xoáy nhẹ và tắt dần tự nhiên."},
+    {L"Bong bóng", L"Bong bóng xà phòng óng ánh bay lên lắc lư, nảy khỏi mép và vỡ gần con trỏ."},
+    {L"Dưới đáy biển", L"Không gian xanh đại dương, bong bóng nổi lên và bóng sinh vật biển phát sáng trôi."},
+    {L"Bụi phép thuật", L"Hạt sáng huyền ảo xoay quanh con trỏ, không ghi lại thao tác."},
+    {L"Mưa ký tự", L"Cột ký tự tổng hợp rơi với vệt sáng mờ (không dùng dữ liệu người dùng)."},
+    {L"Thú cưng", L"Mèo và chó nhỏ đi dạo, ngủ trưa và nhảy trên mép cửa sổ và thanh tác vụ."},
+    {L"Thiên nhiên sống", L"Dây leo, lá và nụ nhỏ mọc có giới hạn dọc viền cửa sổ."},
+    {L"Cành mai nở", L"Cành mai bám vào góc cửa sổ, nụ dần nở thành hoa vàng năm cánh."},
+    {L"Bươm bướm", L"Bươm bướm bay khắp màn hình, đậu trên mép cửa sổ và bay đi khi con trỏ đến gần."},
+    {L"Thế giới tí hon", L"Chim cánh cụt và người tuyết tí hon sống trên mép cửa sổ và thanh tác vụ."},
+    {L"Tết Nguyên Đán", L"Không khí Tết với mai vàng, hoa đào, đèn lồng đỏ đung đưa và ánh vàng ấm."},
+    {L"Trung thu", L"Đèn ông sao, ánh trăng rằm dịu và đốm sáng ấm trôi nhẹ."},
+    {L"Giáng sinh", L"Tuyết đọng, sương giá nơi góc và đèn lễ hội ấm dọc mép (không nhấp nháy)."},
+    {L"Năm mới", L"Mưa giấy hoa và lấp lánh vàng ăn mừng, có giới hạn số lần."},
+    {L"Halloween", L"Lá thu trôi, sương ma mị thấp và bí ngô tí hon nằm trên mép cửa sổ."},
+    {L"Lễ tình nhân", L"Cánh hồng mềm, trái tim nhỏ bay lơ lửng và ánh hồng ấm dịu."},
+    {L"Sinh nhật", L"Bóng bay và một đợt giấy hoa khi bật thủ công hoặc đúng ngày sinh nhật đã đặt."},
+    {L"Vệt cửa sổ", L"Viền mờ dần phía sau cửa sổ di chuyển nhanh, chỉ dùng hình học (không chụp màn hình)."},
+    {L"Viền sáng cửa sổ", L"Viền sáng bo tròn trong mờ quanh cửa sổ đang dùng."},
+    {L"Gợn sóng cửa sổ", L"Vòng sóng mềm lan ra khi chọn hoặc snap cửa sổ."},
+    {L"Tan thành hạt", L"Chùm hạt trong khung cửa sổ khi đóng/thu nhỏ (không chụp màn hình)."},
+    {L"Snap nam châm", L"Đường sáng ngắn khi cửa sổ snap vào mép hoặc góc màn hình."},
+    {L"Cửa sổ đàn hồi (POC)", L"Khung trong mờ đàn hồi theo gia tốc kéo, chỉ hình học (không làm méo cửa sổ khác)."},
+    {L"Hoạt ảnh lò xo (POC)", L"Viền sáng chuyển động kiểu lò xo theo vị trí di chuyển/snap của cửa sổ."},
+    {L"Đổi kích thước mượt (POC)", L"Đường dẫn ở góc/mép khi đổi kích thước cửa sổ, không làm chậm thao tác gốc."},
+    {L"Chuyển màn hình ảo (POC)", L"Lớp phủ trong mờ có hướng khi chuyển Virtual Desktop, cô lập chặt từng desktop."},
+    {L"Vệt con trỏ", L"Dải sáng và lấp lánh mờ dần theo con trỏ, chỉ giữ tạm trong bộ nhớ (không lưu)."},
+    {L"Gợn sóng khi bấm", L"Vòng sóng trong mờ lan ra tại vị trí bấm chuột (không lưu lịch sử, không chặn chuột)."},
+    {L"Hút/đẩy hạt", L"Trường hút hoặc đẩy quanh con trỏ tác động lên các hạt đang rơi."},
+    {L"Đèn chiếu con trỏ", L"Vùng sáng dịu quanh con trỏ và làm tối nhẹ phần còn lại, dùng khi trình chiếu."}
+};
+
+std::wstring effectName(const effects::EffectDescriptor& d, bool vi) {
+    const int i = int(d.id) - 1;
+    return vi && i >= 0 && i < int(std::size(kEffectTextVi)) ? kEffectTextVi[i].first : toWide(d.displayName);
+}
+
+std::wstring effectDescription(const effects::EffectDescriptor& d, bool vi) {
+    const int i = int(d.id) - 1;
+    return vi && i >= 0 && i < int(std::size(kEffectTextVi)) ? kEffectTextVi[i].second : toWide(d.description);
+}
+
+// The weather client reports in English; the few fixed summaries it can give are translated here.
+std::wstring weatherSummary(const std::string& s, bool vi) {
+    if (!vi) return toWide(s);
+    if (s == "Weather unavailable (using offline fallback)") return L"Không có dữ liệu thời tiết (dùng quy tắc ngoại tuyến)";
+    if (s == "Weather disabled (offline)") return L"Đã tắt thời tiết (ngoại tuyến)";
+    static const std::pair<const char*, const wchar_t*> cond[] = {
+        {"Clear", L"Trời quang"}, {"Cloudy", L"Nhiều mây"}, {"Rain", L"Mưa"},
+        {"Snow", L"Tuyết"}, {"Storm", L"Giông bão"}, {"Unknown", L"Không rõ"}};
+    const std::string pre = "Open-Meteo: ";
+    if (s.rfind(pre, 0) == 0)
+        for (const auto& [en, vn] : cond)
+            if (s.substr(pre.size()) == en) return L"Open-Meteo: " + std::wstring(vn);
+    return toWide(s);
+}
+
+std::wstring effectsStatusBadge(const effects::EffectsConfig& ec, const effects::RuntimeMetrics& m, bool& okOut, bool vi) {
     okOut = false;
-    if (!ec.masterEnabled) return L"Off";
-    if (m.state == effects::LifecycleState::Faulted) return L"Faulted";
-    if (m.suppressionMask != effects::SuppressNone) return L"Paused";
+    if (!ec.masterEnabled) return vi ? L"Tắt" : L"Off";
+    if (m.state == effects::LifecycleState::Faulted) return vi ? L"Lỗi" : L"Faulted";
+    if (m.suppressionMask != effects::SuppressNone) return vi ? L"Tạm dừng" : L"Paused";
     okOut = true;
-    return L"Active";
+    return vi ? L"Đang chạy" : L"Active";
 }
 
 std::wstring friendlyExeName(const std::wstring& exe) {
@@ -294,26 +374,26 @@ bool trafficEffectiveOn(const RegistryData& user, const std::wstring& exe, const
     return trafficCoversByDefault(user.mode, exe, info);
 }
 
-std::wstring trafficRowSubtitle(const RegistryData& user, const std::wstring& exe, const AppInfo* info) {
+std::wstring trafficRowSubtitle(const RegistryData& user, const std::wstring& exe, const AppInfo* info, bool vi) {
     std::wstring out = exe;
     auto it = user.apps.find(exe);
     const bool hasOverride = (it != user.apps.end() && it->second.enabled);
     if (info && info->windows > 0) {
         wchar_t buf[48];
-        swprintf_s(buf, L"  •  Active (%d %s)", info->windows, info->windows == 1 ? L"window" : L"windows");
+        swprintf_s(buf, vi ? L"  •  Đang mở (%d %s)" : L"  •  Active (%d %s)", info->windows, vi ? L"cửa sổ" : info->windows == 1 ? L"window" : L"windows");
         out += buf;
     } else if (hasOverride && !*it->second.enabled) {
-        out += L"  •  Excluded by you";
+        out += (vi ? L"  •  Bạn đã loại trừ" : L"  •  Excluded by you");
     } else if (hasOverride && *it->second.enabled) {
-        out += L"  •  Enabled by you";
+        out += (vi ? L"  •  Bạn đã bật" : L"  •  Enabled by you");
     } else if (info && info->known) {
-        if (info->verdict == Verdict::Supported && info->source == StripSource::Verified) out += L"  •  Verified profile";
-        else if (info->verdict == Verdict::Supported) out += L"  •  Supported";
-        else if (info->verdict == Verdict::Partial) out += L"  •  Compatible (partial)";
-        else if (info->verdict == Verdict::Excluded) out += L"  •  Excluded";
-        else out += L"  •  Unsupported";
+        if (info->verdict == Verdict::Supported && info->source == StripSource::Verified) out += (vi ? L"  •  Hồ sơ đã kiểm chứng" : L"  •  Verified profile");
+        else if (info->verdict == Verdict::Supported) out += (vi ? L"  •  Hỗ trợ" : L"  •  Supported");
+        else if (info->verdict == Verdict::Partial) out += (vi ? L"  •  Tương thích (một phần)" : L"  •  Compatible (partial)");
+        else if (info->verdict == Verdict::Excluded) out += (vi ? L"  •  Bị loại trừ" : L"  •  Excluded");
+        else out += (vi ? L"  •  Không hỗ trợ" : L"  •  Unsupported");
     } else {
-        out += L"  •  Not seen yet";
+        out += (vi ? L"  •  Chưa thấy" : L"  •  Not seen yet");
     }
     return out;
 }
@@ -698,7 +778,7 @@ void ControlCenterWindow::rebuildScene() {
             addSegments(colX + pad, colW - pad * 2, cy, {
                 {ID_MC_FEEL_SNAPPY, T(L"Snappy", L"Nhanh gọn"), feel == ui::FeelPreset::Snappy},
                 {ID_MC_FEEL_BALANCED, T(L"Balanced", L"Cân bằng"), feel == ui::FeelPreset::Balanced},
-                {ID_MC_FEEL_MAC, L"macOS Smooth", feel == ui::FeelPreset::MacSmooth},
+                {ID_MC_FEEL_MAC, T(L"macOS Smooth", L"Mượt kiểu macOS"), feel == ui::FeelPreset::MacSmooth},
             });
             addToggleRow(ID_MC_BLUR_ENABLED, colX + pad, colW - pad * 2, cy,
                          T(L"Wallpaper backdrop blur", L"Làm mờ hình nền phía sau"),
@@ -749,11 +829,11 @@ void ControlCenterWindow::rebuildScene() {
             double bx = colX + pad;
             const double bh = px(30.0);
             addButton(ID_TL_ADD_APP, {bx, cy, px(136.0), bh},
-                      tlSubTab_ == 2 ? L"Exclude App (.exe)..." : L"Add App (.exe)...", false);
+                      tlSubTab_ == 2 ? T(L"Exclude App (.exe)...", L"Loại trừ ứng dụng (.exe)...") : T(L"Add App (.exe)...", L"Thêm ứng dụng (.exe)..."), false);
             bx += px(144.0);
-            addButton(ID_TL_REFRESH, {bx, cy, px(90.0), bh}, L"Refresh", false);
+            addButton(ID_TL_REFRESH, {bx, cy, px(90.0), bh}, T(L"Refresh", L"Làm mới"), false);
             bx += px(98.0);
-            addButton(ID_TL_RESET_RULES, {bx, cy, px(124.0), bh}, L"Reset All Rules", false);
+            addButton(ID_TL_RESET_RULES, {bx, cy, px(124.0), bh}, T(L"Reset All Rules", L"Đặt lại mọi quy tắc"), false);
             cy += bh + px(12.0);
 
             int customCount = 0, exclCount = 0;
@@ -762,17 +842,17 @@ void ControlCenterWindow::rebuildScene() {
                 else if (st.enabled && !*st.enabled) ++exclCount;
             }
             wchar_t lblDet[48], lblCus[48], lblExc[48];
-            swprintf_s(lblDet, L"Detected (%zu)", detected.size());
-            swprintf_s(lblCus, L"Custom (%d)", customCount);
-            swprintf_s(lblExc, L"Excluded (%d)", exclCount);
+            swprintf_s(lblDet, T(L"Detected (%zu)", L"Đã phát hiện (%zu)").c_str(), detected.size());
+            swprintf_s(lblCus, T(L"Custom (%d)", L"Tùy chỉnh (%d)").c_str(), customCount);
+            swprintf_s(lblExc, T(L"Excluded (%d)", L"Loại trừ (%d)").c_str(), exclCount);
             addSegments(colX + pad, colW - pad * 2, cy, {
                 {ID_TL_SUBTAB_DETECTED, lblDet, tlSubTab_ == 0},
                 {ID_TL_SUBTAB_CUSTOM, lblCus, tlSubTab_ == 1},
                 {ID_TL_SUBTAB_EXCLUDED, lblExc, tlSubTab_ == 2},
             }, 30.0);
             cy += px(4.0);
-            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Traffic Lights & Window Tiling",
-                              trafficOn ? L"Running" : L"Off", trafficOn});
+            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, T(L"Traffic Lights & Window Tiling", L"Nút cửa sổ & Chia khung"),
+                              trafficOn ? T(L"Running", L"Đang chạy") : T(L"Off", L"Tắt"), trafficOn});
             y = cy + gap;
         }
 
@@ -799,57 +879,57 @@ void ControlCenterWindow::rebuildScene() {
             double cy = y + px(42.0);
             if (rows.empty()) {
                 const std::wstring msg = tlSubTab_ == 0
-                    ? (trafficOn ? L"Open or focus any app window to detect it automatically."
-                                 : L"Enable Traffic Lights above to start detecting compatible windows.")
-                    : (tlSubTab_ == 1 ? L"No custom-enabled apps yet. Use Add App (.exe)... or toggle any detected app."
-                                      : L"No excluded apps. Toggle off any detected app or use Exclude App (.exe)...");
-                keycaps_.push_back({{colX + pad, cy, colW - pad * 2, px(30.0)}, L"Empty", msg});
+                    ? (trafficOn ? T(L"Open or focus any app window to detect it automatically.", L"Mở hoặc chọn một cửa sổ ứng dụng để tự động phát hiện.")
+                                 : T(L"Enable Traffic Lights above to start detecting compatible windows.", L"Bật Nút cửa sổ ở trên để bắt đầu phát hiện các cửa sổ tương thích."))
+                    : (tlSubTab_ == 1 ? T(L"No custom-enabled apps yet. Use Add App (.exe)... or toggle any detected app.", L"Chưa có ứng dụng nào được bật thủ công. Dùng Thêm ứng dụng (.exe)... hoặc bật một ứng dụng đã phát hiện.")
+                                      : T(L"No excluded apps. Toggle off any detected app or use Exclude App (.exe)...", L"Chưa loại trừ ứng dụng nào. Tắt một ứng dụng đã phát hiện hoặc dùng Loại trừ ứng dụng (.exe)..."));
+                keycaps_.push_back({{colX + pad, cy, colW - pad * 2, px(30.0)}, T(L"Empty", L"Trống"), msg});
                 cy += px(38.0);
             } else {
                 for (const auto& [exe, info] : rows) {
                     const bool on = trafficEffectiveOn(user, exe, info);
                     addToggleRow(ID_TL_APP_TOGGLE, colX + pad, colW - pad * 2, cy,
-                                 friendlyExeName(exe), trafficRowSubtitle(user, exe, info), on, -1, exe);
+                                 friendlyExeName(exe), trafficRowSubtitle(user, exe, info, vi), on, -1, exe);
                 }
                 cy += px(6.0);
             }
-            const wchar_t* heading = tlSubTab_ == 0 ? L"Applications" : (tlSubTab_ == 1 ? L"Custom Enabled Applications" : L"Excluded Applications");
-            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, heading, L"Live", true});
+            const std::wstring heading = tlSubTab_ == 0 ? T(L"Applications", L"Ứng dụng") : (tlSubTab_ == 1 ? T(L"Custom Enabled Applications", L"Ứng dụng bật thủ công") : T(L"Excluded Applications", L"Ứng dụng bị loại trừ"));
+            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, heading, T(L"Live", L"Trực tiếp"), true});
             y = cy + gap;
         }
     } else if (page_ == ui::ControlCenterPage::Effects) {
         // Top master control + sub-tabs card
         {
             bool badgeOk = false;
-            const std::wstring badge = effectsStatusBadge(ec, fxMetrics, badgeOk);
+            const std::wstring badge = effectsStatusBadge(ec, fxMetrics, badgeOk, vi);
             const double cardTop = y;
             double cy = y + px(40.0);
             addToggleRow(ID_FX_MASTER, colX + pad, colW - pad * 2, cy,
-                         L"Enable Velora Effects (Master Switch)",
-                         L"Click-through D3D11/D2D overlays; automatically pauses during Mission Control", ec.masterEnabled);
+                         T(L"Enable Velora Effects (Master Switch)", L"Bật Velora Effects (công tắc chính)"),
+                         T(L"Click-through D3D11/D2D overlays; automatically pauses during Mission Control", L"Lớp phủ D3D11/D2D không chặn chuột; tự tạm dừng khi mở Mission Control"), ec.masterEnabled);
 
             // Quick utility action row
             double bx = colX + pad;
             const double bh = px(30.0);
-            addButton(ID_FX_CLEAR_DEP, {bx, cy, px(120.0), bh}, L"Clear Deposits", false);
+            addButton(ID_FX_CLEAR_DEP, {bx, cy, px(120.0), bh}, T(L"Clear Deposits", L"Xóa lớp đọng"), false);
             bx += px(128.0);
-            addButton(ID_FX_CELEBRATE, {bx, cy, px(142.0), bh}, L"Trigger Celebration", false);
+            addButton(ID_FX_CELEBRATE, {bx, cy, px(142.0), bh}, T(L"Trigger Celebration", L"Kích hoạt ăn mừng"), false);
             bx += px(150.0);
-            addButton(ID_FX_RESET, {bx, cy, px(116.0), bh}, L"Reset Defaults", false);
+            addButton(ID_FX_RESET, {bx, cy, px(116.0), bh}, T(L"Reset Defaults", L"Khôi phục mặc định"), false);
             if (fxMetrics.state == effects::LifecycleState::Faulted) {
                 bx += px(124.0);
-                addButton(ID_FX_RETRY_GPU, {bx, cy, px(96.0), bh}, L"Retry GPU", true);
+                addButton(ID_FX_RETRY_GPU, {bx, cy, px(96.0), bh}, T(L"Retry GPU", L"Thử lại GPU"), true);
             }
             cy += bh + px(12.0);
 
             addSegments(colX + pad, colW - pad * 2, cy, {
-                {ID_FX_SUBTAB_CATALOG, L"Catalog (45)", fxSubTab_ == 0},
-                {ID_FX_SUBTAB_PARAMS, L"Parameters", fxSubTab_ == 1},
-                {ID_FX_SUBTAB_AUTO, L"Automation", fxSubTab_ == 2},
-                {ID_FX_SUBTAB_PERF, L"Performance", fxSubTab_ == 3},
+                {ID_FX_SUBTAB_CATALOG, T(L"Catalog (45)", L"Thư viện (45)"), fxSubTab_ == 0},
+                {ID_FX_SUBTAB_PARAMS, T(L"Parameters", L"Thông số"), fxSubTab_ == 1},
+                {ID_FX_SUBTAB_AUTO, T(L"Automation", L"Tự động hóa"), fxSubTab_ == 2},
+                {ID_FX_SUBTAB_PERF, T(L"Performance", L"Hiệu năng"), fxSubTab_ == 3},
             }, 32.0);
             cy += px(4.0);
-            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Velora Effects Engine", badge, badgeOk});
+            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, T(L"Velora Effects Engine", L"Bộ máy Velora Effects"), badge, badgeOk});
             y = cy + gap;
         }
 
@@ -857,16 +937,16 @@ void ControlCenterWindow::rebuildScene() {
             // Category filter chips
             double cy = y;
             addSegments(colX, colW, cy, {
-                {ID_FX_CAT_BASE + 0, L"All", fxCatFilter_ == 0},
-                {ID_FX_CAT_BASE + 1, L"Seasonal", fxCatFilter_ == 1},
-                {ID_FX_CAT_BASE + 2, L"Weather", fxCatFilter_ == 2},
-                {ID_FX_CAT_BASE + 3, L"Ambient", fxCatFilter_ == 3},
+                {ID_FX_CAT_BASE + 0, T(L"All", L"Tất cả"), fxCatFilter_ == 0},
+                {ID_FX_CAT_BASE + 1, T(L"Seasonal", L"Theo mùa"), fxCatFilter_ == 1},
+                {ID_FX_CAT_BASE + 2, T(L"Weather", L"Thời tiết"), fxCatFilter_ == 2},
+                {ID_FX_CAT_BASE + 3, T(L"Ambient", L"Không gian"), fxCatFilter_ == 3},
             }, 28.0);
             addSegments(colX, colW, cy, {
-                {ID_FX_CAT_BASE + 4, L"Living", fxCatFilter_ == 4},
-                {ID_FX_CAT_BASE + 5, L"Festive", fxCatFilter_ == 5},
-                {ID_FX_CAT_BASE + 6, L"Motion", fxCatFilter_ == 6},
-                {ID_FX_CAT_BASE + 7, L"Cursor", fxCatFilter_ == 7},
+                {ID_FX_CAT_BASE + 4, T(L"Living", L"Sống động"), fxCatFilter_ == 4},
+                {ID_FX_CAT_BASE + 5, T(L"Festive", L"Lễ hội"), fxCatFilter_ == 5},
+                {ID_FX_CAT_BASE + 6, T(L"Motion", L"Cửa sổ"), fxCatFilter_ == 6},
+                {ID_FX_CAT_BASE + 7, T(L"Cursor", L"Con trỏ"), fxCatFilter_ == 7},
             }, 28.0);
             y = cy + px(4.0);
 
@@ -892,8 +972,8 @@ void ControlCenterWindow::rebuildScene() {
                 c.hitRect = c.rect;
                 c.auxHitRect = {cx + cardW - px(10.0) - tuneW, rtop + cardH - px(10.0) - tuneH, tuneW, tuneH};
                 c.effectId = desc.id;
-                c.title = toWide(desc.displayName);
-                c.subtitle = toWide(desc.description);
+                c.title = effectName(desc, vi);
+                c.subtitle = effectDescription(desc, vi);
                 c.badgeText = toWide(desc.code);
                 c.checked = isEffectActive(ec, desc.id);
                 c.selected = (desc.id == fxSelected_);
@@ -920,12 +1000,12 @@ void ControlCenterWindow::rebuildScene() {
                 b.descRect = {bx + artW + px(16.0), by + px(30.0), b.titleRect.w, px(44.0)};
                 b.effectId = fxSelected_;
                 b.active = on;
-                b.title = toWide(desc.code) + L" — " + toWide(desc.displayName);
-                b.desc = toWide(desc.description);
+                b.title = toWide(desc.code) + L" — " + effectName(desc, vi);
+                b.desc = effectDescription(desc, vi);
                 banners_.push_back(std::move(b));
 
                 addButton(ID_FX_PARAM_ENABLE, {bx + artW + px(16.0), by + artH - px(28.0), px(138.0), px(28.0)},
-                          on ? L"Active (Click to Off)" : L"Enable Effect", on);
+                          on ? T(L"Active (Click to Off)", L"Đang bật (bấm để tắt)") : T(L"Enable Effect", L"Bật hiệu ứng"), on);
                 cards_.push_back({{colX, cardTop, colW, artH + px(28.0)}, L"", L"", false});
                 y = cardTop + artH + px(28.0) + gap;
             }
@@ -934,20 +1014,20 @@ void ControlCenterWindow::rebuildScene() {
             {
                 const double cardTop = y;
                 double cy = y + px(42.0);
-                addSliderRow(ID_FX_SLD_DENSITY, colX + pad, colW - pad * 2, cy, L"Density", fmtPct(p.density), p.density);
-                addSliderRow(ID_FX_SLD_SIZE, colX + pad, colW - pad * 2, cy, L"Particle Size", fmtScale(p.size), (p.size - 0.1) / 1.9);
-                addSliderRow(ID_FX_SLD_SPEED, colX + pad, colW - pad * 2, cy, L"Movement Speed", fmtScale(p.speed), (p.speed - 0.1) / 1.9);
-                addSliderRow(ID_FX_SLD_OPACITY, colX + pad, colW - pad * 2, cy, L"Opacity", fmtPct(p.opacity), (p.opacity - 0.05) / 0.95);
-                addSliderRow(ID_FX_SLD_GLOW, colX + pad, colW - pad * 2, cy, L"Brightness / Glow", fmtPct(p.glow), p.glow);
-                addSliderRow(ID_FX_SLD_WIND, colX + pad, colW - pad * 2, cy, L"Wind Strength", fmtPct(p.windStrength), p.windStrength);
-                addSliderRow(ID_FX_SLD_WINDDIR, colX + pad, colW - pad * 2, cy, L"Wind Direction", fmtSignedPct(p.windDirection), (p.windDirection + 1.0) * 0.5);
-                addSliderRow(ID_FX_SLD_GRAVITY, colX + pad, colW - pad * 2, cy, L"Gravity", fmtScale(p.gravity), p.gravity / 2.0);
-                addSliderRow(ID_FX_SLD_DEPTH, colX + pad, colW - pad * 2, cy, L"Accumulation Depth", fmtDip(p.maxDepthDip), (p.maxDepthDip - 2.0) / 30.0);
-                addSliderRow(ID_FX_SLD_MELT, colX + pad, colW - pad * 2, cy, L"Melt / Fade Rate", fmtPct(p.meltRate), p.meltRate);
-                addSliderRow(ID_FX_SLD_RATIO, colX + pad, colW - pad * 2, cy, L"Blossom / Petal Mix", fmtPct(p.petalRatio), p.petalRatio);
-                addSliderRow(ID_FX_SLD_CURSTR, colX + pad, colW - pad * 2, cy, L"Cursor Field Strength", fmtSignedPct(p.cursorStrength), (p.cursorStrength + 1.0) * 0.5);
+                addSliderRow(ID_FX_SLD_DENSITY, colX + pad, colW - pad * 2, cy, T(L"Density", L"Mật độ"), fmtPct(p.density), p.density);
+                addSliderRow(ID_FX_SLD_SIZE, colX + pad, colW - pad * 2, cy, T(L"Particle Size", L"Kích thước hạt"), fmtScale(p.size), (p.size - 0.1) / 1.9);
+                addSliderRow(ID_FX_SLD_SPEED, colX + pad, colW - pad * 2, cy, T(L"Movement Speed", L"Tốc độ chuyển động"), fmtScale(p.speed), (p.speed - 0.1) / 1.9);
+                addSliderRow(ID_FX_SLD_OPACITY, colX + pad, colW - pad * 2, cy, T(L"Opacity", L"Độ đậm"), fmtPct(p.opacity), (p.opacity - 0.05) / 0.95);
+                addSliderRow(ID_FX_SLD_GLOW, colX + pad, colW - pad * 2, cy, T(L"Brightness / Glow", L"Độ sáng / Phát sáng"), fmtPct(p.glow), p.glow);
+                addSliderRow(ID_FX_SLD_WIND, colX + pad, colW - pad * 2, cy, T(L"Wind Strength", L"Sức gió"), fmtPct(p.windStrength), p.windStrength);
+                addSliderRow(ID_FX_SLD_WINDDIR, colX + pad, colW - pad * 2, cy, T(L"Wind Direction", L"Hướng gió"), fmtSignedPct(p.windDirection), (p.windDirection + 1.0) * 0.5);
+                addSliderRow(ID_FX_SLD_GRAVITY, colX + pad, colW - pad * 2, cy, T(L"Gravity", L"Trọng lực"), fmtScale(p.gravity), p.gravity / 2.0);
+                addSliderRow(ID_FX_SLD_DEPTH, colX + pad, colW - pad * 2, cy, T(L"Accumulation Depth", L"Độ dày lớp đọng"), fmtDip(p.maxDepthDip), (p.maxDepthDip - 2.0) / 30.0);
+                addSliderRow(ID_FX_SLD_MELT, colX + pad, colW - pad * 2, cy, T(L"Melt / Fade Rate", L"Tốc độ tan / mờ dần"), fmtPct(p.meltRate), p.meltRate);
+                addSliderRow(ID_FX_SLD_RATIO, colX + pad, colW - pad * 2, cy, T(L"Blossom / Petal Mix", L"Tỉ lệ hoa / cánh"), fmtPct(p.petalRatio), p.petalRatio);
+                addSliderRow(ID_FX_SLD_CURSTR, colX + pad, colW - pad * 2, cy, T(L"Cursor Field Strength", L"Lực hút/đẩy của con trỏ"), fmtSignedPct(p.cursorStrength), (p.cursorStrength + 1.0) * 0.5);
                 cy += px(6.0);
-                cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Visual & Physics Parameters", L"Live", true});
+                cards_.push_back({{colX, cardTop, colW, cy - cardTop}, T(L"Visual & Physics Parameters", L"Thông số hình ảnh & vật lý"), T(L"Live", L"Trực tiếp"), true});
                 y = cy + gap;
             }
 
@@ -955,40 +1035,40 @@ void ControlCenterWindow::rebuildScene() {
             {
                 const double cardTop = y;
                 double cy = y + px(42.0);
-                addToggleRow(ID_FX_CHK_COLLISION, colX + pad, colW - pad * 2, cy, L"Window Edge Collision",
-                             L"Particles land and slide along visible window tops", p.collision);
-                addToggleRow(ID_FX_CHK_ACCUM, colX + pad, colW - pad * 2, cy, L"Surface Accumulation",
-                             L"Snowbanks and petals build up naturally on ledges", p.accumulation);
-                addToggleRow(ID_FX_CHK_TASKBAR, colX + pad, colW - pad * 2, cy, L"Taskbar Accumulation",
-                             L"Allow deposits along the top edge of the Windows taskbar", p.taskbarAccumulation);
-                addToggleRow(ID_FX_CHK_CURSOR, colX + pad, colW - pad * 2, cy, L"Cursor Interaction",
-                             L"Cursor movement gently pushes or attracts nearby particles", p.cursorInteraction);
+                addToggleRow(ID_FX_CHK_COLLISION, colX + pad, colW - pad * 2, cy, T(L"Window Edge Collision", L"Va chạm mép cửa sổ"),
+                             T(L"Particles land and slide along visible window tops", L"Hạt rơi đáp và trượt trên mép trên của cửa sổ đang hiện"), p.collision);
+                addToggleRow(ID_FX_CHK_ACCUM, colX + pad, colW - pad * 2, cy, T(L"Surface Accumulation", L"Đọng trên bề mặt"),
+                             T(L"Snowbanks and petals build up naturally on ledges", L"Tuyết và cánh hoa đọng lại tự nhiên trên các mép"), p.accumulation);
+                addToggleRow(ID_FX_CHK_TASKBAR, colX + pad, colW - pad * 2, cy, T(L"Taskbar Accumulation", L"Đọng trên thanh tác vụ"),
+                             T(L"Allow deposits along the top edge of the Windows taskbar", L"Cho phép đọng dọc mép trên thanh tác vụ Windows"), p.taskbarAccumulation);
+                addToggleRow(ID_FX_CHK_CURSOR, colX + pad, colW - pad * 2, cy, T(L"Cursor Interaction", L"Tương tác con trỏ"),
+                             T(L"Cursor movement gently pushes or attracts nearby particles", L"Di chuột sẽ cuốn theo, đẩy hoặc đỡ các hạt ở gần"), p.cursorInteraction);
                 if (desc.caps & effects::CapFlashesOptIn) {
-                    addToggleRow(ID_FX_CHK_FLASH, colX + pad, colW - pad * 2, cy, L"Thunderstorm Muted Glow (Opt-in)",
-                                 L"Off by default; automatically disabled under Reduce Motion", p.flashOptIn);
+                    addToggleRow(ID_FX_CHK_FLASH, colX + pad, colW - pad * 2, cy, T(L"Thunderstorm Muted Glow (Opt-in)", L"Ánh chớp dịu khi giông (tùy chọn)"),
+                                 T(L"Off by default; automatically disabled under Reduce Motion", L"Mặc định tắt; tự tắt khi bật Giảm chuyển động"), p.flashOptIn);
                 }
                 cy += px(6.0);
-                cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Interaction & Surfaces", L"", false});
+                cards_.push_back({{colX, cardTop, colW, cy - cardTop}, T(L"Interaction & Surfaces", L"Tương tác & Bề mặt"), L"", false});
                 y = cy + gap;
             }
         } else if (fxSubTab_ == 2) {
             // Automation (Dynamic Effects)
-            const std::wstring wSum = host_.effectsWeatherSummary ? toWide(host_.effectsWeatherSummary()) : L"Offline";
+            const std::wstring wSum = host_.effectsWeatherSummary ? weatherSummary(host_.effectsWeatherSummary(), vi) : T(L"Offline", L"Ngoại tuyến");
             {
                 const double cardTop = y;
                 double cy = y + px(42.0);
                 addToggleRow(ID_FX_AUTO_ENABLE, colX + pad, colW - pad * 2, cy,
-                             L"Enable Dynamic Effects Automation",
-                             L"Automatically switch atmosphere by local calendar, Lunar New Year, time of day, or opt-in weather", ec.automationEnabled);
+                             T(L"Enable Dynamic Effects Automation", L"Bật tự động đổi hiệu ứng"),
+                             T(L"Automatically switch atmosphere by local calendar, Lunar New Year, time of day, or opt-in weather", L"Tự đổi hiệu ứng theo lịch, Tết âm lịch, giờ trong ngày hoặc thời tiết (nếu bật)"), ec.automationEnabled);
                 addToggleRow(ID_FX_AUTO_OVERRIDE, colX + pad, colW - pad * 2, cy,
-                             L"Manual Override",
-                             L"Pause automatic rule switching while you test manual effects", ec.manualOverride);
+                             T(L"Manual Override", L"Tạm dừng tự động"),
+                             T(L"Pause automatic rule switching while you test manual effects", L"Tạm ngưng đổi theo quy tắc trong lúc bạn thử hiệu ứng thủ công"), ec.manualOverride);
                 addToggleRow(ID_FX_WEATHER_ENABLE, colX + pad, colW - pad * 2, cy,
-                             L"Opt-in Live Weather",
+                             T(L"Opt-in Live Weather", L"Thời tiết trực tuyến (tùy chọn)"),
                              wSum, ec.weather.enabled);
                 cy += px(6.0);
-                cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Automation Engine",
-                                  ec.automationEnabled ? L"Enabled" : L"Off", ec.automationEnabled});
+                cards_.push_back({{colX, cardTop, colW, cy - cardTop}, T(L"Automation Engine", L"Bộ tự động hóa"),
+                                  ec.automationEnabled ? T(L"Enabled", L"Đang bật") : T(L"Off", L"Tắt"), ec.automationEnabled});
                 y = cy + gap;
             }
             {
@@ -997,11 +1077,11 @@ void ControlCenterWindow::rebuildScene() {
                 for (int i = 0; i < int(ec.rules.size()); ++i) {
                     const auto& rule = ec.rules[std::size_t(i)];
                     const auto& eff = effects::descriptorOf(rule.actionEffect);
-                    const std::wstring sub = L"Triggers " + toWide(eff.code) + L" " + toWide(eff.displayName);
-                    addToggleRow(ID_FX_RULE_TOGGLE, colX + pad, colW - pad * 2, cy, toWide(rule.name), sub, rule.enabled, i);
+                    const std::wstring sub = T(L"Triggers ", L"Kích hoạt ") + toWide(eff.code) + L" " + effectName(eff, vi);
+                    addToggleRow(ID_FX_RULE_TOGGLE, colX + pad, colW - pad * 2, cy, (vi && rule.name == "Vietnamese Tet (Mai & Dao)" ? std::wstring(L"Tết Việt Nam (Mai & Đào)") : toWide(rule.name)), sub, rule.enabled, i);
                 }
                 cy += px(6.0);
-                cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Calendar & Time Rules", L"", false});
+                cards_.push_back({{colX, cardTop, colW, cy - cardTop}, T(L"Calendar & Time Rules", L"Quy tắc lịch & thời gian"), L"", false});
                 y = cy + gap;
             }
         } else {
@@ -1010,52 +1090,62 @@ void ControlCenterWindow::rebuildScene() {
                 const double cardTop = y;
                 double cy = y + px(44.0);
                 addSegments(colX + pad, colW - pad * 2, cy, {
-                    {ID_FX_QUAL_AUTO, L"Quality: Auto", ec.quality == effects::QualityLevel::Auto},
-                    {ID_FX_QUAL_LOW, L"Low", ec.quality == effects::QualityLevel::Low},
-                    {ID_FX_QUAL_BALANCED, L"Balanced", ec.quality == effects::QualityLevel::Balanced},
-                    {ID_FX_QUAL_HIGH, L"High", ec.quality == effects::QualityLevel::High},
+                    {ID_FX_QUAL_AUTO, T(L"Quality: Auto", L"Chất lượng: Tự động"), ec.quality == effects::QualityLevel::Auto},
+                    {ID_FX_QUAL_LOW, T(L"Low", L"Thấp"), ec.quality == effects::QualityLevel::Low},
+                    {ID_FX_QUAL_BALANCED, T(L"Balanced", L"Cân bằng"), ec.quality == effects::QualityLevel::Balanced},
+                    {ID_FX_QUAL_HIGH, T(L"High", L"Cao"), ec.quality == effects::QualityLevel::High},
                 });
                 addSegments(colX + pad, colW - pad * 2, cy, {
-                    {ID_FX_FPS_30, L"30 FPS Cap", ec.fpsLimit == 30},
-                    {ID_FX_FPS_60, L"60 FPS Cap", ec.fpsLimit == 60},
-                    {ID_FX_FPS_120, L"120 FPS Cap", ec.fpsLimit == 120},
+                    {ID_FX_FPS_30, T(L"30 FPS Cap", L"Giới hạn 30 FPS"), ec.fpsLimit == 30},
+                    {ID_FX_FPS_60, T(L"60 FPS Cap", L"Giới hạn 60 FPS"), ec.fpsLimit == 60},
+                    {ID_FX_FPS_120, T(L"120 FPS Cap", L"Giới hạn 120 FPS"), ec.fpsLimit == 120},
                 });
                 addSegments(colX + pad, colW - pad * 2, cy, {
-                    {ID_FX_SCOPE_ALL, L"All Monitors", ec.monitorScope == effects::MonitorScope::All},
-                    {ID_FX_SCOPE_PRIMARY, L"Primary Monitor Only", ec.monitorScope == effects::MonitorScope::PrimaryOnly},
+                    {ID_FX_FPS_144, T(L"144 FPS Cap", L"Giới hạn 144 FPS"), ec.fpsLimit == 144},
+                    {ID_FX_FPS_180, T(L"180 FPS Cap", L"Giới hạn 180 FPS"), ec.fpsLimit == 180},
+                    {ID_FX_FPS_240, T(L"240 FPS Cap", L"Giới hạn 240 FPS"), ec.fpsLimit == 240},
+                });
+                addSegments(colX + pad, colW - pad * 2, cy, {
+                    {ID_FX_SCOPE_ALL, T(L"All Monitors", L"Mọi màn hình"), ec.monitorScope == effects::MonitorScope::All},
+                    {ID_FX_SCOPE_PRIMARY, T(L"Primary Monitor Only", L"Chỉ màn hình chính"), ec.monitorScope == effects::MonitorScope::PrimaryOnly},
+                });
+                addSegments(colX + pad, colW - pad * 2, cy, {
+                    {ID_FX_LAYER_OVER, T(L"Over Windows", L"Đè lên cửa sổ"), ec.windowLayering == effects::WindowLayering::OverWindows},
+                    {ID_FX_LAYER_BEHIND, T(L"Behind Windows", L"Nằm sau cửa sổ"), ec.windowLayering == effects::WindowLayering::BehindWindows},
+                    {ID_FX_LAYER_BEHIND_FOCUSED, T(L"Behind Focused Window", L"Sau cửa sổ đang dùng"), ec.windowLayering == effects::WindowLayering::BehindFocused},
                 });
                 addToggleRow(ID_FX_PAUSE_FS, colX + pad, colW - pad * 2, cy,
-                             L"Pause in Fullscreen Apps & Games",
-                             L"Automatically suspends rendering when a fullscreen window is active", ec.pauseOnFullscreen);
+                             T(L"Pause in Fullscreen Apps & Games", L"Tạm dừng khi ứng dụng/game toàn màn hình"),
+                             T(L"Automatically suspends rendering when a fullscreen window is active", L"Tự ngừng vẽ khi có cửa sổ toàn màn hình"), ec.pauseOnFullscreen);
                 addToggleRow(ID_FX_PAUSE_BATT, colX + pad, colW - pad * 2, cy,
-                             L"Pause on Battery Saver",
-                             L"Saves laptop battery whenever Windows Battery Saver is enabled", ec.pauseOnBatterySaver);
+                             T(L"Pause on Battery Saver", L"Tạm dừng khi Tiết kiệm pin"),
+                             T(L"Saves laptop battery whenever Windows Battery Saver is enabled", L"Tiết kiệm pin laptop khi Windows bật Tiết kiệm pin"), ec.pauseOnBatterySaver);
                 addToggleRow(ID_FX_REDUCE_MOTION, colX + pad, colW - pad * 2, cy,
-                             L"Respect Windows Reduce Motion",
-                             L"Calms particle motion and disables flashes when OS animations are off", ec.respectReduceMotion);
+                             T(L"Respect Windows Reduce Motion", L"Theo cài đặt Giảm chuyển động của Windows"),
+                             T(L"Calms particle motion and disables flashes when OS animations are off", L"Làm dịu chuyển động và tắt ánh chớp khi Windows tắt hiệu ứng động"), ec.respectReduceMotion);
                 addToggleRow(ID_FX_QUIET_MODE, colX + pad, colW - pad * 2, cy,
-                             L"Quiet Mode",
-                             L"Temporarily silences all desktop effects without clearing your selection", ec.quietMode);
+                             T(L"Quiet Mode", L"Chế độ yên lặng"),
+                             T(L"Temporarily silences all desktop effects without clearing your selection", L"Tạm ẩn mọi hiệu ứng mà không xóa lựa chọn của bạn"), ec.quietMode);
                 addToggleRow(ID_FX_ALLOW_POC, colX + pad, colW - pad * 2, cy,
-                             L"Enable Geometry-Only POC Effects (E38-E41)",
-                             L"Opt-in experimental window-motion proxies", ec.allowPocEffects);
+                             T(L"Enable Geometry-Only POC Effects (E38-E41)", L"Bật hiệu ứng thử nghiệm POC (E38-E41)"),
+                             T(L"Opt-in experimental window-motion proxies", L"Hiệu ứng chuyển động cửa sổ thử nghiệm, chỉ vẽ khung hình học"), ec.allowPocEffects);
                 cy += px(6.0);
-                cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Performance, Power & Scope", L"", false});
+                cards_.push_back({{colX, cardTop, colW, cy - cardTop}, T(L"Performance, Power & Scope", L"Hiệu năng, Nguồn & Phạm vi"), L"", false});
                 y = cy + gap;
             }
             {
                 const double cardTop = y;
                 double cy = y + px(42.0);
                 wchar_t buf[128];
-                swprintf_s(buf, L"%d particles  •  %d deposits  •  %d entities",
+                swprintf_s(buf, T(L"%d particles  •  %d deposits  •  %d entities", L"%d hạt  •  %d lớp đọng  •  %d thực thể").c_str(),
                            fxMetrics.activeParticles, fxMetrics.activeDeposits, fxMetrics.activeEntities);
-                keycaps_.push_back({{colX + pad, cy, colW - pad * 2, px(28.0)}, L"Active Pool", buf});
+                keycaps_.push_back({{colX + pad, cy, colW - pad * 2, px(28.0)}, T(L"Active Pool", L"Đang hoạt động"), buf});
                 cy += px(32.0);
-                swprintf_s(buf, L"%.1f FPS  •  Sim %.2f ms  •  Render %.2f ms",
+                swprintf_s(buf, T(L"%.1f FPS  •  Sim %.2f ms  •  Render %.2f ms", L"%.1f FPS  •  Mô phỏng %.2f ms  •  Vẽ %.2f ms").c_str(),
                            fxMetrics.measuredFps, fxMetrics.lastSimMs, fxMetrics.lastRenderMs);
-                keycaps_.push_back({{colX + pad, cy, colW - pad * 2, px(28.0)}, L"Frame Budget", buf});
+                keycaps_.push_back({{colX + pad, cy, colW - pad * 2, px(28.0)}, T(L"Frame Budget", L"Thời gian khung hình"), buf});
                 cy += px(36.0);
-                cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Live Telemetry", L"Bounded", true});
+                cards_.push_back({{colX, cardTop, colW, cy - cardTop}, T(L"Live Telemetry", L"Số liệu trực tiếp"), T(L"Bounded", L"Có giới hạn"), true});
                 y = cy + gap;
             }
         }
@@ -1089,13 +1179,13 @@ void ControlCenterWindow::rebuildScene() {
             double cy = y + px(42.0);
             keycaps_.push_back({{colX + pad, cy, colW - pad * 2, px(28.0)}, T(L"Version", L"Phiên bản"), L"VeloraLumina " + appVersionW() + L" (MIT License)"});
             cy += px(32.0);
-            keycaps_.push_back({{colX + pad, cy, colW - pad * 2, px(28.0)}, L"Stack", L"C++20 / Win32 / Direct2D / DirectComposition (No WebView)"});
+            keycaps_.push_back({{colX + pad, cy, colW - pad * 2, px(28.0)}, T(L"Stack", L"Công nghệ"), T(L"C++20 / Win32 / Direct2D / DirectComposition (No WebView)", L"C++20 / Win32 / Direct2D / DirectComposition (không WebView)")});
             cy += px(32.0);
             keycaps_.push_back({{colX + pad, cy, colW - pad * 2, px(28.0)}, T(L"Memory", L"Bộ nhớ"), T(L"Control Center releases all GPU & UI resources on close", L"Đóng Control Center là giải phóng sạch toàn bộ GPU & UI RAM")});
             cy += px(38.0);
             std::wstring updBtn = T(L"Check for Updates", L"Kiểm tra cập nhật");
             bool updPrimary = false;
-            std::wstring aboutBadge = L"Open Source";
+            std::wstring aboutBadge = T(L"Open Source", L"Mã nguồn mở");
             bool aboutBadgeOk = true;
             if (upd.state == UpdateResult::State::Checking) {
                 updBtn = T(L"Checking GitHub...", L"Đang kiểm tra...");
@@ -1283,7 +1373,7 @@ void ControlCenterWindow::render() {
                 brush_->SetColor(toColor(theme_.accent));
                 rt_->FillRoundedRectangle(rounded(onPill, px(9.0)), brush_.Get());
                 brush_->SetColor(toColor(theme_.accentText));
-                rt_->DrawTextW(L"ON", 2, fmtBadge_.Get(), toRect(onPill), brush_.Get());
+                rt_->DrawTextW(vi ? L"BẬT" : L"ON", 3 - !vi, fmtBadge_.Get(), toRect(onPill), brush_.Get());
             }
 
             // Title & wrapped short description
@@ -1300,7 +1390,7 @@ void ControlCenterWindow::render() {
             // Bottom status hint + Tune button
             const double footY = c.auxHitRect.y;
             brush_->SetColor(toColor(c.checked ? theme_.accent : theme_.textMuted));
-            const wchar_t* hint = c.checked ? L"Active — click to disable" : L"Click to enable";
+            const wchar_t* hint = c.checked ? (vi ? L"Đang bật — bấm để tắt" : L"Active — click to disable") : (vi ? L"Bấm để bật" : L"Click to enable");
             rt_->DrawTextW(hint, UINT32(wcslen(hint)), fmtSub_.Get(),
                            toRect({textX, footY, std::max(0.0, c.auxHitRect.x - textX - px(6.0)), c.auxHitRect.h}), brush_.Get());
 
@@ -1312,7 +1402,7 @@ void ControlCenterWindow::render() {
                 rt_->DrawRoundedRectangle(rounded(c.auxHitRect, px(6.0)), brush_.Get(), 1.f);
             }
             brush_->SetColor(toColor(tuneHot ? theme_.accentText : theme_.textPrimary));
-            rt_->DrawTextW(L"Tune", 4, fmtBadge_.Get(), toRect(c.auxHitRect), brush_.Get());
+            rt_->DrawTextW(vi ? L"Chỉnh" : L"Tune", vi ? 5 : 4, fmtBadge_.Get(), toRect(c.auxHitRect), brush_.Get());
         } else if (c.kind == ControlKind::Toggle) {
             if (hot) {
                 brush_->SetColor(toColor(theme_.cardHover));
@@ -1406,6 +1496,7 @@ void ControlCenterWindow::render() {
 }
 
 void ControlCenterWindow::onClickControl(const Control& c, bool auxClicked) {
+    const bool vi = host_.config && host_.config().language == "vi";
     auto editFx = [&](auto&& fn) {
         if (!host_.effectsConfig || !host_.applyEffectsConfig) return;
         effects::EffectsConfig ec = host_.effectsConfig();
@@ -1544,11 +1635,29 @@ void ControlCenterWindow::onClickControl(const Control& c, bool auxClicked) {
     case ID_FX_FPS_120:
         editFx([](effects::EffectsConfig& ec) { ec.fpsLimit = 120; });
         break;
+    case ID_FX_FPS_144:
+        editFx([](effects::EffectsConfig& ec) { ec.fpsLimit = 144; });
+        break;
+    case ID_FX_FPS_180:
+        editFx([](effects::EffectsConfig& ec) { ec.fpsLimit = 180; });
+        break;
+    case ID_FX_FPS_240:
+        editFx([](effects::EffectsConfig& ec) { ec.fpsLimit = 240; });
+        break;
     case ID_FX_SCOPE_ALL:
         editFx([](effects::EffectsConfig& ec) { ec.monitorScope = effects::MonitorScope::All; });
         break;
     case ID_FX_SCOPE_PRIMARY:
         editFx([](effects::EffectsConfig& ec) { ec.monitorScope = effects::MonitorScope::PrimaryOnly; });
+        break;
+    case ID_FX_LAYER_OVER:
+        editFx([](effects::EffectsConfig& ec) { ec.windowLayering = effects::WindowLayering::OverWindows; });
+        break;
+    case ID_FX_LAYER_BEHIND:
+        editFx([](effects::EffectsConfig& ec) { ec.windowLayering = effects::WindowLayering::BehindWindows; });
+        break;
+    case ID_FX_LAYER_BEHIND_FOCUSED:
+        editFx([](effects::EffectsConfig& ec) { ec.windowLayering = effects::WindowLayering::BehindFocused; });
         break;
     case ID_FX_PAUSE_FS:
         editFx([](effects::EffectsConfig& ec) { ec.pauseOnFullscreen = !ec.pauseOnFullscreen; });
@@ -1631,7 +1740,7 @@ void ControlCenterWindow::onClickControl(const Control& c, bool auxClicked) {
                 const bool ok = (_wfopen_s(&f, file, L"wb") == 0 && f && fwrite(text.data(), 1, text.size(), f) == text.size());
                 if (f) fclose(f);
                 configToastOk_ = ok;
-                configToast_ = ok ? L"Exported" : L"Export failed";
+                configToast_ = vi ? (ok ? L"Đã xuất" : L"Xuất thất bại") : (ok ? L"Exported" : L"Export failed");
             }
         }
         break;
@@ -1658,10 +1767,10 @@ void ControlCenterWindow::onClickControl(const Control& c, bool auxClicked) {
                 if (!text.empty() && errs.empty()) {
                     host_.applyConfig(loaded);
                     configToastOk_ = true;
-                    configToast_ = L"Imported";
+                    configToast_ = vi ? L"Đã nhập" : L"Imported";
                 } else {
                     configToastOk_ = false;
-                    configToast_ = L"Invalid JSON";
+                    configToast_ = vi ? L"JSON không hợp lệ" : L"Invalid JSON";
                 }
             }
         }

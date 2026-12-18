@@ -2,7 +2,8 @@
 # Measures:
 #   1. VeloraLumina.exe idle (Effects OFF) — verifies zero idle CPU / zero extra threads/GPU overhead.
 #   2. VeloraLumina.exe active (Effects ON: E01 Winter Snow + E02 Golden Mai @ 60 FPS, and @ 120 FPS) — paired delta vs OFF.
-#   3. Clean disable (back to OFF) — verifies resource release.
+#   3. E04 Sakura (3D tumble, petals settling on the ground) and E07 Rain (water at the bottom with ripples) @ 60 FPS.
+#   4. Clean disable (back to OFF) — verifies resource release.
 # Restores any prior %LOCALAPPDATA%\MissionControl\effects.json afterwards.
 param(
     [int]$SampleSeconds = 15,
@@ -118,6 +119,10 @@ try {
     $results += Measure-Scenario 'E01 Winter Snow (60 FPS)' $snowJson
     $results += Measure-Scenario 'E01 Snow + E02 Golden Mai (60 FPS)' $maiJson
     $results += Measure-Scenario 'E01 Snow + E02 Golden Mai (120 FPS)' ($maiJson -replace '"fpsLimit":60', '"fpsLimit":120')
+    $sakuraJson = '{"schemaVersion":1,"masterEnabled":true,"fpsLimit":60,"quality":"balanced","pauseOnFullscreen":false,"pauseOnBatterySaver":false,"layers":[{"effectId":"E04","enabled":true,"params":{"density":0.6}}]}'
+    $rainJson = '{"schemaVersion":1,"masterEnabled":true,"fpsLimit":60,"quality":"balanced","pauseOnFullscreen":false,"pauseOnBatterySaver":false,"layers":[{"effectId":"E07","enabled":true,"params":{"density":0.6}}]}'
+    $results += Measure-Scenario 'E04 Sakura (60 FPS)' $sakuraJson
+    $results += Measure-Scenario 'E07 Rain (60 FPS)' $rainJson
     $results | Format-List
 } finally {
     if ($hadCfg) {

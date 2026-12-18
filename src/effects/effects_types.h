@@ -28,8 +28,15 @@ inline constexpr int kHardMaxSnowBinsPerSegment = 256;
 inline constexpr int kHardMaxDiscreteDepositsPerSurface = 512;
 inline constexpr int kHardMaxEntitiesGlobal = 48;
 inline constexpr double kHardMaxSnowDepthDip = 32.0;
+inline constexpr int kHardMaxSnowballsGlobal = 24;
+inline constexpr int kHardMaxWaterRipplesGlobal = 96;
 
 inline constexpr int kEffectsSchemaVersion = 1;
+
+// Frame caps the user can pick. Each matches a common refresh rate, so the display paces it where the monitor allows.
+inline constexpr bool isSupportedFpsCap(int fps) {
+    return fps == 30 || fps == 60 || fps == 120 || fps == 144 || fps == 180 || fps == 240;
+}
 
 enum class EffectId : std::uint8_t {
     // Seasonal (E01-E06)
@@ -176,7 +183,7 @@ struct EffectsPreset {
     std::string name;
     bool builtIn = false;
     std::vector<EffectLayerConfig> layers;
-    int fpsLimit = 60;  // 30, 60, or 120
+    int fpsLimit = 60;  // isSupportedFpsCap
     QualityLevel quality = QualityLevel::Balanced;
     bool operator==(const EffectsPreset&) const = default;
 };
@@ -219,10 +226,14 @@ struct WeatherConfig {
     bool operator==(const WeatherConfig&) const = default;
 };
 
+// Where effects draw relative to app windows: over everything (default), behind every window, or behind only the
+// window in focus (the one being worked in stays clear; the rest of the desktop keeps its weather).
+enum class WindowLayering : std::uint8_t { OverWindows, BehindWindows, BehindFocused };
+
 struct EffectsConfig {
     int schemaVersion = kEffectsSchemaVersion;
     bool masterEnabled = false;     // Off by default for existing users (M-08, UX-02)
-    int fpsLimit = 60;              // 30, 60, 120
+    int fpsLimit = 60;              // isSupportedFpsCap
     QualityLevel quality = QualityLevel::Balanced;
     MonitorScope monitorScope = MonitorScope::All;
     std::vector<std::string> selectedMonitors;  // Device names (e.g. "\\\\.\\DISPLAY2")
@@ -232,6 +243,7 @@ struct EffectsConfig {
     bool respectReduceMotion = true;
     bool quietMode = false;
     bool allowPocEffects = false;   // E38-E41 opt-in switch
+    WindowLayering windowLayering = WindowLayering::OverWindows;
 
     // Active composition layers (up to kMaxPresetLayers)
     std::string activePresetId = "builtin-winter-snow";

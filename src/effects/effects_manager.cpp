@@ -543,7 +543,8 @@ void EffectsManager::workerLoop() {
 
         const double tSim0 = nowMonotonicSec();
         sim.update(dt, snap, cur, perf);
-        const RenderPacket pkt = sim.buildRenderPacket(snap);
+        RenderPacket pkt = sim.buildRenderPacket(snap);
+        pkt.layering = cfg.windowLayering;
         const double tSim1 = nowMonotonicSec();
 
         if (!overlaysShown) {

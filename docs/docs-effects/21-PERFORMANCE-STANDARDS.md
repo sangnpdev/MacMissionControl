@@ -9,7 +9,7 @@ Performance is a feature gate. Numbers below are **proposed targets**, not measu
 | Effects disabled | No simulation/present, no dedicated active polling, near-zero incremental CPU; resources released |
 | Basic preset memory | <50 MB incremental private bytes (define MB as decimal for report); track working set and GPU memory too |
 | Basic preset CPU | <1–2 percentage points incremental total logical-CPU-normalized usage on stated reference machine |
-| FPS | selectable 30/60/120 only where supported; cap at monitor/quality/power limit |
+| FPS | selectable 30/60/120/144/180/240 only where supported; cap at monitor/quality/power limit |
 | Frame budget | 33.33 ms at 30; 16.67 ms at 60; 8.33 ms at 120 |
 | GPU | establish adapter-specific budget; report 3D/composition busy and memory separately |
 | Overview | no functional regression, proposed p95 latency/frame-time relative growth <=5% and <=2 ms frame-time absolute (both until refined) |

@@ -17,7 +17,7 @@ Provide live bounded preview in a Velora-owned viewport with synthetic windows, 
 | Surface | capacity/depth, adhesion, scatter, melt |
 | Lifetime | age, fade, melt, decay |
 | Cursor | attraction/repulsion, radius, strength |
-| Rendering | quality, frame cap (30/60/120 where supported), anti-alias |
+| Rendering | quality, frame cap (30/60/120/144/180/240 where supported), anti-alias |
 | Scope | monitor selection, app exclusions |
 | Rules | time/trigger/condition references |
 | Preset | duplicate, reset, import/export, version |

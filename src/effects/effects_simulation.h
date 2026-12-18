@@ -61,6 +61,9 @@ struct Particle {
     double prevX = 0.0, prevY = 0.0;
     double vx = 0.0, vy = 0.0;
     double angle = 0.0, omega = 0.0;
+    // 3D tumble of a flat petal or leaf about its own axis: the sprite is drawn foreshortened by cos(tumble),
+    // edge-on at +-pi/2 and showing its back face (mirrored, a little darker) past it.
+    double tumble = 0.0, tumbleRate = 0.0;
     double sizePx = 8.0;
     double opacity = 1.0;
     double glow = 0.0;
@@ -73,6 +76,10 @@ struct Particle {
     bool canCollide = false;
     bool canAccumulate = false;
     bool sideCollide = false;
+    bool groundLand = false;  // settles on (or, for rain, splashes into) the ground at the bottom of the monitor
+    // Resting on the mouse pointer: offset from its hotspot, time left, and a pause before it can land there again.
+    bool perched = false;
+    double perchDx = 0.0, perchDy = 0.0, perchHold = 0.0, perchCooldown = 0.0;
 };
 
 struct SnowBankState {
@@ -102,6 +109,8 @@ struct DiscreteDeposit {
     double localY = 0.0;  // relative to window originY (<= 0 sits on top ledge)
     double sizePx = 14.0;
     double angle = 0.0;
+    double flatY = 1.0;   // lying flat: screen-space vertical squash after the rotation (1 = upright)
+    double shade = 1.0;   // light on the face it shows
     double opacity = 1.0;
     double age = 0.0, maxAge = 28.0;
     double adhesion = 0.6;
@@ -120,6 +129,55 @@ struct WaterDropletState {
     double vy = 0.0;
     double age = 0.0, maxAge = 16.0;
     bool visible = true;
+};
+
+// A ball of snow rolled up from a snow bank (or dropped from a window), resting on a surface or falling.
+// Three stacked balls make a snowman.
+struct SnowballState {
+    std::uint32_t id = 0;
+    SurfaceId surface;        // surface it rests on; invalid while falling
+    int monitorIndex = 0;
+    int zOrder = 0;
+    float dpiScale = 1.0f;
+    double localX = 0.0;      // center, relative to the surface origin, while resting
+    double x = 0.0, y = 0.0;  // center in physical px (kept current in both states)
+    double vx = 0.0, vy = 0.0;
+    double radius = 4.0;
+    double spin = 0.0;        // rolling angle (rad), for the surface marks
+    double hopY = 0.0, hopV = 0.0;  // a snowman's jump when its window is shaken
+    double age = 0.0;
+    std::uint32_t below = 0;  // id of the ball this one sits on (0: on the surface)
+    std::uint8_t level = 0;   // 0 base, 1 middle, 2 head
+    std::uint8_t look = 0;    // snowman hat / face variant
+    bool falling = false;
+    bool visible = true;
+};
+
+// What two resting snowballs do when they touch: alike ones merge, a smaller one climbs onto the top of the bigger
+// one's stack (three high makes a snowman), anything else bumps apart.
+enum class SnowballContact : std::uint8_t { Merge, Climb, Bump };
+inline SnowballContact classifySnowballContact(double bigR, double smallR, bool bigHasRider, bool smallHasRider,
+                                               double stackTopR, int stackTopLevel) {
+    if (!bigHasRider && !smallHasRider && smallR > bigR * 0.8) return SnowballContact::Merge;
+    if (!smallHasRider && stackTopLevel < 2 && smallR <= stackTopR * 1.05 && smallR >= stackTopR * 0.4)
+        return SnowballContact::Climb;
+    return SnowballContact::Bump;
+}
+
+// The water at the bottom of a monitor while it rains: the level rises with the rain and drains when it stops.
+struct GroundWaterState {
+    int monitorIndex = 0;
+    float dpiScale = 1.0f;
+    double level = 0.0;       // [0, 1] of the full depth
+    double depthPx = 18.0;
+};
+
+struct WaterRipple {
+    int monitorIndex = 0;
+    float dpiScale = 1.0f;
+    double x = 0.0;
+    double maxRadius = 24.0;
+    double age = 0.0, lifetime = 0.9;
 };
 
 struct FrostSurfaceState {
@@ -227,6 +285,7 @@ struct EphemeralCursorInput {
 
 // Immutable render packet consumed by EffectsRenderer on each frame (ARC-03, ARC-04).
 struct RenderPacket {
+    WindowLayering layering = WindowLayering::OverWindows;
     std::uint64_t snapshotRevision = 0;
     double simTimeSec = 0.0;
     SceneSnapshot scene;
@@ -235,6 +294,9 @@ struct RenderPacket {
     std::vector<SnowBankState> snowBanks;
     std::vector<DiscreteDeposit> discreteDeposits;
     std::vector<WaterDropletState> waterDroplets;
+    std::vector<SnowballState> snowballs;
+    std::vector<GroundWaterState> groundWater;
+    std::vector<WaterRipple> waterRipples;
     std::vector<FrostSurfaceState> frostSurfaces;
     std::vector<DesktopEntity> entities;
     std::vector<MotionOutline> motionOutlines;
@@ -242,6 +304,13 @@ struct RenderPacket {
     std::vector<CursorTrailNode> cursorTrail;
     AmbientOverlayState ambient;
 };
+
+// The window rectangles effects must stay out of for a layering mode (empty for OverWindows): every shown window,
+// taskbar included, for BehindWindows; only the focused app window for BehindFocused.
+std::vector<Rect> layeringHoles(const SceneSnapshot& snap, WindowLayering mode);
+
+// `area` minus the union of `holes`, as disjoint rectangles (horizontal bands, merged down where they repeat).
+std::vector<Rect> visibleRegionRects(const Rect& area, const std::vector<Rect>& holes);
 
 // Refreshes each frame stays on a monitor so the display itself keeps the beat (Present's sync interval), or 0 when
 // no whole number fits: the rate would go over the cap by more than 5 %, need more than DXGI's 4, or sit between two
@@ -299,6 +368,7 @@ public:
 
     // Aggregate counters (M-06: strictly aggregate, never raw user/window data).
     int activeParticleCount() const { return activeParticleCount_; }
+    int perchedOnCursorCount() const;
     int activeDepositCount() const;
     int activeEntityCount() const;
     int snowBinCount() const;
@@ -311,6 +381,9 @@ public:
     const std::vector<SnowBankState>& snowBanks() const { return snowBanks_; }
     const std::vector<DiscreteDeposit>& discreteDeposits() const { return discreteDeposits_; }
     const std::vector<WaterDropletState>& waterDroplets() const { return waterDroplets_; }
+    const std::vector<SnowballState>& snowballs() const { return snowballs_; }
+    const std::vector<GroundWaterState>& groundWater() const { return groundWater_; }
+    const std::vector<WaterRipple>& waterRipples() const { return waterRipples_; }
     const std::vector<Particle>& particlePool() const { return particles_; }
 
 private:
@@ -334,7 +407,11 @@ private:
     void depositSnow(const ExposedSegment& seg, double hitX, double massAmt, double maxDepthDip);
     void depositDiscrete(const ExposedSegment& seg, double hitX, const Particle& p);
     void depositWaterDroplet(const ExposedSegment& seg, double hitX, double dpiScale);
-    void updateSurfaces(double h, const SceneSnapshot& snap, const PerformancePolicy& perf);
+    void splashIntoWater(int monitorIndex, double x, double dpiScale);
+    SnowballState* spawnSnowball(const SnowBankState& bank, double localX, double radius);
+    void updateSurfaces(double h, const SceneSnapshot& snap, const PerformancePolicy& perf, const EphemeralCursorInput& cursor);
+    void updateSnowballs(double h, const SceneSnapshot& snap, const PerformancePolicy& perf, const EphemeralCursorInput& cursor);
+    void updateGroundWater(double h, const SceneSnapshot& snap);
     void updateEntities(double h, const SceneSnapshot& snap, const EphemeralCursorInput& cursor);
     void updateAmbientAndMotion(double h, const SceneSnapshot& snap, const EphemeralCursorInput& cursor);
     void spawnDissolveBurst(const Rect& bounds, int monitorIndex, float dpiScale, const EffectParams& p);
@@ -356,6 +433,13 @@ private:
     std::vector<SnowBankState> snowBanks_;
     std::vector<DiscreteDeposit> discreteDeposits_;
     std::vector<WaterDropletState> waterDroplets_;
+    std::vector<SnowballState> snowballs_;
+    std::vector<GroundWaterState> groundWater_;
+    std::vector<WaterRipple> waterRipples_;
+    std::uint32_t nextSnowballId_ = 1;
+    // Pointer motion between steps, for sweeping leaves and snow (ephemeral, never stored, M-06).
+    double cursorPrevX_ = 0.0, cursorPrevY_ = 0.0, cursorVx_ = 0.0, cursorVy_ = 0.0, cursorStillSec_ = 0.0;
+    bool cursorPrevValid_ = false;
     std::vector<FrostSurfaceState> frostSurfaces_;
     std::vector<DesktopEntity> entities_;
     std::vector<MotionOutline> motionOutlines_;

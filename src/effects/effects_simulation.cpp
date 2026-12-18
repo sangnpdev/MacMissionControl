@@ -34,13 +34,70 @@ const WindowGeom* findWindow(const SceneSnapshot& snap, SurfaceId id) {
     return nullptr;
 }
 
+bool isBotanical(SpriteKind k) {
+    return k == SpriteKind::GoldenMaiWhole || k == SpriteKind::GoldenMaiPetal || k == SpriteKind::PeachBlossomWhole ||
+           k == SpriteKind::PeachBlossomPetal || k == SpriteKind::SakuraPetal || k == SpriteKind::AutumnLeaf ||
+           k == SpriteKind::RosePetal;
+}
+
+// Height of the snow on a bank at a local x, in px (0 off the bank).
+double bankHeightAt(const SnowBankState& b, double localX) {
+    const int i = int(std::floor(localX / b.binWidthPx));
+    if (i < 0 || i >= int(b.mass.size())) return 0.0;
+    return std::min(double(b.mass[i]) * double(b.roughSeed[i]), b.maxDepthPx);
+}
+
 }  // namespace
+
+std::vector<Rect> layeringHoles(const SceneSnapshot& snap, WindowLayering mode) {
+    std::vector<Rect> holes;
+    if (mode == WindowLayering::OverWindows) return holes;
+    for (const auto& w : snap.windows) {
+        if (w.minimized || w.bounds.empty()) continue;
+        if (mode == WindowLayering::BehindWindows || (w.focused && !w.isTaskbar)) holes.push_back(w.bounds);
+    }
+    return holes;
+}
+
+std::vector<Rect> visibleRegionRects(const Rect& area, const std::vector<Rect>& holes) {
+    std::vector<Rect> out;
+    if (area.empty()) return out;
+    std::vector<double> ys{area.y, area.bottom()};
+    for (const auto& h : holes) {
+        if (h.empty() || !h.intersects(area)) continue;
+        ys.push_back(std::clamp(h.y, area.y, area.bottom()));
+        ys.push_back(std::clamp(h.bottom(), area.y, area.bottom()));
+    }
+    std::sort(ys.begin(), ys.end());
+    ys.erase(std::unique(ys.begin(), ys.end()), ys.end());
+    std::vector<Span1D> prev;
+    std::size_t prevFirst = 0;
+    for (std::size_t i = 0; i + 1 < ys.size(); ++i) {
+        const double y0 = ys[i], y1 = ys[i + 1];
+        if (y1 <= y0) continue;
+        std::vector<Span1D> blockers;
+        for (const auto& h : holes)
+            if (!h.empty() && h.y < y1 && h.bottom() > y0) blockers.push_back({h.x, h.right()});
+        const auto spans = subtractIntervals(area.x, area.right(), blockers);
+        const bool same = !out.empty() && spans.size() == prev.size() &&
+                          std::equal(spans.begin(), spans.end(), prev.begin(),
+                                     [](const Span1D& a, const Span1D& b) { return a.a == b.a && a.b == b.b; });
+        if (same) {
+            for (std::size_t k = prevFirst; k < out.size(); ++k) out[k].h = y1 - out[k].y;  // extend the band down
+            continue;
+        }
+        prevFirst = out.size();
+        for (const auto& sp : spans) out.push_back({sp.a, y0, sp.b - sp.a, y1 - y0});
+        prev = spans;
+    }
+    return out;
+}
 
 // ---------- PerformancePolicy ----------
 
 void PerformancePolicy::configure(QualityLevel userQuality, int userFpsCap, bool batterySaver) {
     userQuality_ = userQuality;
-    userFpsCap_ = (userFpsCap == 30 || userFpsCap == 60 || userFpsCap == 120) ? userFpsCap : 60;
+    userFpsCap_ = isSupportedFpsCap(userFpsCap) ? userFpsCap : 60;
     batterySaver_ = batterySaver;
     if (batterySaver_) {
         effective_ = QualityLevel::Low;
@@ -124,6 +181,8 @@ void EffectsSimulation::resetAll() {
     cursorTrail_.clear();
     prevWindows_.clear();
     spawnAccum_.clear();
+    cursorPrevValid_ = false;
+    cursorVx_ = cursorVy_ = cursorStillSec_ = 0.0;
     ambient_ = {};
     accumulator_ = 0.0;
     lastSceneRev_ = 0;
@@ -133,6 +192,9 @@ void EffectsSimulation::clearRuntimeDeposits() {
     snowBanks_.clear();
     discreteDeposits_.clear();
     waterDroplets_.clear();
+    snowballs_.clear();
+    groundWater_.clear();
+    waterRipples_.clear();
     frostSurfaces_.clear();
 }
 
@@ -181,8 +243,15 @@ Particle* EffectsSimulation::allocParticle(int globalCap) {
     return nullptr;
 }
 
+int EffectsSimulation::perchedOnCursorCount() const {
+    int n = 0;
+    for (const auto& p : particles_) if (p.active && p.perched) ++n;
+    return n;
+}
+
 int EffectsSimulation::activeDepositCount() const {
-    return int(discreteDeposits_.size() + waterDroplets_.size() + frostSurfaces_.size());
+    return int(discreteDeposits_.size() + waterDroplets_.size() + frostSurfaces_.size() + snowballs_.size() +
+               waterRipples_.size());
 }
 
 int EffectsSimulation::activeEntityCount() const {
@@ -414,10 +483,10 @@ void EffectsSimulation::depositSnow(const ExposedSegment& seg, double hitX, doub
         nb.dpiScale = seg.dpiScale;
         nb.originX = seg.originX;
         nb.originY = seg.originY;
-        nb.binWidthPx = std::max(4.0, std::round(6.0 * seg.dpiScale));
-        nb.maxDepthPx = std::clamp(maxDepthDip, 2.0, kHardMaxSnowDepthDip) * seg.dpiScale;
         nb.isTaskbar = seg.isTaskbar;
-        nb.width = std::max(seg.end - seg.originX, seg.length());
+        nb.width = std::max({seg.end - seg.originX, seg.length(), seg.surfaceWidth});
+        // Wide surfaces (the ground, ultrawide windows) get wider bins so the whole edge fits the bin cap.
+        nb.binWidthPx = std::max({4.0, std::round(6.0 * seg.dpiScale), std::ceil(nb.width / kHardMaxSnowBinsPerSegment)});
         const int bins = std::clamp(int(std::ceil(nb.width / nb.binWidthPx)), 4, kHardMaxSnowBinsPerSegment);
         nb.mass.assign(std::size_t(bins), 0.0f);
         nb.roughSeed.resize(std::size_t(bins));
@@ -430,7 +499,9 @@ void EffectsSimulation::depositSnow(const ExposedSegment& seg, double hitX, doub
         bank = &snowBanks_.back();
     }
 
-    bank->maxDepthPx = std::clamp(maxDepthDip, 2.0, kHardMaxSnowDepthDip) * seg.dpiScale;
+    // The ground collects everything that misses the windows, so it holds a deeper layer.
+    const double depthDip = seg.isGround ? std::min(kHardMaxSnowDepthDip, maxDepthDip * 1.6) : maxDepthDip;
+    bank->maxDepthPx = std::clamp(depthDip, 2.0, kHardMaxSnowDepthDip) * seg.dpiScale;
     const double localX = hitX - bank->originX;
     const int idx = int(std::floor(localX / bank->binWidthPx));
     if (idx < 0 || idx >= int(bank->mass.size())) return;
@@ -475,9 +546,12 @@ void EffectsSimulation::depositDiscrete(const ExposedSegment& seg, double hitX, 
     // Slight natural vertical clustering variation (never a uniform flat strip, SUR-03).
     d.localY = -randRange(0.5, 4.5) * seg.dpiScale;
     d.sizePx = p.sizePx;
+    // Lands lying on the ledge: any heading, seen from the side, so squashed vertically; the face it shows is lit.
     d.angle = p.angle;
+    d.flatY = randRange(0.40, 0.62);
+    d.shade = randRange(0.88, 1.0);
     d.opacity = p.opacity;
-    d.maxAge = randRange(18.0, 42.0);
+    d.maxAge = seg.isGround ? randRange(45.0, 90.0) : randRange(18.0, 42.0);
     d.adhesion = p.adhesion;
     d.colorRgb = p.colorRgb;
     discreteDeposits_.push_back(d);
@@ -855,24 +929,51 @@ void EffectsSimulation::spawnLayerParticles(const EffectLayerConfig& layer, doub
             --activeParticleCount_;
             break;
         }
+        if (!p->active) continue;
+        // 3D tumble: each material turns over at its own pace (a loose petal about once a second, a whole blossom
+        // or a heavy leaf slower); Reduce Motion keeps a slow turn instead of freezing them edge-on.
+        double tumbleLo = 0.0, tumbleHi = 0.0;
+        switch (p->sprite) {
+        case SpriteKind::SakuraPetal: tumbleLo = 4.6; tumbleHi = 7.4; break;
+        case SpriteKind::PeachBlossomPetal: tumbleLo = 4.0; tumbleHi = 6.4; break;
+        case SpriteKind::GoldenMaiPetal: tumbleLo = 3.4; tumbleHi = 5.8; break;
+        case SpriteKind::RosePetal: tumbleLo = 3.0; tumbleHi = 5.4; break;
+        case SpriteKind::AutumnLeaf: tumbleLo = 2.2; tumbleHi = 4.2; break;
+        case SpriteKind::GoldenMaiWhole:
+        case SpriteKind::PeachBlossomWhole: tumbleLo = 1.4; tumbleHi = 3.0; break;
+        default: break;
+        }
+        if (tumbleHi > 0.0) {
+            p->tumble = randRange(-kPi, kPi);
+            p->tumbleRate = randRange(tumbleLo, tumbleHi) * (rand01() < 0.5 ? -1.0 : 1.0) * (reduceMotion_ ? 0.35 : 1.0);
+        }
+        // Whatever misses the windows settles at the bottom of the screen (rain lands in the water there).
+        if (isBotanical(p->sprite) || p->sprite == SpriteKind::Snowflake || p->sprite == SpriteKind::RainStreak)
+            p->groundLand = pr.accumulation;
+        // Shooting stars burst into sparks on the window they hit.
+        if (p->sprite == SpriteKind::ShootingStar) p->canCollide = true;
         p->prevX = p->x;
         p->prevY = p->y;
     }
 }
 
-void EffectsSimulation::updateSurfaces(double h, const SceneSnapshot& snap, const PerformancePolicy& perf) {
+void EffectsSimulation::updateSurfaces(double h, const SceneSnapshot& snap, const PerformancePolicy& perf,
+                                       const EphemeralCursorInput& cursor) {
     const EffectLayerConfig* snowLayer = nullptr;
     layerActive(EffectId::E01_WinterSnow, &snowLayer);
     if (!snowLayer) layerActive(EffectId::E28_Christmas, &snowLayer);
     const double snowMelt = snowLayer ? (0.05 + 1.6 * snowLayer->params.meltRate) : 1.2;
     const double snowAdhesion = snowLayer ? snowLayer->params.adhesion : 0.65;
+    const bool snowCursor = snowLayer && snowLayer->params.cursorInteraction && cursor.valid && !reduceMotion_;
+    const double cursorSpeed = std::hypot(cursorVx_, cursorVy_);
 
     const int globalCap = perf.globalParticleCap();
+    WindowGeom groundGeom;
 
     // 1. Update SnowBanks (follow slow moves, shed on fast moves, melt, delete on close/reuse).
     for (auto it = snowBanks_.begin(); it != snowBanks_.end();) {
         auto& b = *it;
-        const WindowGeom* w = findWindow(snap, b.surface);
+        const WindowGeom* w = resolveSurface(snap, b.surface, groundGeom);
         if (!w || w->isExcluded) {
             it = snowBanks_.erase(it);
             continue;
@@ -903,8 +1004,8 @@ void EffectsSimulation::updateSurfaces(double h, const SceneSnapshot& snap, cons
         int shedThisStep = 0;
         for (std::size_t i = 0; i < b.mass.size(); ++i) {
             if (b.mass[i] <= 0.0f) continue;
-            // Gradual melt (no negative mass, SUR-02).
-            const double meltScale = b.visible ? 1.0 : 2.5;
+            // Gradual melt (no negative mass, SUR-02). The ground keeps its layer much longer than a window ledge.
+            const double meltScale = (b.visible ? 1.0 : 2.5) * (isGroundSurface(b.surface) ? 0.3 : 1.0);
             b.mass[i] = std::max(0.0f, b.mass[i] - float(snowMelt * meltScale * b.dpiScale * h));
             if (fastMove && b.mass[i] > 1.0f && shedThisStep < 14 && rand01() < 0.28) {
                 const float lost = b.mass[i] * 0.42f;
@@ -925,10 +1026,45 @@ void EffectsSimulation::updateSurfaces(double h, const SceneSnapshot& snap, cons
                     p->lifetime = randRange(4.0, 9.0);
                     p->canCollide = true;
                     p->canAccumulate = true;
+                    p->groundLand = true;
                     p->colorRgb = 0xF8FAFC;
                 }
             }
             totalMass += b.mass[i];
+        }
+
+        // A fast sweep of the pointer through the snow throws it up (a slow one rolls a snowball, see updateSnowballs).
+        if (snowCursor && b.visible && cursorSpeed > 650.0 * b.dpiScale) {
+            const double lx = cursor.x - b.originX;
+            const int i = int(std::floor(lx / b.binWidthPx));
+            const double crest = b.originY - bankHeightAt(b, lx);
+            if (i >= 0 && i < int(b.mass.size()) && b.mass[i] > 1.0f && cursor.y > crest - 10.0 * b.dpiScale &&
+                cursor.y < b.originY + 3.0 * b.dpiScale && !collision_.isOccludedForZ(cursor.x, crest, b.zOrder, snap)) {
+                for (int k = i - 1; k <= i + 1; ++k) {
+                    if (k < 0 || k >= int(b.mass.size()) || b.mass[k] <= 0.5f) continue;
+                    const float lost = b.mass[k] * 0.55f;
+                    b.mass[k] -= lost;
+                    totalMass -= lost;
+                    for (int n = 0; n < 2; ++n) {
+                        Particle* p = allocParticle(globalCap);
+                        if (!p) break;
+                        p->owner = EffectId::E01_WinterSnow;
+                        p->sprite = SpriteKind::Snowflake;
+                        p->monitorIndex = b.monitorIndex;
+                        p->x = p->prevX = b.originX + (double(k) + randRange(0.0, 1.0)) * b.binWidthPx;
+                        p->y = p->prevY = b.originY - double(b.mass[k]) - randRange(1.0, 4.0) * b.dpiScale;
+                        p->vx = std::clamp(cursorVx_ * 0.30, -420.0, 420.0) * randRange(0.6, 1.2);
+                        p->vy = -randRange(90.0, 220.0) * b.dpiScale;
+                        p->sizePx = randRange(4.0, 8.0) * b.dpiScale;
+                        p->opacity = 0.92;
+                        p->lifetime = randRange(4.0, 8.0);
+                        p->canCollide = true;
+                        p->canAccumulate = true;
+                        p->groundLand = true;
+                        p->colorRgb = 0xF8FAFC;
+                    }
+                }
+            }
         }
         if (totalMass <= 0.01f && !snowLayer) it = snowBanks_.erase(it);
         else ++it;
@@ -937,7 +1073,7 @@ void EffectsSimulation::updateSurfaces(double h, const SceneSnapshot& snap, cons
     // 2. Update Discrete Botanical & Leaf Deposits (E02, E03, E04, E06, E26, E30, E31).
     for (auto it = discreteDeposits_.begin(); it != discreteDeposits_.end();) {
         auto& d = *it;
-        const WindowGeom* w = findWindow(snap, d.surface);
+        const WindowGeom* w = resolveSurface(snap, d.surface, groundGeom);
         if (!w || w->isExcluded || d.localX < 0.0 || d.localX > w->bounds.w) {
             it = discreteDeposits_.erase(it);
             continue;
@@ -953,7 +1089,15 @@ void EffectsSimulation::updateSurfaces(double h, const SceneSnapshot& snap, cons
         // Shedding on fast window motion (returns deposit to free falling pool so lower ledges catch it).
         const double speed = w->teleported ? 0.0 : std::hypot(w->vx, w->vy);
         const double shedThresh = (190.0 + 360.0 * d.adhesion) * d.dpiScale;
-        if (d.visible && !w->teleported && speed > shedThresh && rand01() < 0.35) {
+        // A brisk pointer sweep through a pile scatters it, leaf by leaf, in the sweep's direction.
+        const EffectLayerConfig* ownerLayer = nullptr;
+        layerActive(d.owner, &ownerLayer);
+        const double px = w->bounds.x + d.localX, py = w->bounds.y + d.localY;
+        const bool swept = cursor.valid && !reduceMotion_ && ownerLayer && ownerLayer->params.cursorInteraction &&
+                           cursorSpeed > 380.0 * d.dpiScale &&
+                           std::hypot(cursor.x - px, cursor.y - py) < std::max(14.0 * d.dpiScale, d.sizePx * 1.2) &&
+                           !collision_.isOccludedForZ(px, py, d.zOrder, snap);
+        if (swept || (d.visible && !w->teleported && speed > shedThresh && rand01() < 0.35)) {
             ++shedDeposits_;
             if (Particle* p = allocParticle(globalCap)) {
                 p->owner = d.owner;
@@ -962,10 +1106,19 @@ void EffectsSimulation::updateSurfaces(double h, const SceneSnapshot& snap, cons
                 p->monitorIndex = d.monitorIndex;
                 p->x = w->bounds.x + d.localX;
                 p->y = w->bounds.y + d.localY + 4.0 * d.dpiScale;  // step slightly below ledge so it falls past
+                if (swept) {
+                    p->y = w->bounds.y + d.localY - 3.0 * d.dpiScale;
+                    p->vx = std::clamp(cursorVx_ * 0.45, -520.0, 520.0) + randRange(-40.0, 40.0) * d.dpiScale;
+                    p->vy = std::min(0.0, cursorVy_ * 0.2) - randRange(80.0, 200.0) * d.dpiScale;
+                } else {
+                    p->vx = std::clamp(w->vx * 0.35, -240.0, 240.0) + randRange(-55.0, 55.0);
+                    p->vy = std::clamp(w->vy * 0.25, -90.0, 120.0) + randRange(35.0, 85.0) * d.dpiScale;
+                }
                 p->prevX = p->x; p->prevY = p->y;
-                p->vx = std::clamp(w->vx * 0.35, -240.0, 240.0) + randRange(-55.0, 55.0);
-                p->vy = std::clamp(w->vy * 0.25, -90.0, 120.0) + randRange(35.0, 85.0) * d.dpiScale;
                 p->omega = randRange(-4.5, 4.5);
+                p->tumble = randRange(-kPi, kPi);
+                p->tumbleRate = randRange(2.5, 6.0) * (rand01() < 0.5 ? -1.0 : 1.0) * (reduceMotion_ ? 0.35 : 1.0);
+                p->groundLand = true;
                 p->sizePx = d.sizePx;
                 p->opacity = d.opacity;
                 p->lifetime = randRange(5.0, 11.0);
@@ -1037,6 +1190,383 @@ void EffectsSimulation::updateSurfaces(double h, const SceneSnapshot& snap, cons
             if (it->progress <= 0.001) { it = frostSurfaces_.erase(it); continue; }
         }
         ++it;
+    }
+}
+
+// ---------- Snowballs and snowmen ----------
+// Balls roll up out of deep snow (on their own now and then, or under a slow pointer sweep), gather snow as they
+// roll, merge with a ball of about their size and climb onto a bigger one: three stacked make a snowman. A quick
+// window move throws a loose ball off; a snowman stays and hops. Falling balls land on lower ledges or the ground,
+// and break when they hit it hard.
+
+SnowballState* EffectsSimulation::spawnSnowball(const SnowBankState& bank, double localX, double radius) {
+    if (int(snowballs_.size()) >= kHardMaxSnowballsGlobal) return nullptr;
+    SnowballState b;
+    b.id = nextSnowballId_++;
+    b.surface = bank.surface;
+    b.monitorIndex = bank.monitorIndex;
+    b.zOrder = bank.zOrder;
+    b.dpiScale = bank.dpiScale;
+    b.localX = localX;
+    b.radius = radius;
+    b.x = bank.originX + localX;
+    b.y = bank.originY - radius;
+    b.look = std::uint8_t(rand01() * 4.0);
+    snowballs_.push_back(b);
+    return &snowballs_.back();
+}
+
+void EffectsSimulation::updateSnowballs(double h, const SceneSnapshot& snap, const PerformancePolicy& perf,
+                                        const EphemeralCursorInput& cursor) {
+    const EffectLayerConfig* snowLayer = nullptr;
+    layerActive(EffectId::E01_WinterSnow, &snowLayer);
+    if (!snowLayer) layerActive(EffectId::E28_Christmas, &snowLayer);
+    const bool forming = snowLayer && snowLayer->params.accumulation;
+    const double adhesion = snowLayer ? snowLayer->params.adhesion : 0.65;
+    const double cursorSpeed = std::hypot(cursorVx_, cursorVy_);
+    const bool rollCursor = forming && snowLayer->params.cursorInteraction && cursor.valid && !reduceMotion_;
+
+    auto bankOf = [&](SurfaceId id) -> SnowBankState* {
+        for (auto& b : snowBanks_) if (b.surface == id) return &b;
+        return nullptr;
+    };
+    auto byId = [&](std::uint32_t id) -> SnowballState* {
+        if (id == 0) return nullptr;
+        for (auto& b : snowballs_) if (b.id == id) return &b;
+        return nullptr;
+    };
+    auto hasRider = [&](std::uint32_t id) {
+        for (const auto& b : snowballs_) if (b.below == id) return true;
+        return false;
+    };
+    auto countOn = [&](SurfaceId id) {
+        int n = 0;
+        for (const auto& b : snowballs_) if (!b.falling && b.surface == id) ++n;
+        return n;
+    };
+
+    // 1. New balls: deep snow rolls into a ball now and then; a slow pointer sweep along the crest starts one.
+    if (forming) {
+        for (auto& bank : snowBanks_) {
+            if (!bank.visible || bank.mass.size() < 4) continue;
+            const bool ground = isGroundSurface(bank.surface);
+            const int cap = ground ? 8 : 3;
+            if (countOn(bank.surface) >= cap) continue;
+            const double d = bank.dpiScale;
+            double startLx = -1.0;
+            if (rollCursor && cursorSpeed > 40.0 * d && cursorSpeed < 450.0 * d) {
+                const double lx = cursor.x - bank.originX;
+                const double hgt = bankHeightAt(bank, lx);
+                if (hgt > 2.0 * d && cursor.y > bank.originY - hgt - 12.0 * d && cursor.y < bank.originY + 3.0 * d) {
+                    bool near = false;
+                    for (const auto& b : snowballs_)
+                        if (!b.falling && b.surface == bank.surface && std::abs(b.localX - lx) < b.radius + 10.0 * d) near = true;
+                    if (!near) startLx = lx;
+                }
+            }
+            if (startLx < 0.0 && rand01() < (ground ? 0.10 : 0.05) * h) {
+                const int i = int(rand01() * double(bank.mass.size()));
+                if (bank.mass[i] >= float(bank.maxDepthPx * 0.75)) startLx = (double(i) + 0.5) * bank.binWidthPx;
+            }
+            if (startLx < 0.0) continue;
+            const int i = int(std::floor(startLx / bank.binWidthPx));
+            for (int k = std::max(0, i - 1); k <= std::min(int(bank.mass.size()) - 1, i + 1); ++k) bank.mass[k] *= 0.45f;
+            if (SnowballState* b = spawnSnowball(bank, startLx, 3.5 * d)) {
+                if (rollCursor && cursorSpeed < 450.0 * d) b->vx = std::clamp(cursorVx_, -120.0 * d, 120.0 * d);
+            }
+        }
+    }
+
+    WindowGeom groundGeom;
+    // 2. Resting balls: follow the surface, roll and gather snow; leave it when it goes or is shaken hard.
+    for (auto& b : snowballs_) {
+        if (b.falling) continue;
+        b.age += h;
+        const double d = b.dpiScale;
+        const WindowGeom* w = resolveSurface(snap, b.surface, groundGeom);
+        const SnowballState* base = byId(b.below);
+        if (b.below != 0 && !base) {  // what it sat on is gone
+            b.below = 0;
+            b.level = 0;
+            b.falling = true;
+            b.vx = 0.0; b.vy = 0.0;
+            continue;
+        }
+        if (!w || w->isExcluded || w->minimized) {  // window closed or hidden: the snow falls off
+            b.falling = true;
+            b.below = 0;
+            b.level = 0;
+            b.vx = 0.0; b.vy = -40.0 * d;
+            continue;
+        }
+        b.zOrder = w->zOrder;
+        b.visible = true;
+        SnowBankState* bank = bankOf(b.surface);
+        const bool riders = hasRider(b.id);
+        const bool ground = isGroundSurface(b.surface);
+
+        // Melt slowly while no snow effect runs (the ground keeps its snowmen longer).
+        if (!snowLayer) b.radius -= (ground ? 0.25 : 0.8) * d * h;
+
+        if (b.below == 0) {
+            const double speed = w->teleported ? 0.0 : std::hypot(w->vx, w->vy);
+            const double shedThresh = (260.0 + 380.0 * adhesion) * d;
+            if (riders) {
+                // A snowman rides its window; shaking it makes it hop.
+                if (speed > shedThresh * 1.3 && b.hopY == 0.0 && !reduceMotion_) b.hopV = -randRange(180.0, 260.0) * d;
+            } else if (!ground && speed > shedThresh) {
+                if (speed > shedThresh * 2.5 || w->vy < -shedThresh) {
+                    // Flung: it leaves the ledge with part of the window's speed.
+                    b.falling = true;
+                    b.x = w->bounds.x + b.localX;
+                    b.vx = std::clamp(w->vx * 0.6, -900.0 * d, 900.0 * d);
+                    b.vy = std::min(0.0, w->vy * 0.4) - randRange(160.0, 280.0) * d;
+                    continue;
+                }
+                // Inertia: a quick drag slides the window out from under the ball, which may roll off its edge.
+                b.localX -= w->vx * h * 0.85;
+            }
+            if (b.hopV != 0.0 || b.hopY < 0.0) {
+                b.hopV += 1500.0 * d * h;
+                b.hopY += b.hopV * h;
+                if (b.hopY >= 0.0) { b.hopY = 0.0; b.hopV = 0.0; }
+            }
+
+            if (!riders) {
+                // Roll: downhill on the snow, a slow wander, the pointer's push, rolling friction.
+                double ax = 0.0;
+                if (bank) {
+                    const double slope = (bankHeightAt(*bank, b.localX + b.radius) - bankHeightAt(*bank, b.localX - b.radius)) /
+                                         std::max(1.0, 2.0 * b.radius);
+                    ax -= slope * 260.0 * d;
+                }
+                if (!reduceMotion_) ax += coherentNoise(b.localX, double(b.id) * 37.0, simTime_ * 0.35, b.id) * 10.0 * d;
+                if (rollCursor && std::abs(cursor.x - b.x) < b.radius + 8.0 * d &&
+                    std::abs(cursor.y - b.y) < b.radius + 8.0 * d && cursorSpeed < 450.0 * d)
+                    b.vx += (std::clamp(cursorVx_, -160.0 * d, 160.0 * d) - b.vx) * std::min(1.0, 8.0 * h);
+                b.vx = (b.vx + ax * h) * std::exp(-1.1 * h);
+                b.vx = std::clamp(b.vx, -180.0 * d, 180.0 * d);
+                const double dx = b.vx * h;
+                b.localX += dx;
+                b.spin = wrapAngle(b.spin + dx / std::max(1.0, b.radius));
+
+                // Gather the snow it rolls over (area kept: pi r^2 grows by what leaves the bank).
+                const double maxR = (ground ? 34.0 : 22.0) * d;
+                if (bank && std::abs(dx) > 1e-3 && b.radius < maxR) {
+                    const int i = int(std::floor(b.localX / bank->binWidthPx));
+                    if (i >= 0 && i < int(bank->mass.size()) && bank->mass[i] > 0.0f) {
+                        const float take = bank->mass[i] * float(std::min(1.0, std::abs(dx) / bank->binWidthPx)) * 0.6f;
+                        bank->mass[i] -= take;
+                        b.radius = std::min(maxR, std::sqrt(b.radius * b.radius + double(take) * bank->binWidthPx / kPi));
+                    }
+                }
+
+                // Ends: off a window's edge it falls; the screen's sides stop it.
+                if (b.localX < 0.0 || b.localX > w->bounds.w) {
+                    if (ground) {
+                        b.localX = std::clamp(b.localX, 0.0, w->bounds.w);
+                        b.vx = -b.vx * 0.3;
+                    } else {
+                        b.falling = true;
+                        b.x = w->bounds.x + b.localX;
+                        b.vy = 0.0;
+                        continue;
+                    }
+                }
+            }
+            const double snowTop = bank ? bankHeightAt(*bank, b.localX) : 0.0;
+            b.x = w->bounds.x + b.localX;
+            b.y = w->bounds.y - std::min(snowTop * 0.55, b.radius * 0.6) - b.radius * 0.96 + b.hopY;
+        }
+    }
+    // Stacked balls sit on the one below (bases are placed above, so one pass per level keeps them current).
+    for (int level = 1; level <= 2; ++level) {
+        for (auto& b : snowballs_) {
+            if (b.falling || b.level != level) continue;
+            if (const SnowballState* base = byId(b.below)) {
+                b.surface = base->surface;
+                b.localX = base->localX;
+                b.zOrder = base->zOrder;
+                b.x = base->x;
+                b.y = base->y - base->radius * 0.80 - b.radius * 0.84;
+            }
+        }
+    }
+
+    // 3. Contacts between resting bases on one surface: merge when alike, the smaller climbs a bigger one's stack.
+    for (std::size_t i = 0; i < snowballs_.size(); ++i) {
+        auto& a = snowballs_[i];
+        if (a.falling || a.below != 0 || a.radius <= 0.0) continue;
+        for (std::size_t j = i + 1; j < snowballs_.size(); ++j) {
+            if (a.radius <= 0.0 || a.below != 0) break;
+            auto& c = snowballs_[j];
+            if (c.falling || c.below != 0 || c.radius <= 0.0 || !(c.surface == a.surface)) continue;
+            const double gap = std::abs(a.localX - c.localX) - (a.radius + c.radius) * 0.9;
+            if (gap > 0.0) continue;
+            const bool aRiders = hasRider(a.id), cRiders = hasRider(c.id);
+            SnowballState& big = (a.radius >= c.radius) ? a : c;
+            SnowballState& small = (a.radius >= c.radius) ? c : a;
+            const bool bigRiders = (&big == &a) ? aRiders : cRiders;
+            const bool smallRiders = (&small == &a) ? aRiders : cRiders;
+            SnowballState* top = &big;
+            for (int guard = 0; guard < 3; ++guard) {
+                SnowballState* next = nullptr;
+                for (auto& r : snowballs_) if (r.below == top->id) next = &r;
+                if (!next) break;
+                top = next;
+            }
+            const auto contact = classifySnowballContact(big.radius, small.radius, bigRiders, smallRiders, top->radius, top->level);
+            if (contact == SnowballContact::Merge) {
+                const double r2 = big.radius * big.radius + small.radius * small.radius;
+                big.localX = (big.localX * big.radius * big.radius + small.localX * small.radius * small.radius) / r2;
+                big.radius = std::min(34.0 * big.dpiScale, std::sqrt(r2));
+                big.vx = (big.vx + small.vx) * 0.5;
+                small.radius = 0.0;  // removed below
+                continue;
+            }
+            if (contact == SnowballContact::Climb) {
+                small.below = top->id;
+                small.level = std::uint8_t(top->level + 1);
+                small.vx = 0.0;
+                big.vx = 0.0;
+                continue;
+            }
+            // Otherwise they bump apart.
+            const double push = (-gap) * 0.5 + 0.5;
+            const double dir = (a.localX < c.localX) ? -1.0 : 1.0;
+            a.localX += dir * push;
+            c.localX -= dir * push;
+            std::swap(a.vx, c.vx);
+            a.vx *= 0.5; c.vx *= 0.5;
+        }
+    }
+
+    // 4. Falling balls: gravity, then the first ledge, a resting stack top, or the ground.
+    for (auto& b : snowballs_) {
+        if (!b.falling || b.radius <= 0.0) continue;
+        const double d = b.dpiScale;
+        b.age += h;
+        b.zOrder = 0;
+        b.vy = std::min(b.vy + 1300.0 * d * h, 1800.0 * d);
+        b.vx *= std::exp(-0.4 * h);
+        const double nx = b.x + b.vx * h, ny = b.y + b.vy * h;
+        b.spin = wrapAngle(b.spin + b.vx * h / std::max(1.0, b.radius));
+
+        // Onto a stack top: becomes its next level when it fits.
+        bool landed = false;
+        for (auto& top : snowballs_) {
+            if (&top == &b || top.falling || top.level >= 2 || top.radius <= 0.0 || hasRider(top.id)) continue;
+            const double topY = top.y - top.radius;
+            if (b.y + b.radius <= topY && ny + b.radius >= topY && std::abs(nx - top.x) < top.radius * 0.7 &&
+                b.radius <= top.radius * 1.05 && b.vy < 1100.0 * d) {
+                b.falling = false;
+                b.below = top.id;
+                b.level = std::uint8_t(top.level + 1);
+                b.surface = top.surface;
+                b.vx = b.vy = 0.0;
+                landed = true;
+                break;
+            }
+        }
+        if (landed) continue;
+
+        CollisionHit hit = collision_.sweep(b.x, b.y, nx, ny, b.radius * 0.6, h);
+        if (!hit.hit) hit = collision_.sweepGround(b.x, b.y, nx, ny, b.radius * 0.6, b.monitorIndex);
+        if (hit.hit && hit.segment) {
+            const auto& seg = *hit.segment;
+            if (b.vy > 1150.0 * d) {
+                // Hit hard: it breaks into a puff of snow and leaves a little drift.
+                if (forming) depositSnow(seg, hit.hitX, b.radius * 0.9, snowLayer->params.maxDepthDip);
+                for (int k = 0; k < 8; ++k) {
+                    Particle* p = allocParticle(perf.globalParticleCap());
+                    if (!p) break;
+                    p->owner = EffectId::E01_WinterSnow;
+                    p->sprite = SpriteKind::Snowflake;
+                    p->monitorIndex = b.monitorIndex;
+                    p->x = p->prevX = hit.hitX + randRange(-b.radius, b.radius);
+                    p->y = p->prevY = hit.hitY - randRange(2.0, 6.0) * d;
+                    p->vx = randRange(-160.0, 160.0) * d + b.vx * 0.2;
+                    p->vy = -randRange(80.0, 220.0) * d;
+                    p->sizePx = randRange(4.0, 8.5) * d;
+                    p->opacity = 0.92;
+                    p->lifetime = randRange(2.5, 5.0);
+                    p->canCollide = true;
+                    p->canAccumulate = true;
+                    p->groundLand = true;
+                    p->colorRgb = 0xF8FAFC;
+                }
+                b.radius = 0.0;
+                continue;
+            }
+            b.falling = false;
+            b.surface = seg.surface;
+            b.monitorIndex = seg.monitorIndex;
+            b.zOrder = seg.zOrder;
+            b.dpiScale = seg.dpiScale;
+            b.localX = hit.hitX - seg.originX;
+            b.vx *= 0.35;
+            b.vy = 0.0;
+            b.x = hit.hitX;
+            b.y = hit.hitY - b.radius;
+            continue;
+        }
+        b.x = nx;
+        b.y = ny;
+        if (b.monitorIndex >= 0 && b.monitorIndex < int(snap.monitors.size())) {
+            const Rect& mb = snap.monitors[b.monitorIndex].bounds;
+            if (b.y > mb.bottom() + 80.0 * d || b.x < mb.x - 120.0 * d || b.x > mb.right() + 120.0 * d) b.radius = 0.0;
+        }
+    }
+
+    // 5. Drop the merged, broken and melted ones; what sat on them falls next step.
+    snowballs_.erase(std::remove_if(snowballs_.begin(), snowballs_.end(),
+                                    [](const SnowballState& b) { return b.radius < 1.5 * b.dpiScale; }),
+                     snowballs_.end());
+}
+
+// ---------- Rain water at the bottom of the screen ----------
+
+void EffectsSimulation::splashIntoWater(int monitorIndex, double x, double dpiScale) {
+    if (int(waterRipples_.size()) >= kHardMaxWaterRipplesGlobal || rand01() > 0.45) return;
+    WaterRipple r;
+    r.monitorIndex = monitorIndex;
+    r.dpiScale = float(dpiScale);
+    r.x = x;
+    r.maxRadius = randRange(10.0, 28.0) * dpiScale;
+    r.lifetime = randRange(0.7, 1.15);
+    waterRipples_.push_back(r);
+}
+
+void EffectsSimulation::updateGroundWater(double h, const SceneSnapshot& snap) {
+    const EffectLayerConfig* rainLayer = nullptr;
+    if (!layerActive(EffectId::E07_Rain, &rainLayer)) layerActive(EffectId::E10_Thunderstorm, &rainLayer);
+    const bool raining = rainLayer && rainLayer->params.accumulation && rainLayer->params.density > 0.0;
+
+    if (raining) {
+        for (int mi = 0; mi < int(snap.monitors.size()); ++mi) {
+            const auto& mon = snap.monitors[mi];
+            if (!mon.enabled) continue;
+            bool have = false;
+            for (const auto& g : groundWater_) if (g.monitorIndex == mi) have = true;
+            if (!have) groundWater_.push_back({mi, mon.dpiScale, 0.0, 18.0 * mon.dpiScale});
+        }
+    }
+    for (auto it = groundWater_.begin(); it != groundWater_.end();) {
+        auto& g = *it;
+        const bool live = g.monitorIndex >= 0 && g.monitorIndex < int(snap.monitors.size()) && snap.monitors[g.monitorIndex].enabled;
+        if (live) {
+            g.dpiScale = snap.monitors[g.monitorIndex].dpiScale;
+            if (raining) g.depthPx = (12.0 + 10.0 * rainLayer->params.size) * g.dpiScale;
+        }
+        // Fills over about ten seconds of rain and drains in about fifteen once it stops.
+        g.level = (raining && live) ? std::min(1.0, g.level + 0.10 * h) : g.level - 0.07 * h;
+        if (g.level <= 0.0) { it = groundWater_.erase(it); continue; }
+        ++it;
+    }
+    for (auto it = waterRipples_.begin(); it != waterRipples_.end();) {
+        it->age += h;
+        if (it->age >= it->lifetime) it = waterRipples_.erase(it);
+        else ++it;
     }
 }
 
@@ -1414,6 +1944,11 @@ void EffectsSimulation::stepFixed(double h, const SceneSnapshot& snap, const Eph
     const EffectLayerConfig* attractLayer = nullptr;
     const bool hasE44 = layerActive(EffectId::E44_ParticleAttraction, &attractLayer);
 
+    // Pointer play with falling snow and petals: at most a few rest on the pointer at once.
+    constexpr int kMaxPerched = 8;
+    int perchedCount = perchedOnCursorCount();
+    const double cursorSpeed = std::hypot(cursorVx_, cursorVy_);
+
     // Integrate active particles with semi-implicit Euler (PHY-01) & swept collision (COL-03, PHY-03).
     for (auto& p : particles_) {
         if (!p.active) continue;
@@ -1430,6 +1965,37 @@ void EffectsSimulation::stepFixed(double h, const SceneSnapshot& snap, const Eph
         layerActive(p.owner, &ownerLayer);
         const EffectParams& pr = ownerLayer ? ownerLayer->params : descriptorOf(p.owner).defaults;
         const double d = (p.monitorIndex >= 0 && p.monitorIndex < int(snap.monitors.size())) ? snap.monitors[p.monitorIndex].dpiScale : 1.0;
+
+        // Snowflakes, petals and leaves play with the pointer (unless E44 drives a field of its own).
+        const bool cursorPlay = (p.sprite == SpriteKind::Snowflake || isBotanical(p.sprite)) && cursor.valid &&
+                                pr.cursorInteraction && !hasE44;
+        if (p.perchCooldown > 0.0) p.perchCooldown -= h;
+        if (p.perched) {
+            // Resting on the pointer: balanced on the tip for a while, or sliding down the arrow's slanted edge.
+            p.perchHold -= h;
+            if (p.perchDx > 1.5 * d) p.perchDx += 14.0 * d * h;
+            p.perchDy = std::max(0.0, p.perchDx) * 0.9 - p.sizePx * 0.32;
+            const bool shaken = cursorSpeed > 380.0 * d;
+            if (!cursorPlay || shaken || p.perchHold <= 0.0 || p.perchDx > 13.0 * d) {
+                p.perched = false;
+                --perchedCount;
+                p.perchCooldown = 0.7;
+                if (shaken) {  // flicked off with part of the pointer's swing
+                    p.vx = std::clamp(cursorVx_ * 0.6, -700.0 * d, 700.0 * d) + randRange(-40.0, 40.0) * d;
+                    p.vy = std::min(0.0, cursorVy_ * 0.5) - randRange(40.0, 120.0) * d;
+                } else {       // slips off the edge
+                    p.vx = (p.perchDx >= 0.0 ? 1.0 : -1.0) * randRange(20.0, 45.0) * d;
+                    p.vy = randRange(10.0, 30.0) * d;
+                }
+            } else {
+                p.age = std::min(p.age, p.lifetime * 0.6);
+                p.x = cursor.x + p.perchDx;
+                p.y = cursor.y + p.perchDy;
+                p.vx = cursorVx_;
+                p.vy = cursorVy_;
+                continue;
+            }
+        }
 
         // Material-specific aerodynamic parameters (PHY-02): terminal velocity v_term = grav / drag.
         double grav = 160.0 * pr.gravity * pr.speed * d;
@@ -1478,10 +2044,36 @@ void EffectsSimulation::stepFixed(double h, const SceneSnapshot& snap, const Eph
 
         const double turb = reduceMotion_ ? 0.0 : coherentNoise(p.x, p.y, simTime_, p.seed) * turbAmp;
         double ax = windForceX + flutterX + turb;
-        double ay = grav + (p.sprite == SpriteKind::Firefly || p.sprite == SpriteKind::MagicMote ? coherentNoise(p.y, p.x, simTime_, p.seed + 7u) * turbAmp : 0.0);
+        // A tumbling flat body falls slower face-down than edge-on (same mean rate), and glides sideways while tilted.
+        double gravFace = 1.0;
+        if (p.tumbleRate != 0.0) {
+            p.tumble = wrapAngle(p.tumble + p.tumbleRate * h);
+            const double c = std::cos(p.tumble);
+            gravFace = 1.25 - 0.5 * c * c;
+            ax += std::sin(2.0 * p.tumble) * (p.sprite == SpriteKind::AutumnLeaf ? 70.0 : 46.0) * d;
+        }
+        double ay = grav * gravFace + (p.sprite == SpriteKind::Firefly || p.sprite == SpriteKind::MagicMote ? coherentNoise(p.y, p.x, simTime_, p.seed + 7u) * turbAmp : 0.0);
+
+        // Pointer wake: a moving pointer drags the air around it, so nearby items are carried along its path and
+        // then drift back to their fall; just ahead of the tip the air parts around it.
+        double wakeCap = 0.0;
+        if (cursorPlay) {
+            const double R = std::max(24.0, pr.cursorRadiusDip * 0.75) * d;
+            const double dx = p.x - cursor.x, dy = p.y - cursor.y;
+            const double dist = std::sqrt(dx * dx + dy * dy + 16.0);
+            if (dist < R) {
+                const double f = (1.0 - dist / R) * (1.0 - dist / R) * (reduceMotion_ ? 0.4 : 1.0);
+                const double cvx = std::clamp(cursorVx_, -1600.0 * d, 1600.0 * d);
+                const double cvy = std::clamp(cursorVy_, -1600.0 * d, 1600.0 * d);
+                ax += (cvx - p.vx) * 5.0 * f + (dx / dist) * 90.0 * d * f;
+                ay += (cvy - p.vy) * 5.0 * f + (dy / dist) * 45.0 * d * f;
+                p.omega = std::clamp(p.omega + (cvx * dy - cvy * dx) / (dist * R) * 6.0 * f * h, -9.0, 9.0);
+                wakeCap = f * std::hypot(cvx, cvy) * 0.9;
+            }
+        }
 
         // Cursor radial field (PHY-03, E44, E19, E17 bubble pop): softened near zero so never NaN.
-        if (cursor.valid && (hasE44 || pr.cursorInteraction || p.sprite == SpriteKind::MagicMote || p.sprite == SpriteKind::Bubble)) {
+        if (!cursorPlay && cursor.valid && (hasE44 || pr.cursorInteraction || p.sprite == SpriteKind::MagicMote || p.sprite == SpriteKind::Bubble)) {
             const double rad = (hasE44 ? attractLayer->params.cursorRadiusDip : pr.cursorRadiusDip) * d;
             const double dx = cursor.x - p.x, dy = cursor.y - p.y;
             const double distSq = dx * dx + dy * dy;
@@ -1494,7 +2086,9 @@ void EffectsSimulation::stepFixed(double h, const SceneSnapshot& snap, const Eph
                 }
                 const double dist = std::sqrt(distSq + 64.0);  // Softening prevents zero-divide / NaN
                 const double falloff = 1.0 - std::sqrt(distSq) / std::max(1.0, rad);
-                const double strength = hasE44 ? attractLayer->params.cursorStrength : (p.sprite == SpriteKind::Firefly ? -0.55 : pr.cursorStrength * 0.5);
+                // Fireflies shy away from a moving pointer and gather around one left still.
+                const double fireflyPull = cursorStillSec_ > 1.2 ? 0.45 : -0.55;
+                const double strength = hasE44 ? attractLayer->params.cursorStrength : (p.sprite == SpriteKind::Firefly ? fireflyPull : pr.cursorStrength * 0.5);
                 const double forceMag = std::clamp(strength * 420.0 * falloff * d, -500.0 * d, 500.0 * d);
                 ax += (dx / dist) * forceMag;
                 ay += (dy / dist) * forceMag;
@@ -1505,26 +2099,68 @@ void EffectsSimulation::stepFixed(double h, const SceneSnapshot& snap, const Eph
         p.vx = (p.vx + ax * h) * damp;
         p.vy = (p.vy + ay * h) * damp;
         const double spd = std::hypot(p.vx, p.vy);
+        maxSpeed = std::max(maxSpeed, wakeCap);
         if (spd > maxSpeed && spd > 1e-6) { p.vx *= maxSpeed / spd; p.vy *= maxSpeed / spd; }
 
         double nx = p.x + p.vx * h;
         double ny = p.y + p.vy * h;
         p.angle = wrapAngle(p.angle + p.omega * h);
 
+        // Landing on the pointer: the tip and the arrow's slanted right edge catch what falls onto them.
+        if (cursorPlay && p.perchCooldown <= 0.0 && perchedCount < kMaxPerched && cursorSpeed < 380.0 * d && ny > p.y) {
+            const double lx = nx - cursor.x;
+            if (lx > -2.0 * d && lx < 10.0 * d) {
+                const double surf = cursor.y + std::max(0.0, lx) * 0.9 - p.sizePx * 0.32;
+                if (p.y <= surf + 2.0 * d && ny >= surf) {
+                    p.perched = true;
+                    ++perchedCount;
+                    p.perchDx = lx;
+                    p.perchDy = surf - cursor.y;
+                    p.perchHold = p.sprite == SpriteKind::Snowflake ? randRange(2.0, 5.0) : randRange(3.0, 8.0);
+                    p.x = nx;
+                    p.y = surf;
+                    p.vx = p.vy = 0.0;
+                    if (p.tumbleRate != 0.0) p.tumble = std::cos(p.tumble) < 0.0 ? kPi - 1.1 : 1.1;  // lying, seen aslant
+                    continue;
+                }
+            }
+        }
+
         // Swept window-aware collision (COL-03, PHY-03).
         if (p.canCollide) {
             const auto hit = collision_.sweep(p.x, p.y, nx, ny, std::max(1.5, p.sizePx * 0.25), h, p.sideCollide);
             if (hit.hit && hit.segment) {
+                if (p.sprite == SpriteKind::ShootingStar) {
+                    // Bursts into a handful of sparks that fall away from the ledge.
+                    for (int k = 0; k < 9; ++k) {
+                        Particle* s = allocParticle(perf.globalParticleCap());
+                        if (!s) break;
+                        s->owner = p.owner;
+                        s->sprite = SpriteKind::DissolveSpark;
+                        s->monitorIndex = p.monitorIndex;
+                        s->x = s->prevX = hit.hitX;
+                        s->y = s->prevY = hit.hitY - 2.0 * d;
+                        const double a = randRange(-kPi * 0.95, -kPi * 0.05);
+                        const double v = randRange(60.0, 220.0) * d;
+                        s->vx = std::cos(a) * v + p.vx * 0.15;
+                        s->vy = std::sin(a) * v;
+                        s->sizePx = randRange(2.0, 4.0) * d;
+                        s->opacity = p.opacity;
+                        s->glow = 0.8;
+                        s->lifetime = randRange(0.5, 1.1);
+                        s->colorRgb = p.colorRgb;
+                    }
+                    p.active = false;
+                    --activeParticleCount_;
+                    continue;
+                }
                 if (p.sprite == SpriteKind::Snowflake && p.canAccumulate && hit.segment->kind == EdgeKind::Top) {
                     depositSnow(*hit.segment, hit.hitX, 0.45 * p.sizePx, pr.maxDepthDip);
                     p.active = false;
                     --activeParticleCount_;
                     continue;
                 }
-                if ((p.sprite == SpriteKind::GoldenMaiWhole || p.sprite == SpriteKind::GoldenMaiPetal ||
-                     p.sprite == SpriteKind::PeachBlossomWhole || p.sprite == SpriteKind::PeachBlossomPetal ||
-                     p.sprite == SpriteKind::SakuraPetal || p.sprite == SpriteKind::AutumnLeaf ||
-                     p.sprite == SpriteKind::RosePetal) && p.canAccumulate && hit.segment->kind == EdgeKind::Top) {
+                if (isBotanical(p.sprite) && p.canAccumulate && hit.segment->kind == EdgeKind::Top) {
                     if (rand01() < 0.65) {
                         depositDiscrete(*hit.segment, hit.hitX, p);
                         p.active = false;
@@ -1567,6 +2203,41 @@ void EffectsSimulation::stepFixed(double h, const SceneSnapshot& snap, const Eph
             }
         }
 
+        // The ground at the bottom of the monitor catches what the windows did not (rain lands in the water there).
+        if (p.groundLand) {
+            double waterTop = 0.0;
+            for (const auto& gw : groundWater_)
+                if (gw.monitorIndex == p.monitorIndex) waterTop = gw.level * gw.depthPx;
+            const double r = std::max(1.5, p.sizePx * 0.25);
+            const auto g = collision_.sweepGround(p.x, p.y, nx, ny, r + waterTop, p.monitorIndex);
+            if (g.hit && g.segment) {
+                if (p.sprite == SpriteKind::Snowflake) {
+                    depositSnow(*g.segment, g.hitX, 0.45 * p.sizePx, pr.maxDepthDip);
+                    p.active = false;
+                    --activeParticleCount_;
+                    continue;
+                }
+                if (isBotanical(p.sprite)) {
+                    depositDiscrete(*g.segment, g.hitX, p);
+                    p.active = false;
+                    --activeParticleCount_;
+                    continue;
+                }
+                if (p.sprite == SpriteKind::RainStreak) {
+                    splashIntoWater(p.monitorIndex, g.hitX, d);
+                    p.sprite = SpriteKind::RainSplash;
+                    p.x = g.hitX; p.y = g.hitY - waterTop - 1.0 * d;
+                    p.vx = randRange(-55.0, 55.0) * d;
+                    p.vy = -randRange(50.0, 120.0) * d;
+                    p.sizePx = randRange(2.2, 4.0) * d;
+                    p.age = 0.0; p.lifetime = 0.26;
+                    p.canCollide = false;
+                    p.groundLand = false;
+                    continue;
+                }
+            }
+        }
+
         p.x = nx;
         p.y = ny;
 
@@ -1581,7 +2252,9 @@ void EffectsSimulation::stepFixed(double h, const SceneSnapshot& snap, const Eph
         }
     }
 
-    updateSurfaces(h, snap, perf);
+    updateSurfaces(h, snap, perf, cursor);
+    updateSnowballs(h, snap, perf, cursor);
+    updateGroundWater(h, snap);
     updateEntities(h, snap, cursor);
     updateAmbientAndMotion(h, snap, cursor);
 }
@@ -1589,6 +2262,19 @@ void EffectsSimulation::stepFixed(double h, const SceneSnapshot& snap, const Eph
 int EffectsSimulation::update(double elapsedSec, const SceneSnapshot& snap, const EphemeralCursorInput& cursor, const PerformancePolicy& perf) {
     if (!std::isfinite(elapsedSec) || elapsedSec < 0.0) elapsedSec = 0.0;
     syncSceneChanges(snap);
+
+    // Pointer velocity (smoothed) and how long it has rested: only the last position is kept, never a history.
+    if (cursor.valid && cursorPrevValid_ && elapsedSec > 1e-4) {
+        const double k = std::min(1.0, elapsedSec / 0.05);
+        cursorVx_ += ((cursor.x - cursorPrevX_) / elapsedSec - cursorVx_) * k;
+        cursorVy_ += ((cursor.y - cursorPrevY_) / elapsedSec - cursorVy_) * k;
+    } else {
+        cursorVx_ = cursorVy_ = 0.0;
+    }
+    cursorStillSec_ = (cursor.valid && std::hypot(cursorVx_, cursorVy_) < 20.0) ? cursorStillSec_ + std::min(elapsedSec, kMaxElapsedInput) : 0.0;
+    cursorPrevValid_ = cursor.valid;
+    cursorPrevX_ = cursor.x;
+    cursorPrevY_ = cursor.y;
 
     // Cap elapsed input & catch-up steps to prevent post-sleep burst/backlog (PHY-01).
     accumulator_ += std::min(elapsedSec, kMaxElapsedInput);
@@ -1614,10 +2300,14 @@ RenderPacket EffectsSimulation::buildRenderPacket(const SceneSnapshot& snap) con
     for (const auto& p : particles_) {
         if (!p.active) continue;
         Particle interp = p;
-        if (rem > 0.0) {
+        if (p.perched && cursorPrevValid_) {  // pinned to the latest pointer position, not extrapolated
+            interp.x = cursorPrevX_ + p.perchDx;
+            interp.y = cursorPrevY_ + p.perchDy;
+        } else if (rem > 0.0) {
             interp.x += p.vx * rem;
             interp.y += p.vy * rem;
             interp.angle = wrapAngle(p.angle + p.omega * rem);
+            interp.tumble = wrapAngle(p.tumble + p.tumbleRate * rem);
         }
         if (collision_.isExcludedPoint(interp.x, interp.y)) continue;  // Never paint inside excluded app (COL-02, M-14)
         pkt.particles.push_back(interp);
@@ -1627,6 +2317,16 @@ RenderPacket EffectsSimulation::buildRenderPacket(const SceneSnapshot& snap) con
     pkt.waterDroplets = waterDroplets_;
     if (rem > 0.0) {
         for (auto& dr : pkt.waterDroplets) dr.localY += dr.vy * rem;
+    }
+    pkt.snowballs = snowballs_;
+    if (rem > 0.0) {
+        for (auto& b : pkt.snowballs)
+            if (b.falling) { b.x += b.vx * rem; b.y += b.vy * rem; }
+    }
+    pkt.groundWater = groundWater_;
+    pkt.waterRipples = waterRipples_;
+    if (rem > 0.0) {
+        for (auto& r : pkt.waterRipples) r.age = std::min(r.lifetime, r.age + rem);
     }
     pkt.frostSurfaces = frostSurfaces_;
     pkt.entities = entities_;

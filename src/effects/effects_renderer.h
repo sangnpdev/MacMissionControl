@@ -25,7 +25,10 @@ class SpriteRun {
 public:
     SpriteRun(ID2D1DeviceContext* dc, EffectAssets& assets);
     ~SpriteRun() { flush(); }
-    void draw(ID2D1Bitmap1* sprite, float x, float y, float size, float angleRad, float opacity, float flipX = 1.f);
+    // flipX scales the sprite's own x axis (negative mirrors it: the back of a tumbling petal); flatY squashes it
+    // vertically after the rotation (a petal lying on a ledge); shade darkens it (a face turned from the light).
+    void draw(ID2D1Bitmap1* sprite, float x, float y, float size, float angleRad, float opacity, float flipX = 1.f,
+              float flatY = 1.f, float shade = 1.f);
     void flush();  // before drawing anything else
 
 private:

@@ -31,14 +31,18 @@ D2D1_COLOR_F colorOf(std::uint32_t hex, float a) {
     return D2D1::ColorF(float((hex >> 16) & 0xFF) / 255.f, float((hex >> 8) & 0xFF) / 255.f, float(hex & 0xFF) / 255.f, std::clamp(a, 0.f, 1.f));
 }
 
-void drawSprite(ID2D1DeviceContext* dc, ID2D1Bitmap1* bmp, float x, float y, float size, float angleRad, float opacity, float flipX = 1.f) {
+D2D1::Matrix3x2F spriteTransform(float x, float y, float angleRad, float flipX, float flatY) {
+    return D2D1::Matrix3x2F::Scale(flipX, 1.f) * D2D1::Matrix3x2F::Rotation(angleRad * 180.f / kPiF) *
+           D2D1::Matrix3x2F::Scale(1.f, flatY) * D2D1::Matrix3x2F::Translation(x, y);
+}
+
+void drawSprite(ID2D1DeviceContext* dc, ID2D1Bitmap1* bmp, float x, float y, float size, float angleRad, float opacity,
+                float flipX = 1.f, float flatY = 1.f) {
     if (!bmp || size <= 0.5f || opacity <= 0.005f) return;
     const float half = size * 0.5f;
     D2D1_MATRIX_3X2_F prev;
     dc->GetTransform(&prev);
-    const D2D1::Matrix3x2F local = D2D1::Matrix3x2F::Scale(flipX, 1.f) *
-                                   D2D1::Matrix3x2F::Rotation(angleRad * 180.f / kPiF) *
-                                   D2D1::Matrix3x2F::Translation(x, y);
+    const D2D1::Matrix3x2F local = spriteTransform(x, y, angleRad, flipX, flatY);
     dc->SetTransform(local * prev);
     dc->DrawBitmap(bmp, D2D1::RectF(-half, -half, half, half), std::clamp(opacity, 0.f, 1.f), D2D1_INTERPOLATION_MODE_LINEAR);
     dc->SetTransform(prev);
@@ -54,11 +58,12 @@ SpriteRun::SpriteRun(ID2D1DeviceContext* dc, EffectAssets& assets) : dc_(dc), as
     if (batch_) batch_->Clear();
 }
 
-void SpriteRun::draw(ID2D1Bitmap1* bmp, float x, float y, float size, float angleRad, float opacity, float flipX) {
+void SpriteRun::draw(ID2D1Bitmap1* bmp, float x, float y, float size, float angleRad, float opacity, float flipX,
+                     float flatY, float shade) {
     D2D1_RECT_U src;
     if (!batch_ || !bmp || !assets_.atlasRect(bmp, src)) {
         flush();
-        drawSprite(dc_, bmp, x, y, size, angleRad, opacity, flipX);
+        drawSprite(dc_, bmp, x, y, size, angleRad, opacity * shade, flipX, flatY);
         return;
     }
     if (size <= 0.5f || opacity <= 0.005f) return;
@@ -66,9 +71,10 @@ void SpriteRun::draw(ID2D1Bitmap1* bmp, float x, float y, float size, float angl
     dst_.push_back(D2D1::RectF(-half, -half, half, half));
     src_.push_back(src);
     // White with the opacity, as DrawBitmap's opacity: the sprite's premultiplied pixels times opacity.
-    color_.push_back(D2D1::ColorF(1.f, 1.f, 1.f, std::clamp(opacity, 0.f, 1.f)));
-    xf_.push_back(D2D1::Matrix3x2F::Scale(flipX, 1.f) * D2D1::Matrix3x2F::Rotation(angleRad * 180.f / kPiF) *
-                  D2D1::Matrix3x2F::Translation(x, y));
+    // The shade tints the sprite's colour (multiplied in), leaving its coverage alone.
+    const float k = std::clamp(shade, 0.f, 1.f);
+    color_.push_back(D2D1::ColorF(k, k, k, std::clamp(opacity, 0.f, 1.f)));
+    xf_.push_back(spriteTransform(x, y, angleRad, flipX, flatY));
 }
 
 void SpriteRun::flush() {
@@ -90,8 +96,10 @@ void SpriteRun::flush() {
 
 namespace {
 
+// snowTop: shared vertical gradient (crest white to a faint blue base), aimed at this bank here; snowShade: edge line.
 void drawSnowBank(ID2D1DeviceContext* dc, ID2D1Factory1* factory, const SnowBankState& bank,
-                  const CollisionScene& collision, const SceneSnapshot& snap) {
+                  const CollisionScene& collision, const SceneSnapshot& snap, ID2D1LinearGradientBrush* snowTop,
+                  ID2D1SolidColorBrush* snowShade) {
     if (!bank.visible || bank.mass.size() < 2) return;
     // Compute unoccluded horizontal spans above this ledge so foreground windows cleanly clip the snowbank (SUR-02, M-14).
     const double x0 = bank.originX;
@@ -100,9 +108,9 @@ void drawSnowBank(ID2D1DeviceContext* dc, ID2D1Factory1* factory, const SnowBank
                                                      bank.zOrder, bank.monitorIndex, snap);
     if (spans.empty()) return;
 
-    ComPtr<ID2D1SolidColorBrush> snowTop, snowShade;
-    dc->CreateSolidColorBrush(D2D1::ColorF(0.97f, 0.985f, 1.0f, 0.94f), &snowTop);
-    dc->CreateSolidColorBrush(D2D1::ColorF(0.82f, 0.89f, 0.96f, 0.50f), &snowShade);
+    if (!snowTop || !snowShade) return;
+    snowTop->SetStartPoint(D2D1::Point2F(0.f, float(bank.originY - bank.maxDepthPx)));
+    snowTop->SetEndPoint(D2D1::Point2F(0.f, float(bank.originY + 1.0)));
 
     for (const auto& sp : spans) {
         const int i0 = std::max(0, int(std::floor((sp.a - bank.originX) / bank.binWidthPx)));
@@ -123,29 +131,32 @@ void drawSnowBank(ID2D1DeviceContext* dc, ID2D1Factory1* factory, const SnowBank
             const float baseY = float(bank.originY + 1.0);
             const float startX = float(bank.originX + double(i0) * bank.binWidthPx);
             sink->BeginFigure(D2D1::Point2F(startX, baseY), D2D1_FIGURE_BEGIN_FILLED);
-            // Smooth quadratic spline across heightfield bins with organic seeded crest & rounded ends.
-            for (int i = i0; i <= i1; ++i) {
-                const float bx = float(bank.originX + (double(i) + 0.5) * bank.binWidthPx);
+            // Crest through the bin centres, heights smoothed over three bins (reads as a soft curve at bin spacing and
+            // tessellates far cheaper than a spline); the ends taper, and runs of bare ledge collapse to one segment.
+            auto rawH = [&](int i) {
                 const float taper = (i == i0 || i == i1) ? 0.35f : 1.0f;
-                const float hPx = std::min(float(bank.maxDepthPx), bank.mass[i] * bank.roughSeed[i] * taper);
-                const float by = float(bank.originY) - hPx;
-                if (i == i0) {
-                    sink->AddLine(D2D1::Point2F(bx, by));
-                } else {
-                    const float prevX = float(bank.originX + (double(i - 1) + 0.5) * bank.binWidthPx);
-                    const float prevTaper = (i - 1 == i0) ? 0.35f : 1.0f;
-                    const float prevH = std::min(float(bank.maxDepthPx), bank.mass[i - 1] * bank.roughSeed[i - 1] * prevTaper);
-                    const float prevY = float(bank.originY) - prevH;
-                    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(prevX, prevY),
-                                                                          D2D1::Point2F((prevX + bx) * 0.5f, (prevY + by) * 0.5f)));
-                }
+                return std::min(float(bank.maxDepthPx), bank.mass[i] * bank.roughSeed[i] * taper);
+            };
+            std::vector<D2D1_POINT_2F> pts;
+            pts.reserve(std::size_t(i1 - i0 + 2));
+            int bareRun = 0;  // bare points pushed in a row: from the second on, the last one just moves along
+            for (int i = i0; i <= i1; ++i) {
+                const float hl = rawH(std::max(i0, i - 1)), hc = rawH(i), hr = rawH(std::min(i1, i + 1));
+                const float hPx = 0.25f * hl + 0.5f * hc + 0.25f * hr;
+                const bool bare = hPx < 0.05f;
+                const D2D1_POINT_2F pt = D2D1::Point2F(float(bank.originX + (double(i) + 0.5) * bank.binWidthPx),
+                                                       float(bank.originY) - hPx);
+                if (bare && bareRun >= 2) pts.back() = pt;
+                else pts.push_back(pt);
+                bareRun = bare ? bareRun + 1 : 0;
             }
+            sink->AddLines(pts.data(), UINT32(pts.size()));
             const float endX = float(bank.originX + double(i1 + 1) * bank.binWidthPx);
             sink->AddLine(D2D1::Point2F(endX, baseY));
             sink->EndFigure(D2D1_FIGURE_END_CLOSED);
             sink->Close();
-            dc->FillGeometry(geo.Get(), snowTop.Get());
-            dc->DrawGeometry(geo.Get(), snowShade.Get(), std::max(1.f, 1.2f * bank.dpiScale));
+            dc->FillGeometry(geo.Get(), snowTop);
+            dc->DrawGeometry(geo.Get(), snowShade, std::max(1.f, 1.2f * bank.dpiScale));
         }
         dc->PopAxisAlignedClip();
     }
@@ -369,10 +380,213 @@ void drawAmbientLayers(ID2D1DeviceContext* dc, const AmbientOverlayState& amb, c
 
 }  // namespace
 
+// The water at the bottom of a monitor while it rains: a gently moving surface, lighter on top and deeper below,
+// with a bright line where it meets the air and flattened rings where the drops land.
+void drawGroundWater(ID2D1DeviceContext* dc, ID2D1Factory1* factory, const GroundWaterState& gw,
+                     const std::vector<WaterRipple>& ripples, const CollisionScene& collision, const SceneSnapshot& snap,
+                     double simTime) {
+    if (gw.monitorIndex < 0 || gw.monitorIndex >= int(snap.monitors.size())) return;
+    const auto& mon = snap.monitors[gw.monitorIndex];
+    const float d = gw.dpiScale;
+    const double depth = gw.level * gw.depthPx;
+    if (depth < 0.5) return;
+    const double gy = mon.bounds.bottom();
+    const auto spans = collision.visibleDepositSpans(mon.bounds.x, mon.bounds.right(), gy, depth + 6.0 * d, 2.0,
+                                                     kGroundZOrder, gw.monitorIndex, snap);
+    if (spans.empty()) return;
+
+    auto surfaceY = [&](double x) {
+        const double a = 1.4 * d * std::min(1.0, gw.level * 1.5);
+        return gy - depth + a * std::sin(x * 0.021 / d + simTime * 1.3) + a * 0.6 * std::sin(x * 0.047 / d - simTime * 0.8);
+    };
+
+    ComPtr<ID2D1GradientStopCollection> stops;
+    const D2D1_GRADIENT_STOP s[] = {
+        {0.0f, D2D1::ColorF(0.72f, 0.88f, 0.98f, 0.46f)},
+        {0.35f, D2D1::ColorF(0.38f, 0.66f, 0.88f, 0.50f)},
+        {1.0f, D2D1::ColorF(0.16f, 0.40f, 0.66f, 0.60f)},
+    };
+    if (FAILED(dc->CreateGradientStopCollection(s, 3, &stops))) return;
+    ComPtr<ID2D1LinearGradientBrush> body;
+    dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.f, float(gy - depth - 2.0 * d)),
+                                                                      D2D1::Point2F(0.f, float(gy))),
+                                  stops.Get(), &body);
+    ComPtr<ID2D1SolidColorBrush> line, ring;
+    dc->CreateSolidColorBrush(D2D1::ColorF(1.f, 1.f, 1.f, 0.55f), &line);
+    dc->CreateSolidColorBrush(D2D1::ColorF(1.f, 1.f, 1.f, 0.6f), &ring);
+    if (!body || !line || !ring) return;
+
+    const double step = std::max(6.0, 12.0 * d);
+    for (const auto& sp : spans) {
+        dc->PushAxisAlignedClip(D2D1::RectF(float(sp.a), float(gy - depth - 8.0 * d), float(sp.b), float(gy + 1.0)),
+                                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        ComPtr<ID2D1PathGeometry> fillGeo, lineGeo;
+        ComPtr<ID2D1GeometrySink> fs, ls;
+        if (SUCCEEDED(factory->CreatePathGeometry(&fillGeo)) && SUCCEEDED(fillGeo->Open(&fs)) &&
+            SUCCEEDED(factory->CreatePathGeometry(&lineGeo)) && SUCCEEDED(lineGeo->Open(&ls))) {
+            fs->BeginFigure(D2D1::Point2F(float(sp.a), float(gy + 1.0)), D2D1_FIGURE_BEGIN_FILLED);
+            ls->BeginFigure(D2D1::Point2F(float(sp.a), float(surfaceY(sp.a))), D2D1_FIGURE_BEGIN_HOLLOW);
+            for (double x = sp.a; ; x += step) {
+                const double cx = std::min(x, sp.b);
+                const D2D1_POINT_2F pt = D2D1::Point2F(float(cx), float(surfaceY(cx)));
+                fs->AddLine(pt);
+                if (cx > sp.a) ls->AddLine(pt);
+                if (cx >= sp.b) break;
+            }
+            fs->AddLine(D2D1::Point2F(float(sp.b), float(gy + 1.0)));
+            fs->EndFigure(D2D1_FIGURE_END_CLOSED);
+            ls->EndFigure(D2D1_FIGURE_END_OPEN);
+            fs->Close();
+            ls->Close();
+            dc->FillGeometry(fillGeo.Get(), body.Get());
+            dc->DrawGeometry(lineGeo.Get(), line.Get(), std::max(1.f, 1.2f * d));
+        }
+        for (const auto& r : ripples) {
+            if (r.monitorIndex != gw.monitorIndex || r.x < sp.a || r.x > sp.b) continue;
+            const double q = std::clamp(r.age / std::max(0.05, r.lifetime), 0.0, 1.0);
+            const double e = 1.0 - (1.0 - q) * (1.0 - q) * (1.0 - q);  // ease-out: fast spread, slow settle
+            const float rad = float(r.maxRadius * e);
+            const float y = float(surfaceY(r.x) + 1.5 * d);
+            ring->SetOpacity(float(0.6 * (1.0 - q)));
+            dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(float(r.x), y), rad, rad * 0.22f), ring.Get(), std::max(0.8f, 1.1f * d));
+            if (q > 0.18) {
+                ring->SetOpacity(float(0.4 * (1.0 - q)));
+                dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(float(r.x), y), rad * 0.55f, rad * 0.12f), ring.Get(), std::max(0.8f, 1.f * d));
+            }
+        }
+        dc->PopAxisAlignedClip();
+    }
+}
+
+// A shaded ball of snow: lit from the upper left, bluish in its own shadow, with a few marks that turn as it rolls.
+// The head of a snowman gets a face and a hat, the middle ball buttons and twig arms.
+void drawSnowball(ID2D1DeviceContext* dc, const SnowballState& b, ID2D1RadialGradientBrush* body, ID2D1SolidColorBrush* solid,
+                  bool hasRider) {
+    const float x = float(b.x), y = float(b.y), r = float(b.radius);
+    if (r < 1.f) return;
+    if (!b.falling && b.below == 0) {
+        solid->SetColor(D2D1::ColorF(0.22f, 0.32f, 0.48f, 0.16f));
+        dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + r * 0.08f, y + r * 0.94f - float(b.hopY)), r * 0.95f, r * 0.20f), solid);
+    }
+    body->SetCenter(D2D1::Point2F(x - r * 0.32f, y - r * 0.38f));
+    body->SetGradientOriginOffset(D2D1::Point2F(0.f, 0.f));
+    body->SetRadiusX(r * 1.38f);
+    body->SetRadiusY(r * 1.38f);
+    dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), r, r), body);
+    solid->SetColor(D2D1::ColorF(0.60f, 0.70f, 0.85f, 0.45f));
+    dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), r, r), solid, std::max(0.8f, r * 0.05f));
+    solid->SetColor(D2D1::ColorF(0.70f, 0.78f, 0.90f, 0.55f));
+    for (int k = 0; k < 3; ++k) {
+        const float a = float(b.spin) + float(k) * 2.094f + float(b.id % 7);
+        const float rho = r * (0.42f + 0.12f * float(k));
+        dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + std::cos(a) * rho, y + std::sin(a) * rho), r * 0.08f, r * 0.07f), solid);
+    }
+
+    if (b.level == 1 && hasRider) {  // the body of a finished snowman (two balls alone are just a stack)
+        solid->SetColor(D2D1::ColorF(0.13f, 0.13f, 0.15f, 0.95f));
+        for (int k = -1; k <= 1; ++k)
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y + float(k) * r * 0.36f - r * 0.05f), r * 0.085f, r * 0.085f), solid);
+        {
+            solid->SetColor(D2D1::ColorF(0.42f, 0.27f, 0.15f, 0.95f));
+            const float wdt = std::max(1.f, r * 0.08f);
+            for (int side = -1; side <= 1; side += 2) {
+                const float sx = float(side);
+                const D2D1_POINT_2F s0 = D2D1::Point2F(x + sx * r * 0.82f, y - r * 0.18f);
+                const D2D1_POINT_2F s1 = D2D1::Point2F(x + sx * r * 1.75f, y - r * 0.78f);
+                dc->DrawLine(s0, s1, solid, wdt);
+                dc->DrawLine(D2D1::Point2F(x + sx * r * 1.45f, y - r * 0.58f), D2D1::Point2F(x + sx * r * 1.62f, y - r * 0.38f), solid, wdt * 0.8f);
+            }
+            if (b.look & 1u) {  // scarf at the neck
+                solid->SetColor(D2D1::ColorF(0.84f, 0.16f, 0.20f, 0.95f));
+                dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x - r * 0.62f, y - r * 1.0f, x + r * 0.62f, y - r * 0.80f),
+                                                           r * 0.08f, r * 0.08f), solid);
+                dc->FillRectangle(D2D1::RectF(x + r * 0.22f, y - r * 0.86f, x + r * 0.40f, y - r * 0.38f), solid);
+            }
+        }
+    }
+    if (b.level == 2) {
+        solid->SetColor(D2D1::ColorF(0.10f, 0.10f, 0.12f, 0.95f));
+        dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x - r * 0.30f, y - r * 0.16f), r * 0.10f, r * 0.11f), solid);
+        dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + r * 0.30f, y - r * 0.16f), r * 0.10f, r * 0.11f), solid);
+        for (int k = -2; k <= 2; ++k)
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + float(k) * r * 0.15f, y + r * 0.36f - r * 0.035f * float(k * k)),
+                                          r * 0.05f, r * 0.05f), solid);
+        // Carrot nose, pointing a little to the side.
+        solid->SetColor(D2D1::ColorF(0.96f, 0.52f, 0.12f, 1.f));
+        const D2D1_POINT_2F n0 = D2D1::Point2F(x - r * 0.02f, y - r * 0.02f - r * 0.09f);
+        const D2D1_POINT_2F n1 = D2D1::Point2F(x + r * 0.58f, y + r * 0.08f);
+        const D2D1_POINT_2F n2 = D2D1::Point2F(x - r * 0.02f, y - r * 0.02f + r * 0.09f);
+        dc->DrawLine(n0, n1, solid, std::max(1.f, r * 0.06f));
+        dc->DrawLine(n2, n1, solid, std::max(1.f, r * 0.06f));
+        dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + r * 0.08f, y - r * 0.02f), r * 0.10f, r * 0.08f), solid);
+        switch (b.look % 4u) {
+        case 0:  // top hat
+            solid->SetColor(D2D1::ColorF(0.10f, 0.10f, 0.12f, 1.f));
+            dc->FillRectangle(D2D1::RectF(x - r * 0.75f, y - r * 0.96f, x + r * 0.75f, y - r * 0.82f), solid);
+            dc->FillRectangle(D2D1::RectF(x - r * 0.48f, y - r * 1.78f, x + r * 0.48f, y - r * 0.90f), solid);
+            solid->SetColor(D2D1::ColorF(0.78f, 0.15f, 0.18f, 1.f));
+            dc->FillRectangle(D2D1::RectF(x - r * 0.48f, y - r * 1.06f, x + r * 0.48f, y - r * 0.92f), solid);
+            break;
+        case 1:  // red knit cap
+        case 2: {  // green knit cap
+            solid->SetColor(b.look % 4u == 1 ? D2D1::ColorF(0.86f, 0.20f, 0.22f, 1.f) : D2D1::ColorF(0.15f, 0.55f, 0.35f, 1.f));
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y - r * 0.70f), r * 0.80f, r * 0.50f), solid);
+            solid->SetColor(D2D1::ColorF(0.96f, 0.96f, 0.98f, 1.f));
+            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x - r * 0.84f, y - r * 0.80f, x + r * 0.84f, y - r * 0.60f),
+                                                       r * 0.1f, r * 0.1f), solid);
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y - r * 1.24f), r * 0.20f, r * 0.20f), solid);
+            break;
+        }
+        default: break;  // bare head
+        }
+    }
+}
+
+namespace {
+void drawPacketContents(ID2D1DeviceContext* dc, ID2D1Factory1* factory, IDWriteFactory* dwrite, EffectAssets& assets,
+                        const RenderPacket& pkt, const CollisionScene& collision, const Rect& viewportRect,
+                        int monitorIndex, float dpiScale, float previewScale);
+}  // namespace
+
 void drawPacketToContext(ID2D1DeviceContext* dc, ID2D1Factory1* factory, IDWriteFactory* dwrite, EffectAssets& assets,
                          const RenderPacket& pkt, const CollisionScene& collision, const Rect& viewportRect,
                          int monitorIndex, float dpiScale, float previewScale) {
     if (!dc || !factory) return;
+    // Behind windows: everything is drawn through a mask of the viewport minus the window rectangles, so a window
+    // cuts a petal or a snow layer cleanly at its edge. Aliased: the holes are whole-pixel rectangles.
+    ComPtr<ID2D1PathGeometry> mask;
+    const auto holes = layeringHoles(pkt.scene, pkt.layering);
+    bool anyHole = false;
+    for (const auto& h : holes) anyHole = anyHole || h.intersects(viewportRect);
+    if (anyHole) {
+        ComPtr<ID2D1GeometrySink> sink;
+        if (SUCCEEDED(factory->CreatePathGeometry(&mask)) && SUCCEEDED(mask->Open(&sink))) {
+            for (const auto& r : visibleRegionRects(viewportRect, holes)) {
+                sink->BeginFigure(D2D1::Point2F(float(r.x), float(r.y)), D2D1_FIGURE_BEGIN_FILLED);
+                const D2D1_POINT_2F pts[] = {D2D1::Point2F(float(r.right()), float(r.y)),
+                                             D2D1::Point2F(float(r.right()), float(r.bottom())),
+                                             D2D1::Point2F(float(r.x), float(r.bottom()))};
+                sink->AddLines(pts, 3);
+                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            }
+            if (FAILED(sink->Close())) mask.Reset();
+        } else {
+            mask.Reset();
+        }
+        if (!mask) return;  // never draw over windows the user asked to keep clear
+    }
+    dc->SetTransform(D2D1::Matrix3x2F::Translation(float(-viewportRect.x), float(-viewportRect.y)) *
+                     D2D1::Matrix3x2F::Scale(previewScale, previewScale));
+    if (mask)
+        dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), mask.Get(), D2D1_ANTIALIAS_MODE_ALIASED), nullptr);
+    drawPacketContents(dc, factory, dwrite, assets, pkt, collision, viewportRect, monitorIndex, dpiScale, previewScale);
+    if (mask) dc->PopLayer();
+}
+
+namespace {
+void drawPacketContents(ID2D1DeviceContext* dc, ID2D1Factory1* factory, IDWriteFactory* dwrite, EffectAssets& assets,
+                        const RenderPacket& pkt, const CollisionScene& collision, const Rect& viewportRect,
+                        int monitorIndex, float dpiScale, float previewScale) {
     dc->SetTransform(D2D1::Matrix3x2F::Translation(float(-viewportRect.x), float(-viewportRect.y)) *
                      D2D1::Matrix3x2F::Scale(previewScale, previewScale));
 
@@ -386,9 +600,31 @@ void drawPacketToContext(ID2D1DeviceContext* dc, ID2D1Factory1* factory, IDWrite
     }
 
     // 3. Snowbanks (E01 / E28) — smooth curved Bezier heightfields clipped per exposed span
-    for (const auto& b : pkt.snowBanks) {
-        if (monitorIndex >= 0 && b.monitorIndex != monitorIndex) continue;
-        drawSnowBank(dc, factory, b, collision, pkt.scene);
+    if (!pkt.snowBanks.empty()) {
+        // Bright at the crest, faintly blue in the body of the layer, with a soft blue edge line.
+        ComPtr<ID2D1GradientStopCollection> stops;
+        const D2D1_GRADIENT_STOP gs[] = {
+            {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.97f)},
+            {0.55f, D2D1::ColorF(0.94f, 0.965f, 1.0f, 0.95f)},
+            {1.0f, D2D1::ColorF(0.82f, 0.88f, 0.96f, 0.93f)},
+        };
+        ComPtr<ID2D1LinearGradientBrush> snowTop;
+        ComPtr<ID2D1SolidColorBrush> snowShade;
+        if (SUCCEEDED(dc->CreateGradientStopCollection(gs, 3, &stops)) &&
+            SUCCEEDED(dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(), D2D1::Point2F(0.f, 1.f)),
+                                                    stops.Get(), &snowTop)) &&
+            SUCCEEDED(dc->CreateSolidColorBrush(D2D1::ColorF(0.74f, 0.83f, 0.94f, 0.55f), &snowShade))) {
+            for (const auto& b : pkt.snowBanks) {
+                if (monitorIndex >= 0 && b.monitorIndex != monitorIndex) continue;
+                drawSnowBank(dc, factory, b, collision, pkt.scene, snowTop.Get(), snowShade.Get());
+            }
+        }
+    }
+
+    // 3b. Rain water at the bottom of the screen (E07 / E10)
+    for (const auto& gw : pkt.groundWater) {
+        if (monitorIndex >= 0 && gw.monitorIndex != monitorIndex) continue;
+        drawGroundWater(dc, factory, gw, pkt.waterRipples, collision, pkt.scene, pkt.simTimeSec);
     }
 
     // 4. Discrete Botanical & Leaf Deposits (E02 Golden Mai, E03 Peach Blossom, E04 Sakura, E06 Autumn Leaves, E31 Rose)
@@ -396,15 +632,15 @@ void drawPacketToContext(ID2D1DeviceContext* dc, ID2D1Factory1* factory, IDWrite
     for (const auto& dep : pkt.discreteDeposits) {
         if (!dep.visible) continue;
         if (monitorIndex >= 0 && dep.monitorIndex != monitorIndex) continue;
-        const WindowGeom* w = nullptr;
-        for (const auto& cand : pkt.scene.windows) if (cand.id == dep.surface) { w = &cand; break; }
+        WindowGeom groundGeom;
+        const WindowGeom* w = resolveSurface(pkt.scene, dep.surface, groundGeom);
         if (!w) continue;
         const double wx = w->bounds.x + dep.localX;
         const double wy = w->bounds.y + dep.localY;
         if (collision.isOccludedForZ(wx, wy, dep.zOrder, pkt.scene)) continue;
         const float fade = float(std::clamp(1.0 - std::max(0.0, dep.age - dep.maxAge * 0.75) / (dep.maxAge * 0.25), 0.0, 1.0));
         sprites.draw(assets.spriteFor(dep.sprite, dep.variant), float(wx), float(wy), float(dep.sizePx), float(dep.angle),
-                     float(dep.opacity) * fade);
+                     float(dep.opacity) * fade, 1.f, float(dep.flatY), float(dep.shade));
     }
     sprites.flush();
 
@@ -425,6 +661,34 @@ void drawPacketToContext(ID2D1DeviceContext* dc, ID2D1Factory1* factory, IDWrite
             const float r = float((2.2 + 1.8 * std::cbrt(dr.volume)) * dr.dpiScale);
             dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), r * 0.85f, r * 1.15f), dropBr.Get());
             dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x - r * 0.25f, y - r * 0.3f), r * 0.28f, r * 0.28f), hiBr.Get());
+        }
+    }
+
+    // 5b. Snowballs and snowmen (E01 / E28), bases first so the balls above them draw on top
+    if (!pkt.snowballs.empty()) {
+        ComPtr<ID2D1GradientStopCollection> stops;
+        const D2D1_GRADIENT_STOP s[] = {
+            {0.0f, D2D1::ColorF(1.f, 1.f, 1.f, 1.f)},
+            {0.50f, D2D1::ColorF(0.95f, 0.97f, 1.f, 1.f)},
+            {0.80f, D2D1::ColorF(0.81f, 0.88f, 0.96f, 1.f)},
+            {1.0f, D2D1::ColorF(0.64f, 0.75f, 0.90f, 1.f)},
+        };
+        ComPtr<ID2D1RadialGradientBrush> body;
+        ComPtr<ID2D1SolidColorBrush> solid;
+        if (SUCCEEDED(dc->CreateGradientStopCollection(s, 4, &stops)) &&
+            SUCCEEDED(dc->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(D2D1::Point2F(), D2D1::Point2F(), 1.f, 1.f),
+                                                    stops.Get(), &body)) &&
+            SUCCEEDED(dc->CreateSolidColorBrush(D2D1::ColorF(1.f, 1.f, 1.f, 1.f), &solid))) {
+            for (int level = 0; level <= 2; ++level) {
+                for (const auto& b : pkt.snowballs) {
+                    if (b.level != level || !b.visible) continue;
+                    if (monitorIndex >= 0 && b.monitorIndex != monitorIndex) continue;
+                    if (!b.falling && collision.isOccludedForZ(b.x, b.y, b.zOrder, pkt.scene)) continue;
+                    bool rider = false;
+                    for (const auto& o : pkt.snowballs) if (o.below == b.id) { rider = true; break; }
+                    drawSnowball(dc, b, body.Get(), solid.Get(), rider);
+                }
+            }
         }
     }
 
@@ -557,8 +821,16 @@ void drawPacketToContext(ID2D1DeviceContext* dc, ID2D1Factory1* factory, IDWrite
             continue;
         }
 
-        // Textured GPU botanical / snow / bubble / heart sprites
-        sprites.draw(assets.spriteFor(p.sprite, p.variant), float(p.x), float(p.y), float(p.sizePx), float(p.angle), alpha);
+        // Textured GPU botanical / snow / bubble / heart sprites. A tumbling petal or leaf is foreshortened by the
+        // cosine of its turn (never thinner than a sliver), mirrored past edge-on, and lit by how square it faces.
+        float squash = 1.f, shade = 1.f;
+        if (p.tumbleRate != 0.0) {
+            const float c = float(std::cos(p.tumble));
+            squash = (c < 0.f ? -1.f : 1.f) * std::max(0.14f, std::abs(c));
+            shade = (0.80f + 0.20f * std::abs(c)) * (c < 0.f ? 0.92f : 1.f);
+        }
+        sprites.draw(assets.spriteFor(p.sprite, p.variant), float(p.x), float(p.y), float(p.sizePx), float(p.angle), alpha,
+                     squash, 1.f, shade);
     }
     sprites.flush();
 
@@ -601,6 +873,7 @@ void drawPacketToContext(ID2D1DeviceContext* dc, ID2D1Factory1* factory, IDWrite
         }
     }
 }
+}  // namespace
 
 // ---------- EffectsRenderer ----------
 

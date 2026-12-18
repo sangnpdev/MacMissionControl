@@ -1,0 +1,89 @@
+
+scenario         : Effects OFF (idle)
+cpu_pct          : 0
+private_mb       : 52.02
+ws_mb            : 36.89
+gpu_dedicated_mb : 13.55
+gpu_shared_mb    : 31.03
+gpu_3d_pct       : 0
+handles          : 1109
+threads          : 26
+loop_fps         : 
+work_mean_ms     : 0
+work_max_ms      : 0
+
+scenario         : E01 Winter Snow (60 FPS)
+cpu_pct          : 0.973
+private_mb       : 93.14
+ws_mb            : 73.16
+gpu_dedicated_mb : 24.43
+gpu_shared_mb    : 98.06
+gpu_3d_pct       : 10.38
+handles          : 1963
+threads          : 43
+loop_fps         : 60.1
+work_mean_ms     : 2.16
+work_max_ms      : 7.07
+m0               : 898 frames (100% of expected counted), 85.4% on beat (4 refr.), 1:0 2:2 3:64 4:767 5:63 6+:2
+m1               : 898 frames (100% of expected counted), 85.2% on beat (4 refr.), 1:0 2:2 3:65 4:765 5:64 6+:2
+
+scenario         : E01 Snow + E02 Golden Mai (60 FPS)
+cpu_pct          : 1.175
+private_mb       : 93.48
+ws_mb            : 73.27
+gpu_dedicated_mb : 24.68
+gpu_shared_mb    : 98.06
+gpu_3d_pct       : 11.85
+handles          : 1969
+threads          : 43
+loop_fps         : 60.9
+work_mean_ms     : 2.53
+work_max_ms      : 40.39
+m0               : 154 frames (17% of expected counted: UNRELIABLE), 95.5% on beat (4 refr.), 1:0 2:0 3:3 4:147 5:2 6+:2
+m1               : 817 frames (91% of expected counted), 94.2% on beat (4 refr.), 1:0 2:0 3:23 4:770 5:21 6+:3
+
+scenario         : E01 Snow + E02 Golden Mai (120 FPS)
+cpu_pct          : 1.783
+private_mb       : 94.46
+ws_mb            : 72.63
+gpu_dedicated_mb : 21.69
+gpu_shared_mb    : 104.06
+gpu_3d_pct       : 24.26
+handles          : 1969
+threads          : 43
+loop_fps         : 119.1
+work_mean_ms     : 2.19
+work_max_ms      : 6.96
+m0               : 883 frames (49% of expected counted: UNRELIABLE), 88.4% on beat (2 refr.), 1:52 2:781 3:47 4:3 5:0 6+:0
+m1               : 1706 frames (95% of expected counted), 94.8% on beat (2 refr.), 1:45 2:1617 3:41 4:3 5:0 6+:0
+
+scenario         : E04 Sakura (60 FPS)
+cpu_pct          : 0.597
+private_mb       : 91.78
+ws_mb            : 70.42
+gpu_dedicated_mb : 20.93
+gpu_shared_mb    : 102.06
+gpu_3d_pct       : 4.15
+handles          : 1963
+threads          : 43
+loop_fps         : 60.1
+work_mean_ms     : 1.17
+work_max_ms      : 11.76
+m0               : 896 frames (100% of expected counted), 86.7% on beat (4 refr.), 1:0 2:3 3:57 4:777 5:56 6+:3
+m1               : 900 frames (100% of expected counted), 86.4% on beat (4 refr.), 1:0 2:3 3:59 4:778 5:56 6+:4
+
+scenario         : E07 Rain (60 FPS)
+cpu_pct          : 0.711
+private_mb       : 92.62
+ws_mb            : 69.96
+gpu_dedicated_mb : 20.39
+gpu_shared_mb    : 102.06
+gpu_3d_pct       : 12.44
+handles          : 1963
+threads          : 43
+loop_fps         : 60.0
+work_mean_ms     : 1.77
+work_max_ms      : 5.54
+m0               : 887 frames (99% of expected counted), 98.2% on beat (4 refr.), 1:0 2:0 3:8 4:871 5:8 6+:0
+m1               : 891 frames (99% of expected counted), 97.6% on beat (4 refr.), 1:0 2:0 3:11 4:870 5:10 6+:0
+
