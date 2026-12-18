@@ -25,7 +25,7 @@ $WM_HOTKEY = 0x0312; $WM_DISPLAYCHANGE = 0x007E; $WM_POWERBROADCAST = 0x0218; $P
 function Log { Get-Content "$env:LOCALAPPDATA\MissionControl\mc.log" }
 function Snap($p, $label) { $p.Refresh(); [pscustomobject]@{ step = $label; alive = -not $p.HasExited; handles = $p.HandleCount
     private_mb = [math]::Round($p.PrivateMemorySize64 / 1MB, 1); ws_mb = [math]::Round($p.WorkingSet64 / 1MB, 1) } }
-$mc = "$Build\MissionControl.exe"
+$mc = "$Build\VeloraLumina.exe"
 $rows = @()
 $tw = Start-Process "$Build\mc_testwin.exe" -ArgumentList 10 -PassThru
 $app = $null; $created = $null

@@ -57,7 +57,7 @@ function Shot([string]$name) { if ($Shots) { & "$PSScriptRoot\screenshot.ps1" -O
 $start = Get-Desktops
 $home_ = $start.Current
 Write-Host "start: $($start.Ids.Count) desktop(s)"
-$mc = "$Build\MissionControl.exe"; $procs = @()
+$mc = "$Build\VeloraLumina.exe"; $procs = @()
 try {
     $procs += Start-Process "$Build\mc_testwin.exe" -ArgumentList 3 -PassThru
     Start-Sleep -Milliseconds 1500

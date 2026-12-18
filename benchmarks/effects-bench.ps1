@@ -1,7 +1,7 @@
 ﻿# Paired Velora Effects performance benchmark (21-PERFORMANCE-STANDARDS.md).
 # Measures:
-#   1. MissionControl.exe idle (Effects OFF) — verifies zero idle CPU / zero extra threads/GPU overhead.
-#   2. MissionControl.exe active (Effects ON: E01 Winter Snow + E02 Golden Mai @ 60 FPS, and @ 120 FPS) — paired delta vs OFF.
+#   1. VeloraLumina.exe idle (Effects OFF) — verifies zero idle CPU / zero extra threads/GPU overhead.
+#   2. VeloraLumina.exe active (Effects ON: E01 Winter Snow + E02 Golden Mai @ 60 FPS, and @ 120 FPS) — paired delta vs OFF.
 #   3. Clean disable (back to OFF) — verifies resource release.
 # Restores any prior %LOCALAPPDATA%\MissionControl\effects.json afterwards.
 param(
@@ -10,7 +10,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $Build = (Resolve-Path $Build).Path
-$mc = Join-Path $Build 'MissionControl.exe'
+$mc = Join-Path $Build 'VeloraLumina.exe'
 $cores = [Environment]::ProcessorCount
 $cfgDir = Join-Path $env:LOCALAPPDATA 'MissionControl'
 $cfgPath = Join-Path $cfgDir 'effects.json'

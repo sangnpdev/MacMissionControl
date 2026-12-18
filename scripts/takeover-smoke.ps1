@@ -30,7 +30,7 @@ public static class K {
 '@
 function Shot([string]$name) { if ($Shots) { & "$PSScriptRoot\screenshot.ps1" -Out (Join-Path $Shots "$name.png") } }
 function Log { Get-Content "$env:LOCALAPPDATA\MissionControl\mc.log" }
-$mc = "$Build\MissionControl.exe"
+$mc = "$Build\VeloraLumina.exe"
 $results = [ordered]@{}
 
 # 1. Takeover

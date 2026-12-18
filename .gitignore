@@ -21,6 +21,6 @@ node_modules/
 # Original icon export; the copy used by the build is resources/app-icon.png
 /GlowingVirtualDesktopWindowsIcon.png
 
-# Copy of build/Release/MissionControl.exe for running from the repo root
-/MissionControl.exe
+# Copy of build/Release/VeloraLumina.exe for running from the repo root
+/VeloraLumina.exe
 /.serena/

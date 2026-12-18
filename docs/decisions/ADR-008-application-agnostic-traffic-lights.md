@@ -178,7 +178,7 @@ owned dialogs, tool windows, system shell processes.
 
 A native Win32 window in the main process (tab control, list view, buttons, details pane; Common-Controls 6 through the
 manifest, DPI-aware, keyboard navigation). Opened from the tray menu ("Traffic lights settings...") or by
-`MissionControl.exe --settings` (also on a running instance). It knows nothing about hooks: it talks to the app through
+`VeloraLumina.exe --settings` (also on a running instance). It knows nothing about hooks: it talks to the app through
 `SettingsHost` callbacks (detected apps, the user's `RegistryData`, running state, "changed").
 
 | Tab | Content |

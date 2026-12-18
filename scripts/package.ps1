@@ -3,9 +3,9 @@
 param([string]$Build = "$PSScriptRoot\..\build\Release", [string]$Out = "$PSScriptRoot\..\dist")
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path (Resolve-Path $Build) 'MissionControl.exe'
+$exe = Join-Path (Resolve-Path $Build) 'VeloraLumina.exe'
 $version = (Get-Item $exe).VersionInfo.FileVersion
-if (-not $version) { throw 'MissionControl.exe has no version resource' }
+if (-not $version) { throw 'VeloraLumina.exe has no version resource' }
 $name = "VeloraLumina-$version-x64"
 $stage = Join-Path $Out $name
 Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
@@ -17,13 +17,13 @@ Copy-Item (Join-Path $root 'LICENSE') $stage
 @"
 VeloraLumina $version
 
-Run MissionControl.exe. It is not signed: if Windows shows "Windows protected your PC", click
+Run VeloraLumina.exe. It is not signed: if Windows shows "Windows protected your PC", click
 More info, then Run anyway. It stays in the background with an icon in the notification area
 (click: open the overview; right-click: Start with Windows, Quit).
   Win+Tab          open / close the overview (Ctrl+Alt+Space always works too)
-  MissionControl.exe --autostart on|off   start with Windows (per-user Run entry)
-  MissionControl.exe --quit          stop it
-  MissionControl.exe --no-takeover   run without taking over Win+Tab
+  VeloraLumina.exe --autostart on|off   start with Windows (per-user Run entry)
+  VeloraLumina.exe --quit          stop it
+  VeloraLumina.exe --no-takeover   run without taking over Win+Tab
 
 Settings: copy config.default.json to %LOCALAPPDATA%\MissionControl\config.json and edit it.
 "integration": { "takeoverWinTab": false } gives Win+Tab back to Windows Task View.

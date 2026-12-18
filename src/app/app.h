@@ -47,9 +47,9 @@ public:
     // Sent by a second instance (`--desktop ...`) to the running one. wParam: kDesktopNext,
     // kDesktopPrev, kDesktopNew, or a 1-based desktop number.
     static constexpr UINT kMsgDesktopCommand = WM_APP + 11;
-    static constexpr UINT kMsgOpenSettings = WM_APP + 12;  // `MissionControl.exe --settings` on a running instance
+    static constexpr UINT kMsgOpenSettings = WM_APP + 12;  // `VeloraLumina.exe --settings` on a running instance
     static constexpr UINT kMsgMoveDone = WM_APP + 13;  // from the move worker. wParam: MoveResult, lParam: moveToken_
-    static constexpr UINT kMsgOpenEffectsSettings = WM_APP + 14;  // `MissionControl.exe --effects-settings`
+    static constexpr UINT kMsgOpenEffectsSettings = WM_APP + 14;  // `VeloraLumina.exe --effects-settings`
     static constexpr WPARAM kDesktopNext = 1000, kDesktopPrev = 1001, kDesktopNew = 1002;
 
     int run(HINSTANCE inst, const Options& opt);

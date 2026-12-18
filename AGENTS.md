@@ -36,7 +36,7 @@ Read `docs/architecture/system-design.md` and `docs/decisions/` before changing 
   create one desktop and remove only that one after checking its id. Never remove a desktop you did
   not create; never inject Ctrl+Win+F4 without that check.
 - **Never inject keys into the overlay from a script**: if the overlay is not foreground, the keys
-  land in the user's app. Use `MissionControl.exe --desktop ...` instead.
+  land in the user's app. Use `VeloraLumina.exe --desktop ...` instead.
 - **Undocumented APIs** only behind a provider with a Windows build allow-list and a fallback.
   No byte-pattern scanning or hard-coded offsets. The one use of the shell's internal COM is `src/desktop/window_mover.cpp`
   (ADR-010): keep its canary and confirmation, call it from a worker thread only, never call the internal switch functions.

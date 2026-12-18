@@ -37,7 +37,7 @@ the code path after the detector is identical.
 
 ### Crash handling
 
-`MissionControl.exe --crash-test` → exit code `0xC0000005`, log line
+`VeloraLumina.exe --crash-test` → exit code `0xC0000005`, log line
 `CRASH: exception 0xC0000005 at ..., dump ...\crash-20261124-001243.dmp`, dump file 59 KB.
 
 ## Touchpad gestures

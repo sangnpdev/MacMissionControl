@@ -18,7 +18,7 @@ Raw data: `benchmarks/results/phase3/`.
 
 ## In the overview
 
-- `Ctrl+←/→`, `1`–`9`: switch desktops; `Ctrl+N`: create. Also `MissionControl.exe --desktop next|prev|new|N`.
+- `Ctrl+←/→`, `1`–`9`: switch desktops; `Ctrl+N`: create. Also `VeloraLumina.exe --desktop next|prev|new|N`.
 - Desktop switch animation: the old desktop's cards slide out and fade; the new desktop's cards
   slide in from the other side (`desktopTransition` duration/easing). Measured 451–452 ms with the
   default 0.45 s.

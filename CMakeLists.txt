@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(MissionControl VERSION 0.9.1 LANGUAGES CXX RC)
+project(MissionControl VERSION 0.9.2 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -66,6 +66,7 @@ add_executable(MissionControl WIN32
   resources/app.manifest)
 target_link_libraries(MissionControl PRIVATE mc_core dwmapi dcomp avrt d3d11 d2d1 dwrite windowscodecs dxgi dxguid dbghelp ole32 shell32 shcore user32 comctl32 comdlg32 version wtsapi32 winhttp)
 target_compile_definitions(MissionControl PRIVATE MC_VERSION_MAJOR=${PROJECT_VERSION_MAJOR} MC_VERSION_MINOR=${PROJECT_VERSION_MINOR} MC_VERSION_PATCH=${PROJECT_VERSION_PATCH})
+set_target_properties(MissionControl PROPERTIES OUTPUT_NAME VeloraLumina)
 
 # Benchmark helper: creates N plain top-level windows of class MCBenchWindow.
 add_executable(mc_testwin WIN32 benchmarks/testwin.cpp resources/app.manifest)

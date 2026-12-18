@@ -123,7 +123,7 @@ function Add-Summary($label, $windows, $rows, $frames) {
     }
 }
 
-$mc = "$Build\MissionControl.exe"; $tw = "$Build\mc_testwin.exe"
+$mc = "$Build\VeloraLumina.exe"; $tw = "$Build\mc_testwin.exe"
 
 if ($IdleSeconds -gt 0) {
     Write-Host "idle: $IdleSeconds s"

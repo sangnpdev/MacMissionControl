@@ -19,7 +19,7 @@ public static class Ov {
 function Shot([string]$name) { if ($Shots) { & "$PSScriptRoot\screenshot.ps1" -Out (Join-Path $Shots "$name.png") } }
 function Log { Get-Content "$env:LOCALAPPDATA\MissionControl\mc.log" }
 
-$mc = "$Build\MissionControl.exe"
+$mc = "$Build\VeloraLumina.exe"
 $tw = Start-Process "$Build\mc_testwin.exe" -ArgumentList 4 -PassThru
 try {
     Start-Sleep -Milliseconds 1500

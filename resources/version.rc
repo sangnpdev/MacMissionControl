@@ -25,7 +25,7 @@ BEGIN
             VALUE "FileVersion", MC_STR(MC_VERSION_MAJOR) "." MC_STR(MC_VERSION_MINOR) "." MC_STR(MC_VERSION_PATCH)
             VALUE "ProductName", "VeloraLumina"
             VALUE "ProductVersion", MC_STR(MC_VERSION_MAJOR) "." MC_STR(MC_VERSION_MINOR) "." MC_STR(MC_VERSION_PATCH)
-            VALUE "OriginalFilename", "MissionControl.exe"
+            VALUE "OriginalFilename", "VeloraLumina.exe"
         END
     END
     BLOCK "VarFileInfo"

@@ -4,7 +4,7 @@
 #   benchmarks\tiling-menu.ps1 [-Build build\Release]
 param([string]$Build = (Join-Path $PSScriptRoot '..\build\Release'))
 $ErrorActionPreference = 'Stop'
-$exe = Join-Path $Build 'MissionControl.exe'; $testwin = Join-Path $Build 'mc_testwin.exe'
+$exe = Join-Path $Build 'VeloraLumina.exe'; $testwin = Join-Path $Build 'mc_testwin.exe'
 $cfg = Join-Path $env:TEMP 'mc-tiling-bench.json'
 Set-Content $cfg '{"globalTrafficLights":{"experimentalOverlay":{"enabled":true,"apps":{"mc_testwin.exe":{"enabled":true}}}}}'
 Add-Type -TypeDefinition @'

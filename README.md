@@ -19,11 +19,11 @@
 
 ---
 
-**Status: 0.9.1.** Phases 0–6 done. What works, what was measured and the known issues:
+**Status: 0.9.2.** Phases 0–6 done. What works, what was measured and the known issues:
 [`docs/benchmarks/phase-1.md`](docs/benchmarks/phase-1.md) … [`phase-6.md`](docs/benchmarks/phase-6.md).
 
-The executable is still `MissionControl.exe` and settings stay in `%LOCALAPPDATA%\MissionControl\`, so existing
-installs, configs and Start with Windows keep working.
+Settings stay in `%LOCALAPPDATA%\MissionControl\`, so existing configs keep working. Upgrading from a version before
+0.9.2: the app is now `VeloraLumina.exe`; if Start with Windows was on, untick and tick it again so it points to the new exe.
 
 ## Highlights
 
@@ -40,7 +40,7 @@ installs, configs and Start with Windows keep working.
 ## Download
 
 1. Get `VeloraLumina-<version>-x64.zip` from [Releases](https://github.com/sangnpdev/VeloraLumina/releases/latest).
-2. Extract it anywhere and run `MissionControl.exe`. Nothing to install; Windows 11 x64.
+2. Extract it anywhere and run `VeloraLumina.exe`. Nothing to install; Windows 11 x64.
 3. The exe is not signed. If SmartScreen warns, click **More info**, then **Run anyway**.
 
 Moving windows between desktops and the smoothest previews need Windows build 26200. On other builds those parts fall
@@ -70,13 +70,13 @@ windows.
 ## Command line
 
 ```powershell
-MissionControl.exe                          # resident; Win+Tab (or Ctrl+Alt+Space) toggles the overview
-MissionControl.exe --show                   # also opens the overview immediately
-MissionControl.exe --no-takeover            # leave Win+Tab to Windows Task View
-MissionControl.exe --quit                   # stop the running instance (Win+Tab goes back to Task View)
-MissionControl.exe --autostart on|off       # Start with Windows
-MissionControl.exe --desktop next|prev|new|N  # send a desktop command to the running instance
-MissionControl.exe --effects-settings       # open Velora Effects Settings & Studio
+VeloraLumina.exe                          # resident; Win+Tab (or Ctrl+Alt+Space) toggles the overview
+VeloraLumina.exe --show                   # also opens the overview immediately
+VeloraLumina.exe --no-takeover            # leave Win+Tab to Windows Task View
+VeloraLumina.exe --quit                   # stop the running instance (Win+Tab goes back to Task View)
+VeloraLumina.exe --autostart on|off       # Start with Windows
+VeloraLumina.exe --desktop next|prev|new|N  # send a desktop command to the running instance
+VeloraLumina.exe --effects-settings       # open Velora Effects Settings & Studio
 ```
 
 Launching the exe again while it runs toggles the overview.
@@ -137,7 +137,7 @@ scripts\build.ps1 -Config Debug
 scripts\package.ps1               # dist\VeloraLumina-<version>-x64.zip
 ```
 
-Output in `build\Release\`: `MissionControl.exe`, `mc_testwin.exe`, `unit_tests.exe`, `integration_tests.exe`.
+Output in `build\Release\`: `VeloraLumina.exe`, `mc_testwin.exe`, `unit_tests.exe`, `integration_tests.exe`.
 
 App icon: `resources\app-icon.png` → `scripts\make-icon.ps1` → `resources\app.ico` (16–256 px).
 
@@ -189,7 +189,7 @@ takes over the screen while the benchmark runs.
 ## Releasing
 
 Set the version in `CMakeLists.txt`, commit, then push a tag with that version, for example
-`git tag v0.9.1 && git push origin v0.9.1`. [`build.yml`](.github/workflows/build.yml) builds, runs the unit tests,
+`git tag v0.9.2 && git push origin v0.9.2`. [`build.yml`](.github/workflows/build.yml) builds, runs the unit tests,
 checks the tag against the version and publishes the zip as a GitHub release.
 
 ## License

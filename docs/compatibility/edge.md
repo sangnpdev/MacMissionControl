@@ -68,7 +68,7 @@ strip are swallowed; only the circles act. Actions are `PostMessage`: `WM_CLOSE`
 | Win+Z | Flyout still opens with the PoC on (2 of 2 tries; one earlier try showed none and is unexplained) |
 | Close: overlay removed | Verified: overlay is gone after the target closes (needed a process-exit wait, Edge sends no DESTROY then) |
 | 1000 start/stop cycles in one process | GDI objects 0, handles flat (135), private bytes flat |
-| Resources (MissionControl.exe, idle 10 s) | PoC on: WS 18.2 MB, Private 38.5 MB, CPU 0.00%. PoC off: WS 16.8 MB, Private 35.5 MB. While dragging the window: ~7% of one core |
+| Resources (VeloraLumina.exe, idle 10 s) | PoC on: WS 18.2 MB, Private 38.5 MB, CPU 0.00%. PoC off: WS 16.8 MB, Private 35.5 MB. While dragging the window: ~7% of one core |
 
 ## Results, every window (2026-11-24, same machine)
 | Check | Result |

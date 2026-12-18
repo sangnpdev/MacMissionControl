@@ -184,7 +184,7 @@ back to 4.2 + 4.3 everywhere else. A failure must disable the provider, not cras
 
 | Option | Status | Assessment |
 |---|---|---|
-| `RegisterHotKey(MOD_WIN, VK_TAB)` | Public | **Verified to fail** on build 26200: `GetLastError` = 1409 (`ERROR_HOTKEY_ALREADY_REGISTERED`). The shell owns it. Probe: `MissionControl.exe --probe-hotkeys`. |
+| `RegisterHotKey(MOD_WIN, VK_TAB)` | Public | **Verified to fail** on build 26200: `GetLastError` = 1409 (`ERROR_HOTKEY_ALREADY_REGISTERED`). The shell owns it. Probe: `VeloraLumina.exe --probe-hotkeys`. |
 | `WH_KEYBOARD_LL` hook that swallows Win+Tab | Public | Works without system changes. The hook dies with the process, so Task View returns automatically after a crash. Windows 7+ removes a hook that exceeds `LowLevelHooksTimeout`, so a hung app cannot block the key either. Needs a responsive hook thread. **Chosen and verified in Phase 5** (ADR-005): combined with a registered "bridge" hotkey (Ctrl+Alt+F24, injected by the hook) so the overlay gets foreground rights and Start does not open. After killing the app, Win+Tab opened Windows Task View again. |
 | Disable Task View via policy/registry | Public settings | Changes system settings. Rejected by the project rules. |
 | Replace/patch Explorer | — | Forbidden by the project rules. |
