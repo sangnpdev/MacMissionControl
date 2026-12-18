@@ -11,6 +11,7 @@
 
 #include "app/tiling_menu.h"
 #include "diagnostics/log.h"
+#include "rendering/frame_pacer.h"
 #include "rendering/traffic_lights_draw.h"
 #include "window/app_registry.h"
 #include "window/compat_engine.h"
@@ -29,7 +30,7 @@ bool systemAnimationsOn() {
 
 namespace {
 constexpr UINT kMsgPlace = WM_APP + 41;
-constexpr UINT_PTR kTimerAnim = 1, kTimerColor = 2, kTimerPlace = 3, kTimerGone = 4, kTimerMove = 5, kTimerMenu = 6;
+constexpr UINT_PTR kTimerColor = 2, kTimerPlace = 3, kTimerGone = 4, kTimerMenu = 6;
 constexpr UINT kMenuDelayMs = 350;  // hover on the green dot before the tiling menu opens: passing over the dots does not open it
 bool g_animationsOn = true;         // the user switch (apps.json "animations"); Windows Reduced Motion is asked each time
 ButtonSide g_side = ButtonSide::Right;  // the global "side" (config.json / apps.json); read by every place()
@@ -354,11 +355,9 @@ void EdgePoc::stop() {
     if (menu_ && target_) menu_->close(target_, true);
     if (overlay_) {
         KillTimer(overlay_, kTimerMenu);
-        KillTimer(overlay_, kTimerAnim);
         KillTimer(overlay_, kTimerColor);
         KillTimer(overlay_, kTimerPlace);
         KillTimer(overlay_, kTimerGone);
-        KillTimer(overlay_, kTimerMove);
         HWND w = overlay_;
         overlay_ = nullptr;  // before DestroyWindow: its messages must see a stopped object
         DestroyWindow(w);
@@ -747,7 +746,7 @@ void EdgePoc::hideAll() {
 void EdgePoc::scheduleAnimation() {
     if (animating_ || !overlay_) return;
     animating_ = true;
-    SetTimer(overlay_, kTimerAnim, 15, nullptr);  // only while something is moving
+    frame_pacer::request(overlay_);  // one frame at a time, only while something is moving
 }
 
 void EdgePoc::animate() {
@@ -755,15 +754,13 @@ void EdgePoc::animate() {
     bool settled = inactive_.settled(t);
     for (int i = 0; i < 3; ++i) settled = settled && hover_[i].settled(t) && press_[i].settled(t);
     render();
-    if (settled) {
-        KillTimer(overlay_, kTimerAnim);
-        animating_ = false;
-    }
+    if (settled) animating_ = false;
+    else frame_pacer::request(overlay_);
 }
 
 // Measured by capturing a bright test window at ~30 fps (maximize and restore alike): the picture starts moving
 // after ~70 ms and covers its distance in ~200 ms with a strong ease-out; fitted with cubic-bezier(0.5, 0.2, 0, 1)
-// (rmse 2% of the travel). Our own window lags the animation by about a frame (timer + present), so it starts
+// (rmse 2% of the travel). Our own window lags the animation by about a frame (frame message + present), so it starts
 // kMoveLead earlier than the fit.
 void EdgePoc::startMove(const Rect& from, const Rect& to) {
     moveFrom_ = from;
@@ -771,7 +768,7 @@ void EdgePoc::startMove(const Rect& from, const Rect& to) {
     moving_ = true;
     moveP_.jump(0.0);
     moveP_.easeTo(1.0, now(), 0.200, anim::CubicBezier{0.5, 0.2, 0.0, 1.0}, 0.070 - kMoveLead);
-    SetTimer(overlay_, kTimerMove, 4, nullptr);  // runs only for this transition (about 0.26 s)
+    frame_pacer::request(overlay_);  // every compositor frame, only for this transition (about 0.26 s)
     moveTick();
 }
 
@@ -787,10 +784,8 @@ void EdgePoc::moveTick() {
         SetWindowPos(cover_, nullptr, int(std::lround(c.x)), int(std::lround(c.y)), int(coverTo_.w), int(coverTo_.h),
                      SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
     }
-    if (done) {
-        KillTimer(overlay_, kTimerMove);
-        moving_ = false;
-    }
+    if (done) moving_ = false;
+    else frame_pacer::request(overlay_);
 }
 
 void EdgePoc::onHover(int index) {
@@ -881,10 +876,12 @@ LRESULT EdgePoc::onMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case kMsgPlace:
         place();
         return 0;
+    case frame_pacer::kMsgFrame:
+        if (moving_) moveTick();
+        if (animating_) animate();
+        return 0;
     case WM_TIMER:
-        if (wp == kTimerAnim) animate();
-        else if (wp == kTimerMove) moveTick();
-        else if (wp == kTimerPlace) { KillTimer(h, kTimerPlace); place(); }
+        if (wp == kTimerPlace) { KillTimer(h, kTimerPlace); place(); }
         else if (wp == kTimerGone) { KillTimer(h, kTimerGone); place(); }
         else if (wp == kTimerMenu) { KillTimer(h, kTimerMenu); if (hot_ == 2) openMenu(); }
         else if (wp == kTimerColor) {

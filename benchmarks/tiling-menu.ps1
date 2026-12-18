@@ -22,8 +22,16 @@ public static class B {
 }
 '@
 [B]::SetProcessDpiAwarenessContext([IntPtr]-4) | Out-Null
+# The user's own settings win over --config: apps.json can turn the traffic lights off and effects.json keeps effects
+# drawing. Both are swapped for the run and put back byte for byte afterwards.
+$userDir = Join-Path $env:LOCALAPPDATA 'MissionControl'; $saved = @{}
+New-Item -ItemType Directory -Force $userDir | Out-Null
+foreach ($f in 'apps.json', 'effects.json') { $p = Join-Path $userDir $f; $saved[$p] = if (Test-Path $p) { [IO.File]::ReadAllBytes($p) } else { $null } }
+Set-Content (Join-Path $userDir 'apps.json') '{"enabled":true}'
+Set-Content (Join-Path $userDir 'effects.json') '{"schemaVersion":1,"masterEnabled":false}'
+try {
 [B]::Mv(10, 700); Start-Sleep -Milliseconds 600
-$mc = Start-Process $exe -ArgumentList '--no-takeover', '--config', $cfg -PassThru; Start-Sleep 2
+$mc = Start-Process $exe -ArgumentList '--no-takeover', '--bench-chrome', '--config', $cfg -PassThru; Start-Sleep 2
 $tw = Start-Process $testwin -ArgumentList '1' -PassThru; Start-Sleep 2
 $h = $tw.MainWindowHandle
 foreach ($i in 1..3) { [B]::keybd_event(0x7E,0,0,[IntPtr]::Zero); [B]::keybd_event(0x7E,0,2,[IntPtr]::Zero); [B]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 250 }
@@ -61,5 +69,17 @@ foreach ($i in 1..8) {
   [B]::Mv(10, 700); Start-Sleep -Milliseconds 500
 }
 $out += "click on green -> window maximized (menu open): ms " + ($lat -join ', ') + "  median " + ($lat | Sort-Object)[[int]($lat.Count / 2)]
-$out
 Stop-Process -Id $tw.Id, $mc.Id -Force -ErrorAction SilentlyContinue
+# Frames DWM showed during each burst of menu / dot animation (--bench-chrome). On an otherwise still screen,
+# presented / refreshes is the share of refreshes that carried a new picture of ours; the longest gap shows hitches.
+$bursts = @(Select-String -Path (Join-Path $env:LOCALAPPDATA 'MissionControl\mc.log') -Pattern 'chrome frames: (\d+) presented of (\d+) refreshes, longest gap ([\d.]+) ms' |
+  ForEach-Object { [pscustomobject]@{ P = [int]$_.Matches[0].Groups[1].Value; R = [int]$_.Matches[0].Groups[2].Value; Gap = [double]$_.Matches[0].Groups[3].Value } })
+if ($bursts.Count) {
+  $gaps = $bursts.Gap | Sort-Object
+  $out += "chrome animation: {0} bursts, presented {1:N1} % of refreshes, longest gap median {2} ms, worst {3} ms" -f $bursts.Count,
+    (100 * ($bursts.P | Measure-Object -Sum).Sum / [math]::Max(1, ($bursts.R | Measure-Object -Sum).Sum)), $gaps[[int]($gaps.Count / 2)], $gaps[-1]
+}
+$out
+} finally {
+  foreach ($p in $saved.Keys) { if ($null -ne $saved[$p]) { [IO.File]::WriteAllBytes($p, $saved[$p]) } else { Remove-Item $p -ErrorAction SilentlyContinue } }
+}

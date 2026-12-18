@@ -9,6 +9,7 @@
 #include "app/autostart.h"
 #include "app/overlay_window.h"
 #include "diagnostics/log.h"
+#include "rendering/frame_pacer.h"
 
 namespace {
 
@@ -87,6 +88,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         }
         else if (a == L"--bench" && i + 1 < argc) opt.benchCycles = _wtoi(argv[++i]);
         else if (a == L"--bench-rearrange") opt.benchRearrange = true;
+        else if (a == L"--bench-chrome") mc::frame_pacer::setMeasure(true);  // logs shown frames of menu, dots and effects
         else if (a == L"--csv" && i + 1 < argc) opt.benchCsv = argv[++i];
         else if (a == L"--class" && i + 1 < argc) opt.benchClass = argv[++i];
         else mc::log::write("unknown argument ignored: %ls", a.c_str());

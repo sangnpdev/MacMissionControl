@@ -46,6 +46,7 @@ add_executable(MissionControl WIN32
   src/rendering/scene_renderer.cpp
   src/rendering/traffic_lights_draw.cpp
   src/rendering/compositor_thread.cpp
+  src/rendering/frame_pacer.cpp
   src/diagnostics/log.cpp
   src/diagnostics/present_stats.cpp
   src/input/keyboard_hook.cpp
@@ -82,7 +83,7 @@ add_test(NAME unit_tests COMMAND unit_tests)
 
 # Needs an interactive desktop (real DWM). Run with: ctest -L integration
 add_executable(integration_tests tests/integration_tests.cpp src/window/window_manager.cpp src/preview/thumbnail.cpp
-  src/rendering/compositor_thread.cpp src/rendering/scene_renderer.cpp src/rendering/traffic_lights_draw.cpp src/app/autostart.cpp src/diagnostics/log.cpp src/diagnostics/present_stats.cpp
+  src/rendering/compositor_thread.cpp src/rendering/scene_renderer.cpp src/rendering/traffic_lights_draw.cpp src/rendering/frame_pacer.cpp src/app/autostart.cpp src/diagnostics/log.cpp src/diagnostics/present_stats.cpp
   src/effects/effects_assets.cpp src/effects/effects_window_tracker.cpp src/effects/effects_renderer.cpp src/effects/weather_client.cpp src/effects/effects_manager.cpp src/app/edge_poc.cpp src/app/tiling_menu.cpp src/app/window_tiler.cpp)
 target_link_libraries(integration_tests PRIVATE mc_core dwmapi dcomp avrt d3d11 d2d1 dwrite windowscodecs dxgi dxguid ole32 shell32 shcore user32 advapi32 wtsapi32 winhttp)
 add_test(NAME integration_tests COMMAND integration_tests $<TARGET_FILE:mc_testwin>)

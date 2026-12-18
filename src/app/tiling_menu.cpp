@@ -6,11 +6,12 @@
 #include <cmath>
 
 #include "diagnostics/log.h"
+#include "rendering/frame_pacer.h"
 
 namespace mc {
 namespace {
 constexpr wchar_t kClass[] = L"MCTilingMenu";
-constexpr UINT_PTR kTimerAnim = 1, kTimerClose = 2, kTimerVerify = 3;
+constexpr UINT_PTR kTimerClose = 2, kTimerVerify = 3;
 constexpr UINT kCloseGraceMs = 200;  // from the green dot to the menu the mouse crosses a few empty pixels
 constexpr double kOpenSec = 0.17, kCloseSec = 0.12, kHoverSec = 0.12, kPressSec = 0.08;
 
@@ -53,7 +54,6 @@ bool TilingMenu::ensureWindow() {
 
 void TilingMenu::destroy() {
     if (wnd_) {
-        KillTimer(wnd_, kTimerAnim);
         KillTimer(wnd_, kTimerClose);
         KillTimer(wnd_, kTimerVerify);
         HWND w = wnd_;
@@ -151,7 +151,6 @@ void TilingMenu::close(HWND target, bool immediate) {
 
 void TilingMenu::finishClose() {
     if (!wnd_) return;
-    KillTimer(wnd_, kTimerAnim);
     KillTimer(wnd_, kTimerClose);
     animating_ = closeArmed_ = false;
     ShowWindow(wnd_, SW_HIDE);
@@ -211,7 +210,7 @@ void TilingMenu::pick(int i) {
 void TilingMenu::schedule() {
     if (animating_ || !wnd_) return;
     animating_ = true;
-    SetTimer(wnd_, kTimerAnim, 15, nullptr);  // only while something moves
+    frame_pacer::request(wnd_);  // one frame at a time, only while something moves
 }
 
 void TilingMenu::animate() {
@@ -221,9 +220,10 @@ void TilingMenu::animate() {
     if (state_ == State::Closing && openP_.settled(t)) { finishClose(); return; }
     render();
     if (settled) {
-        KillTimer(wnd_, kTimerAnim);
         animating_ = false;
         if (state_ == State::Opening) state_ = State::Open;
+    } else {
+        frame_pacer::request(wnd_);
     }
 }
 
@@ -298,10 +298,11 @@ LRESULT TilingMenu::onMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_ERASEBKGND: return 1;
+    case frame_pacer::kMsgFrame:
+        if (animating_) animate();
+        return 0;
     case WM_TIMER:
-        if (wp == kTimerAnim) {
-            animate();
-        } else if (wp == kTimerClose) {
+        if (wp == kTimerClose) {
             KillTimer(h, kTimerClose);
             closeArmed_ = false;
             if (!overAnchor_ && !overMenu_) close(target_);
