@@ -12,6 +12,7 @@
 #include "core/windows_build.h"
 #include "diagnostics/log.h"
 #include "effects/effects_renderer.h"
+#include "effects/effects_themes.h"
 #include "rendering/effect_preview_draw.h"
 #include "rendering/frame_pacer.h"
 
@@ -85,6 +86,7 @@ enum CtrlId {
     ID_FX_SUBTAB_PARAMS,
     ID_FX_SUBTAB_AUTO,
     ID_FX_SUBTAB_PERF,
+    ID_FX_SUBTAB_THEMES,
     ID_FX_CAT_BASE = 420,  // 420..427 (All + 7 categories)
     ID_FX_CARD = 440,
     ID_FX_PARAM_ENABLE = 450,
@@ -130,6 +132,25 @@ enum CtrlId {
     ID_FX_QUIET_MODE,
     ID_FX_ALLOW_POC,
 
+    ID_FX_THEME_GRP_BASE = 600,  // 600..606 (All + 6 groups)
+    ID_FX_THEME_CARD = 620,
+    ID_FX_THEME_CLEAR,
+    ID_FX_THEME_DECORATE,
+    ID_FX_MORNING,
+    ID_FX_BEDTIME_BASE = 630,  // 630..633
+    ID_FX_PE_ADD = 640,
+    ID_FX_PE_KIND,
+    ID_FX_PE_DAY_DEC,
+    ID_FX_PE_DAY_INC,
+    ID_FX_PE_MON_DEC,
+    ID_FX_PE_MON_INC,
+    ID_FX_PE_YEAR_DEC,
+    ID_FX_PE_YEAR_INC,
+    ID_FX_PE_HOUR_DEC,
+    ID_FX_PE_HOUR_INC,
+    ID_FX_PE_RENAME,
+    ID_FX_PE_DELETE,
+
     ID_SYS_AUTOSTART = 500,
     ID_SYS_LANG_EN,
     ID_SYS_LANG_VI,
@@ -151,6 +172,93 @@ std::wstring toWide(std::string_view s) {
     std::wstring w(std::size_t(std::max(0, n)), L'\0');
     if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), n);
     return w;
+}
+
+std::string toUtf8(std::wstring_view w) {
+    if (w.empty()) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), nullptr, 0, nullptr, nullptr);
+    std::string s(std::size_t(std::max(0, n)), '\0');
+    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), s.data(), n, nullptr, nullptr);
+    return s;
+}
+
+// A one-line text prompt (a small native window with an edit box): Enter keeps the text, Esc or closing cancels.
+// Modal to `owner`, which is disabled meanwhile. Used for a personal event's label.
+bool promptText(HWND owner, const std::wstring& title, std::wstring& text) {
+    static const wchar_t kPromptClass[] = L"VeloraTextPrompt";
+    const HINSTANCE inst = GetModuleHandleW(nullptr);
+    WNDCLASSEXW wc{sizeof wc};
+    if (!GetClassInfoExW(inst, kPromptClass, &wc)) {
+        wc = {sizeof wc};
+        wc.lpfnWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT {
+            if (m == WM_CLOSE) { SetWindowLongPtrW(h, GWLP_USERDATA, 2); return 0; }
+            return DefWindowProcW(h, m, w, l);
+        };
+        wc.hInstance = inst;
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hbrBackground = HBRUSH(COLOR_WINDOW + 1);
+        wc.lpszClassName = kPromptClass;
+        RegisterClassExW(&wc);
+    }
+    const UINT dpi = GetDpiForWindow(owner);
+    auto px = [&](int v) { return MulDiv(v, int(dpi), 96); };
+    RECT orc{};
+    GetWindowRect(owner, &orc);
+    const int w = px(420), h = px(118);
+    HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, kPromptClass, title.c_str(), WS_POPUP | WS_CAPTION | WS_SYSMENU,
+                               (orc.left + orc.right - w) / 2, (orc.top + orc.bottom - h) / 2, w, h, owner, nullptr, inst, nullptr);
+    if (!dlg) return false;
+    HWND edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", text.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_TABSTOP,
+                                px(14), px(16), w - px(44), px(28), dlg, nullptr, inst, nullptr);
+    NONCLIENTMETRICSW ncm{sizeof ncm};
+    SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof ncm, &ncm, 0, dpi);
+    HFONT font = CreateFontIndirectW(&ncm.lfMessageFont);
+    SendMessageW(edit, WM_SETFONT, WPARAM(font), TRUE);
+    SendMessageW(edit, EM_SETLIMITTEXT, 48, 0);
+    SendMessageW(edit, EM_SETSEL, 0, -1);
+    EnableWindow(owner, FALSE);
+    ShowWindow(dlg, SW_SHOW);
+    SetFocus(edit);
+    int result = 0;  // 1 ok, 2 cancel
+    MSG msg;
+    while (result == 0 && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (msg.message == WM_KEYDOWN && (msg.wParam == VK_RETURN || msg.wParam == VK_ESCAPE) &&
+            (msg.hwnd == edit || msg.hwnd == dlg)) {
+            result = msg.wParam == VK_RETURN ? 1 : 2;
+            break;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+        if (GetWindowLongPtrW(dlg, GWLP_USERDATA) == 2) result = 2;
+    }
+    if (result == 1) {
+        wchar_t buf[64]{};
+        GetWindowTextW(edit, buf, 64);
+        text = buf;
+    }
+    EnableWindow(owner, TRUE);
+    DestroyWindow(dlg);
+    DeleteObject(font);
+    SetForegroundWindow(owner);
+    return result == 1;
+}
+
+effects::SolarDate todayLocal() {
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    return {int(st.wYear), int(st.wMonth), int(st.wDay)};
+}
+
+const wchar_t* personalKindName(effects::PersonalEventKind k, bool vi) {
+    using K = effects::PersonalEventKind;
+    switch (k) {
+    case K::Birthday: return vi ? L"Sinh nhật" : L"Birthday";
+    case K::Anniversary: return vi ? L"Kỷ niệm" : L"Anniversary";
+    case K::Graduation: return vi ? L"Tốt nghiệp" : L"Graduation";
+    case K::Countdown: return vi ? L"Đếm ngược" : L"Countdown";
+    case K::Surprise: return vi ? L"Bất ngờ" : L"Surprise";
+    }
+    return L"";
 }
 
 bool readWindowsDarkTheme() {
@@ -943,7 +1051,8 @@ void ControlCenterWindow::rebuildScene() {
             cy += bh + px(12.0);
 
             addSegments(colX + pad, colW - pad * 2, cy, {
-                {ID_FX_SUBTAB_CATALOG, T(L"Catalog (45)", L"Thư viện (45)"), fxSubTab_ == 0},
+                {ID_FX_SUBTAB_CATALOG, T(L"Catalog (57)", L"Thư viện (57)"), fxSubTab_ == 0},
+                {ID_FX_SUBTAB_THEMES, T(L"Themes", L"Chủ đề"), fxSubTab_ == 4},
                 {ID_FX_SUBTAB_PARAMS, T(L"Parameters", L"Thông số"), fxSubTab_ == 1},
                 {ID_FX_SUBTAB_AUTO, T(L"Automation", L"Tự động hóa"), fxSubTab_ == 2},
                 {ID_FX_SUBTAB_PERF, T(L"Performance", L"Hiệu năng"), fxSubTab_ == 3},
@@ -1108,6 +1217,182 @@ void ControlCenterWindow::rebuildScene() {
                 }
                 cy += px(6.0);
                 cards_.push_back({{colX, cardTop, colW, cy - cardTop}, T(L"Calendar & Time Rules", L"Quy tắc lịch & thời gian"), L"", false});
+                y = cy + gap;
+            }
+        } else if (fxSubTab_ == 4) {
+            // Event themes: what turns on by itself, a live demo of one theme, every theme as a card, personal dates.
+            const effects::SolarDate today = todayLocal();
+            const auto* manual = ec.manualThemeId.empty() ? nullptr : effects::themeById(ec.manualThemeId);
+            {
+                const double cardTop = y;
+                double cy = y + px(42.0);
+                addToggleRow(ID_FX_AUTO_ENABLE, colX + pad, colW - pad * 2, cy,
+                             T(L"Turn themes on by the calendar", L"Tự bật chủ đề theo lịch"),
+                             T(L"Holidays by the lunar and solar calendar, your personal dates, night and season themes",
+                               L"Ngày lễ theo âm lịch và dương lịch, ngày riêng của bạn, chủ đề đêm và theo mùa"), ec.automationEnabled);
+                addToggleRow(ID_FX_MORNING, colX + pad, colW - pad * 2, cy,
+                             T(L"Morning greeting", L"Lời chào buổi sáng"),
+                             T(L"A short greeting the first time you sit down each morning (8 s)",
+                               L"Một lời chào ngắn lần đầu bạn mở máy mỗi sáng (8 giây)"), ec.morningGreeting);
+                keycaps_.push_back({{colX + pad, cy, colW - pad * 2, px(28.0)}, T(L"Bedtime", L"Giờ đi ngủ"),
+                                    T(L"Calm night theme from this hour until 5:00", L"Chủ đề đêm dịu nhẹ từ giờ này đến 5:00")});
+                cy += px(34.0);
+                addSegments(colX + pad, colW - pad * 2, cy, {
+                    {ID_FX_BEDTIME_BASE + 0, T(L"Off", L"Tắt"), ec.bedtimeHour < 0},
+                    {ID_FX_BEDTIME_BASE + 1, L"22:00", ec.bedtimeHour == 22},
+                    {ID_FX_BEDTIME_BASE + 2, L"23:00", ec.bedtimeHour == 23},
+                    {ID_FX_BEDTIME_BASE + 3, L"00:00", ec.bedtimeHour == 0},
+                }, 28.0);
+                if (manual) {
+                    const std::wstring lbl = T(L"Stop using ", L"Bỏ chủ đề ") + toWide(vi ? manual->nameVi : manual->nameEn);
+                    addButton(ID_FX_THEME_CLEAR, {colX + pad, cy, std::min(colW - pad * 2, px(320.0)), px(30.0)}, lbl, false);
+                    cy += px(38.0);
+                }
+                cards_.push_back({{colX, cardTop, colW, cy - cardTop}, T(L"Event Themes", L"Chủ đề sự kiện"),
+                                  manual ? T(L"Chosen by hand", L"Đang chọn tay") : (ec.automationEnabled ? T(L"Automatic", L"Tự động") : T(L"Off", L"Tắt")),
+                                  manual || ec.automationEnabled});
+                y = cy + gap;
+            }
+            const effects::ThemeDescriptor* sel = effects::themeById(fxThemeSel_);
+            if (!sel) sel = &effects::themeCatalog().front();
+            {
+                const double cardTop = y;
+                const double artW = colW - pad * 2;
+                const double artH = std::clamp(std::round(artW * 0.40), px(180.0), px(280.0));
+                const double bx = colX + pad, by = y + px(14.0);
+                const double textY = by + artH + px(12.0);
+                const double btnW = px(150.0);
+                PreviewBanner b;
+                b.artRect = {bx, by, artW, artH};
+                b.titleRect = {bx, textY, std::max(0.0, artW - btnW * 2 - px(20.0)), px(24.0)};
+                b.descRect = {bx, textY + px(28.0), artW, px(40.0)};
+                b.effectId = sel->layers.empty() ? effects::EffectId::E01_WinterSnow : sel->layers.front().effectId;
+                b.layers = sel->layers;
+                b.key = sel->id;
+                b.bannerText = sel->greetingVi;
+                b.active = manual == sel;
+                b.title = toWide(sel->emoji) + L"  " + toWide(vi ? sel->nameVi : sel->nameEn);
+                std::wstring d = toWide(vi ? effects::themeGroupNameVi(sel->group) : effects::themeGroupNameEn(sel->group));
+                if (const auto next = effects::themeNextDate(*sel, today)) {
+                    wchar_t buf[64];
+                    swprintf_s(buf, L"  •  %ls %02d/%02d/%04d", vi ? L"Lần tới" : L"Next", next->day, next->month, next->year);
+                    d += buf;
+                } else {
+                    d += vi ? L"  •  Bật bằng tay" : L"  •  On by hand";
+                }
+                d += vi ? L"  •  Bấm một thẻ bên dưới để dùng hoặc bỏ" : L"  •  Click a card below to use it or stop";
+                b.desc = d;
+                banners_.push_back(std::move(b));
+                if (!sel->stickers.empty())
+                    addButton(ID_FX_THEME_DECORATE, {bx + artW - btnW, textY - px(2.0), btnW, px(28.0)},
+                              T(L"Decorate Screen…", L"Trang trí màn hình…"), true);
+                const double cardBottom = textY + px(28.0) + px(40.0) + px(10.0);
+                cards_.push_back({{colX, cardTop, colW, cardBottom - cardTop}, L"", L"", false});
+                y = cardBottom + gap;
+            }
+            {
+                double cy = y;
+                std::vector<std::tuple<int, std::wstring, bool>> row1{{ID_FX_THEME_GRP_BASE, T(L"All", L"Tất cả"), fxThemeGroup_ == 0}};
+                std::vector<std::tuple<int, std::wstring, bool>> row2;
+                for (int g = 0; g < int(effects::ThemeGroup::Count); ++g) {
+                    const auto grp = effects::ThemeGroup(g);
+                    auto& row = g < 3 ? row1 : row2;
+                    row.emplace_back(ID_FX_THEME_GRP_BASE + 1 + g, toWide(vi ? effects::themeGroupNameVi(grp) : effects::themeGroupNameEn(grp)),
+                                     fxThemeGroup_ == g + 1);
+                }
+                addSegments(colX, colW, cy, row1, 28.0);
+                addSegments(colX, colW, cy, row2, 28.0);
+                y = cy + px(4.0);
+            }
+            {
+                const int cols = colW >= px(640.0) ? 3 : 2;
+                const double cardGap = px(10.0);
+                const double cardW = std::floor((colW - cardGap * (cols - 1)) / cols);
+                const double cardH = px(104.0);
+                int idx = 0;
+                for (const auto& t : effects::themeCatalog()) {
+                    if (fxThemeGroup_ > 0 && int(t.group) + 1 != fxThemeGroup_) continue;
+                    const double cx = colX + (idx % cols) * (cardW + cardGap);
+                    const double rtop = y + (idx / cols) * (cardH + cardGap);
+                    Control c;
+                    c.id = ID_FX_THEME_CARD;
+                    c.kind = ControlKind::ThemeCard;
+                    c.rect = {cx, rtop, cardW, cardH};
+                    c.hitRect = c.rect;
+                    c.themeId = t.id;
+                    c.title = toWide(vi ? t.nameVi : t.nameEn);
+                    c.badgeText = toWide(t.emoji);
+                    c.checked = manual == &t;
+                    c.selected = sel == &t;
+                    if (!t.when.empty()) {
+                        c.auxHitRect = {cx + cardW - px(10.0) - px(92.0), rtop + cardH - px(10.0) - px(22.0), px(92.0), px(22.0)};
+                        const bool autoOn = effects::themeAutoEnabled(ec, t);
+                        c.valueText = autoOn ? T(L"Auto: On", L"Tự bật: Có") : T(L"Auto: Off", L"Tự bật: Không");
+                        c.primary = autoOn;
+                        if (const auto next = effects::themeNextDate(t, today)) {
+                            wchar_t buf[64];
+                            if (*next == today) swprintf_s(buf, L"%ls", vi ? L"Hôm nay" : L"Today");
+                            else swprintf_s(buf, L"%ls %02d/%02d/%04d", vi ? L"Lần tới" : L"Next", next->day, next->month, next->year);
+                            c.subtitle = buf;
+                        }
+                    } else {
+                        c.subtitle = t.group == effects::ThemeGroup::Personal ? T(L"From your personal dates", L"Theo ngày riêng của bạn")
+                                                                              : T(L"On by hand", L"Bật bằng tay");
+                    }
+                    controls_.push_back(std::move(c));
+                    ++idx;
+                }
+                y += ((idx + cols - 1) / cols) * (cardH + cardGap);
+            }
+            {
+                // Personal dates: each with its kind, date, (countdown) hour and an optional label.
+                const double cardTop = y;
+                double cy = y + px(42.0);
+                const double bh = px(26.0), bw = px(34.0);
+                for (int i = 0; i < int(ec.personalEvents.size()); ++i) {
+                    const auto& e = ec.personalEvents[std::size_t(i)];
+                    double bx = colX + pad;
+                    auto btn = [&](int id, double w, const std::wstring& lbl, bool primary = false) {
+                        addButton(id, {bx, cy, w, bh}, lbl, primary);
+                        controls_.back().extraIndex = i;
+                        bx += w + px(6.0);
+                    };
+                    btn(ID_FX_PE_KIND, px(110.0), personalKindName(e.kind, vi), true);
+                    wchar_t when[64];
+                    if (e.year > 0) swprintf_s(when, L"%02d/%02d/%04d", e.day, e.month, e.year);
+                    else swprintf_s(when, L"%02d/%02d  %ls", e.day, e.month, vi ? L"hằng năm" : L"yearly");
+                    std::wstring info = when;
+                    if (e.kind == effects::PersonalEventKind::Countdown) {
+                        wchar_t hh[16];
+                        swprintf_s(hh, L"  %02d:00", e.hour);
+                        info += hh;
+                    }
+                    if (!e.label.empty()) info += L"  •  " + toWide(e.label);
+                    keycaps_.push_back({{bx, cy, std::max(px(120.0), colX + colW - pad - bx - px(150.0)), bh}, when, info});
+                    addButton(ID_FX_PE_RENAME, {colX + colW - pad - px(146.0), cy, px(80.0), bh}, T(L"Label…", L"Đặt tên…"), false);
+                    controls_.back().extraIndex = i;
+                    addButton(ID_FX_PE_DELETE, {colX + colW - pad - px(60.0), cy, px(60.0), bh}, T(L"Remove", L"Xóa"), false);
+                    controls_.back().extraIndex = i;
+                    cy += bh + px(6.0);
+                    bx = colX + pad;
+                    btn(ID_FX_PE_DAY_DEC, bw, T(L"D−", L"N−"));
+                    btn(ID_FX_PE_DAY_INC, bw, T(L"D+", L"N+"));
+                    btn(ID_FX_PE_MON_DEC, bw, T(L"M−", L"T−"));
+                    btn(ID_FX_PE_MON_INC, bw, T(L"M+", L"T+"));
+                    btn(ID_FX_PE_YEAR_DEC, bw, T(L"Y−", L"Năm−"));
+                    btn(ID_FX_PE_YEAR_INC, bw, T(L"Y+", L"Năm+"));
+                    if (e.kind == effects::PersonalEventKind::Countdown) {
+                        btn(ID_FX_PE_HOUR_DEC, bw, T(L"H−", L"Giờ−"));
+                        btn(ID_FX_PE_HOUR_INC, bw, T(L"H+", L"Giờ+"));
+                    }
+                    cy += bh + px(14.0);
+                }
+                if (ec.personalEvents.size() < effects::kMaxPersonalEvents) {
+                    addButton(ID_FX_PE_ADD, {colX + pad, cy, px(180.0), px(30.0)}, T(L"+ Add a date", L"+ Thêm ngày riêng"), false);
+                    cy += px(38.0);
+                }
+                cards_.push_back({{colX, cardTop, colW, cy - cardTop}, T(L"Your Dates", L"Ngày riêng của bạn"),
+                                  T(L"Saved on this PC only", L"Chỉ lưu trên máy này"), true});
                 y = cy + gap;
             }
         } else {
@@ -1442,6 +1727,41 @@ void ControlCenterWindow::render() {
             }
             brush_->SetColor(toColor(tuneHot ? theme_.accentText : theme_.textPrimary));
             rt_->DrawTextW(vi ? L"Chỉnh" : L"Tune", vi ? 5 : 4, fmtBadge_.Get(), toRect(c.auxHitRect), brush_.Get());
+        } else if (c.kind == ControlKind::ThemeCard) {
+            brush_->SetColor(toColor(hot ? theme_.cardHover : theme_.cardBg));
+            rt_->FillRoundedRectangle(rounded(c.rect, shell_.cardRadius), brush_.Get());
+            brush_->SetColor(toColor(c.checked ? theme_.accent : (c.selected ? theme_.textMuted : theme_.border)));
+            rt_->DrawRoundedRectangle(rounded(c.rect, shell_.cardRadius), brush_.Get(), c.checked ? float(px(1.8)) : 1.f);
+            // Emoji tile on the left, name and next date beside it.
+            const Rect tile{c.rect.x + px(10.0), c.rect.y + px(10.0), px(44.0), px(44.0)};
+            brush_->SetColor(toColor(theme_.keycapBg));
+            rt_->FillRoundedRectangle(rounded(tile, px(10.0)), brush_.Get());
+            brush_->SetColor(toColor(theme_.textPrimary));
+            rt_->DrawTextW(c.badgeText.c_str(), UINT32(c.badgeText.size()), fmtTitle_.Get(),
+                           toRect({tile.x, tile.y + px(4.0), tile.w, tile.h}), brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+            const double tx = tile.right() + px(10.0), tw = std::max(0.0, c.rect.right() - tx - px(10.0));
+            rt_->DrawTextW(c.title.c_str(), UINT32(c.title.size()), fmtHeading_.Get(), toRect({tx, c.rect.y + px(10.0), tw, px(20.0)}),
+                           brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            brush_->SetColor(toColor(theme_.textMuted));
+            rt_->DrawTextW(c.subtitle.c_str(), UINT32(c.subtitle.size()), fmtSub_.Get(), toRect({tx, c.rect.y + px(32.0), tw, px(18.0)}),
+                           brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            if (c.checked) {
+                const Rect onPill{c.rect.x + px(10.0), c.rect.bottom() - px(32.0), px(86.0), px(22.0)};
+                brush_->SetColor(toColor(theme_.accent));
+                rt_->FillRoundedRectangle(rounded(onPill, px(11.0)), brush_.Get());
+                brush_->SetColor(toColor(theme_.accentText));
+                const wchar_t* t = vi ? L"ĐANG DÙNG" : L"IN USE";
+                rt_->DrawTextW(t, UINT32(wcslen(t)), fmtBadge_.Get(), toRect(onPill), brush_.Get());
+            }
+            if (c.auxHitRect.w > 0.0) {
+                const bool auxHot = hot && hoverAux_;
+                brush_->SetColor(toColor(auxHot ? theme_.accent : (c.primary ? theme_.keycapBg : theme_.cardBg)));
+                rt_->FillRoundedRectangle(rounded(c.auxHitRect, px(11.0)), brush_.Get());
+                brush_->SetColor(toColor(theme_.border));
+                rt_->DrawRoundedRectangle(rounded(c.auxHitRect, px(11.0)), brush_.Get(), 1.f);
+                brush_->SetColor(toColor(auxHot ? theme_.accentText : (c.primary ? theme_.textPrimary : theme_.textMuted)));
+                rt_->DrawTextW(c.valueText.c_str(), UINT32(c.valueText.size()), fmtBadge_.Get(), toRect(c.auxHitRect), brush_.Get());
+            }
         } else if (c.kind == ControlKind::Toggle) {
             if (hot) {
                 brush_->SetColor(toColor(theme_.cardHover));
@@ -1544,6 +1864,52 @@ void ControlCenterWindow::onClickControl(const Control& c, bool auxClicked) {
         host_.applyEffectsConfig(ec);
     };
 
+    if (c.id >= ID_FX_THEME_GRP_BASE && c.id <= ID_FX_THEME_GRP_BASE + int(effects::ThemeGroup::Count)) {
+        fxThemeGroup_ = c.id - ID_FX_THEME_GRP_BASE;
+        rebuildScene();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    if (c.id >= ID_FX_BEDTIME_BASE && c.id < ID_FX_BEDTIME_BASE + 4) {
+        static constexpr int hours[4] = {-1, 22, 23, 0};
+        const int hr = hours[c.id - ID_FX_BEDTIME_BASE];
+        editFx([&](effects::EffectsConfig& ec) { ec.bedtimeHour = hr; });
+        rebuildScene();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    if (c.id >= ID_FX_PE_KIND && c.id <= ID_FX_PE_DELETE) {
+        std::wstring label;
+        if (c.id == ID_FX_PE_RENAME) {
+            const auto cur = host_.effectsConfig ? host_.effectsConfig() : effects::EffectsConfig{};
+            if (c.extraIndex < 0 || c.extraIndex >= int(cur.personalEvents.size())) return;
+            label = toWide(cur.personalEvents[std::size_t(c.extraIndex)].label);
+            if (!promptText(hwnd_, vi ? L"Tên của ngày này" : L"Label for this date", label)) return;
+        }
+        editFx([&](effects::EffectsConfig& ec) {
+            if (c.extraIndex < 0 || c.extraIndex >= int(ec.personalEvents.size())) return;
+            auto& e = ec.personalEvents[std::size_t(c.extraIndex)];
+            const int yr = e.year > 0 ? e.year : 2024;  // a leap year: 29/02 stays possible for yearly dates
+            switch (c.id) {
+            case ID_FX_PE_KIND: e.kind = effects::PersonalEventKind((int(e.kind) + 1) % 5); break;
+            case ID_FX_PE_DAY_DEC: e.day = e.day <= 1 ? effects::daysInMonth(yr, e.month) : e.day - 1; break;
+            case ID_FX_PE_DAY_INC: e.day = e.day >= effects::daysInMonth(yr, e.month) ? 1 : e.day + 1; break;
+            case ID_FX_PE_MON_DEC: e.month = e.month <= 1 ? 12 : e.month - 1; break;
+            case ID_FX_PE_MON_INC: e.month = e.month >= 12 ? 1 : e.month + 1; break;
+            case ID_FX_PE_YEAR_DEC: e.year = e.year <= 0 ? 0 : (e.year <= todayLocal().year ? 0 : e.year - 1); break;
+            case ID_FX_PE_YEAR_INC: e.year = e.year <= 0 ? todayLocal().year : std::min(2200, e.year + 1); break;
+            case ID_FX_PE_HOUR_DEC: e.hour = (e.hour + 23) % 24; break;
+            case ID_FX_PE_HOUR_INC: e.hour = (e.hour + 1) % 24; break;
+            case ID_FX_PE_RENAME: e.label = effects::clampUtf8(toUtf8(label), effects::kMaxPersonalLabelBytes); break;
+            case ID_FX_PE_DELETE: ec.personalEvents.erase(ec.personalEvents.begin() + c.extraIndex); return;
+            default: break;
+            }
+            e.day = std::min(e.day, effects::daysInMonth(e.year > 0 ? e.year : 2024, e.month));
+        });
+        rebuildScene();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
     if (c.id >= ID_FX_CAT_BASE && c.id < ID_FX_CAT_BASE + 8) {
         fxCatFilter_ = c.id - ID_FX_CAT_BASE;
         scrollY_ = 0.0;
@@ -1589,8 +1955,64 @@ void ControlCenterWindow::onClickControl(const Control& c, bool auxClicked) {
     case ID_FX_SUBTAB_PARAMS:
     case ID_FX_SUBTAB_AUTO:
     case ID_FX_SUBTAB_PERF:
+    case ID_FX_SUBTAB_THEMES:
         fxSubTab_ = c.id - ID_FX_SUBTAB_CATALOG;
         scrollY_ = 0.0;
+        break;
+    case ID_FX_THEME_CARD:
+        fxThemeSel_ = c.themeId;
+        if (auxClicked) {
+            editFx([&](effects::EffectsConfig& ec) {
+                const auto* t = effects::themeById(c.themeId);
+                if (!t) return;
+                const bool on = !effects::themeAutoEnabled(ec, *t);
+                auto it = std::find_if(ec.themeAuto.begin(), ec.themeAuto.end(), [&](const auto& o) { return o.themeId == c.themeId; });
+                if (on == t->autoByDefault) {
+                    if (it != ec.themeAuto.end()) ec.themeAuto.erase(it);  // back to the default: nothing to store
+                } else if (it != ec.themeAuto.end()) {
+                    it->autoOn = on;
+                } else if (ec.themeAuto.size() < effects::kMaxThemeOverrides) {
+                    ec.themeAuto.push_back({c.themeId, on});
+                }
+                if (on) ec.automationEnabled = true;
+            });
+        } else {
+            editFx([&](effects::EffectsConfig& ec) {
+                if (ec.manualThemeId == c.themeId) {
+                    ec.manualThemeId.clear();
+                } else {
+                    ec.manualThemeId = c.themeId;
+                    ec.masterEnabled = true;
+                }
+            });
+        }
+        break;
+    case ID_FX_THEME_CLEAR:
+        editFx([](effects::EffectsConfig& ec) { ec.manualThemeId.clear(); });
+        break;
+    case ID_FX_THEME_DECORATE:
+        if (host_.openDecorate) host_.openDecorate(fxThemeSel_);
+        return;
+    case ID_FX_MORNING:
+        editFx([](effects::EffectsConfig& ec) { ec.morningGreeting = !ec.morningGreeting; });
+        break;
+    case ID_FX_PE_ADD:
+        editFx([&](effects::EffectsConfig& ec) {
+            if (ec.personalEvents.size() >= effects::kMaxPersonalEvents) return;
+            effects::PersonalEvent e;
+            for (int n = 1;; ++n) {  // a free id
+                const std::string id = "date-" + std::to_string(n);
+                if (std::none_of(ec.personalEvents.begin(), ec.personalEvents.end(), [&](const auto& o) { return o.id == id; })) {
+                    e.id = id;
+                    break;
+                }
+            }
+            const auto t = todayLocal();
+            e.month = t.month;
+            e.day = t.day;
+            e.hour = 9;
+            ec.personalEvents.push_back(e);
+        });
         break;
     case ID_FX_CARD:
         fxSelected_ = c.effectId;
@@ -2046,7 +2468,7 @@ LRESULT ControlCenterWindow::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 const Rect& hr = (c.kind == ControlKind::Toggle) ? c.rect : c.hitRect;
                 if (hr.contains(x, y)) {
                     hoverCtrl_ = i;
-                    hoverAux_ = (c.kind == ControlKind::EffectCard) && c.auxHitRect.contains(x, y);
+                    hoverAux_ = (c.kind == ControlKind::EffectCard || c.kind == ControlKind::ThemeCard) && c.auxHitRect.contains(x, y);
                     break;
                 }
             }
@@ -2090,7 +2512,7 @@ LRESULT ControlCenterWindow::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 const Rect& hr = (c.kind == ControlKind::Toggle) ? c.rect : c.hitRect;
                 if (hr.contains(x, y)) {
-                    const bool aux = (c.kind == ControlKind::EffectCard) && c.auxHitRect.contains(x, y);
+                    const bool aux = (c.kind == ControlKind::EffectCard || c.kind == ControlKind::ThemeCard) && c.auxHitRect.contains(x, y);
                     onClickControl(c, aux);
                     return 0;
                 }
@@ -2197,6 +2619,7 @@ struct ControlCenterWindow::EffectPreview {
     double start = 0.0, last = 0.0, cycleT = 0.0;
     double offsetX = 0.0, vx = 0.0, ax = 0.0;
     bool wasMinimized = false;
+    std::string key;  // the theme shown, if any
 };
 
 namespace {
@@ -2254,12 +2677,15 @@ bool ControlCenterWindow::drawEffectPreview(const PreviewBanner& b, double now) 
 
     const float sceneDpi = float(dpiScale() * 0.8);
     const double winW = W * 0.56, winY = H * 0.44;
-    const bool restart = !pv.hasEffect || pv.id != b.effectId;
-    if (restart || !(pv.params == b.params)) {
+    const bool restart = !pv.hasEffect || pv.id != b.effectId || pv.key != b.key;
+    if (!b.layers.empty()) {
+        if (restart) pv.sim.setEffectiveLayers(b.layers, reducedMotion(), true);
+    } else if (restart || !(pv.params == b.params)) {
         pv.sim.setEffectiveLayers({EffectLayerConfig{b.effectId, true, b.params}}, reducedMotion(), true);
         pv.params = b.params;
     }
     if (restart) {
+        pv.key = b.key;
         pv.sim.clearRuntimeDeposits();
         pv.id = b.effectId;
         pv.hasEffect = true;
@@ -2282,6 +2708,8 @@ bool ControlCenterWindow::drawEffectPreview(const PreviewBanner& b, double now) 
         // Start from a scene that has been running a while, so what settles on the window is already there (slow
         // snow takes seconds to get down): 10 s, four of its 60 Hz steps per call (the most it takes at once).
         for (int i = 0; i < 150; ++i) pv.sim.update(4.0 / 60.0, pv.snap, {}, pv.perf);
+        pv.sim.setBanner(std::string(), -1);
+        pv.sim.setBanner(b.bannerText, -1);  // after the warm-up, so the greeting shows now
     }
 
     // Script one 9 s cycle of window motion.

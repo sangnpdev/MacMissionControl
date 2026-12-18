@@ -10,6 +10,7 @@
 #include "desktop/desktop_state.h"
 #include "effects/effects_collision.h"
 #include "effects/effects_themes.h"
+#include "effects/decor_model.h"
 #include "effects/event_calendar.h"
 #include "effects/effects_rules.h"
 #include "effects/effects_simulation.h"
@@ -2309,6 +2310,64 @@ TEST(effects_event_theme_building_blocks_bounded_every_style) {
         }
         CHECK(n >= 1);
     }
+}
+
+TEST(effects_decor_model_roundtrip_clamps_and_hit) {
+    using namespace mc::effects;
+    CHECK(normalizeAngleDeg(190.0) == -170.0);
+    CHECK(normalizeAngleDeg(-180.0) == -180.0);
+    CHECK(normalizeAngleDeg(540.0) == -180.0);
+    CHECK(normalizeAngleDeg(45.0) == 45.0);
+
+    DecorDocument doc;
+    DecorScene* s = decorSceneFor(doc, "int-christmas");
+    CHECK(s != nullptr);
+    CHECK(decorSceneFor(doc, "../evil") == nullptr);
+    DecorItem a;
+    a.id = nextDecorItemId(*s);
+    a.sprite = SpriteKind::SantaClaus;
+    a.fx = 0.25; a.fy = 0.75; a.sizeDip = 120.0; a.angleDeg = 30.0; a.flipX = true; a.monitor = "\\\\.\\DISPLAY1";
+    s->items.push_back(a);
+    DecorItem b;
+    b.id = nextDecorItemId(*s);
+    b.sprite = SpriteKind::Ornament;
+    b.variant = 2;
+    b.customAsset = "tex_0123456789abcdef";
+    s->items.push_back(b);
+    CHECK(b.id == 2);
+    DecorDocument back;
+    std::string err;
+    CHECK(parseDecor(serializeDecor(doc), back, err));
+    CHECK(back == doc);
+
+    // Out-of-range fields are clamped; bad items dropped; bad files rejected.
+    CHECK(parseDecor(R"({"schemaVersion":1,"scenes":[{"theme":"vn-tet","items":[
+        {"id":1,"sprite":80,"x":4,"y":-1,"size":9000,"angle":725},
+        {"id":2,"sprite":9999,"x":0.5,"y":0.5},
+        {"id":3,"sprite":80,"x":0.5,"y":0.5,"texture":"..\\x.png"}]}]})", back, err));
+    CHECK(back.scenes.size() == 1 && back.scenes[0].items.size() == 1);
+    const DecorItem& c = back.scenes[0].items[0];
+    CHECK(c.fx == 1.0 && c.fy == 0.0 && c.sizeDip == kDecorMaxSizeDip && c.angleDeg == 5.0);
+    CHECK(!parseDecor("[]", back, err));
+    CHECK(!parseDecor(R"({"schemaVersion":2,"scenes":[]})", back, err));
+    CHECK(!parseDecor("{", back, err));
+
+    // Caps: at most kMaxDecorItemsPerTheme items per scene are read.
+    std::string big = R"({"schemaVersion":1,"scenes":[{"theme":"int-christmas","items":[)";
+    for (int i = 1; i <= 100; ++i) big += (i > 1 ? "," : "") + std::string(R"({"id":)") + std::to_string(i) + R"(,"sprite":79,"x":0.5,"y":0.5})";
+    big += "]}]}";
+    CHECK(parseDecor(big, back, err));
+    CHECK(back.scenes[0].items.size() == kMaxDecorItemsPerTheme);
+
+    // Hit test follows the turn: a 100 px square turned 45 degrees covers its diagonal tips, not its old corners.
+    DecorItem h;
+    h.fx = 0.5; h.fy = 0.5; h.sizeDip = 100.0; h.angleDeg = 45.0;
+    const mc::Rect mon{0, 0, 1000, 1000};
+    CHECK(decorItemHit(h, mon, 1.0, 500, 500));
+    CHECK(decorItemHit(h, mon, 1.0, 500, 455));
+    CHECK(!decorItemHit(h, mon, 1.0, 542, 458));
+    moveDecorItemTo(h, mon, 2000, -5);
+    CHECK(h.fx == 1.0 && h.fy == 0.0);
 }
 
 TEST(effects_dynamic_rules_calendar_lunar_and_suppression) {

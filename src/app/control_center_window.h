@@ -42,6 +42,7 @@ struct ControlCenterHost {
     std::function<void()> clearEffectsDeposits;
     std::function<void()> triggerEffectsCelebration;
     std::function<void()> retryEffectsGpu;
+    std::function<void(const std::string&)> openDecorate;  // Decorate mode for a theme's stickers
 
     std::function<bool()> autostartEnabled;
     std::function<void(bool)> setAutostart;
@@ -61,7 +62,7 @@ public:
     bool isOpen() const { return hwnd_ != nullptr; }
 
 private:
-    enum class ControlKind { Toggle, Slider, Button, Segment, EffectCard };
+    enum class ControlKind { Toggle, Slider, Button, Segment, EffectCard, ThemeCard };
 
     struct Control {
         int id = 0;
@@ -80,6 +81,7 @@ private:
         effects::EffectId effectId = effects::EffectId::E01_WinterSnow;
         int extraIndex = -1;  // e.g. rule index
         std::wstring extraKey;  // e.g. lowercase exe name for Traffic Lights rows
+        std::string themeId;    // ThemeCard
     };
 
     struct CardBox {
@@ -104,6 +106,10 @@ private:
         bool active = false;
         std::wstring title;
         std::wstring desc;
+        // A theme demo runs these layers instead (and shows its greeting); key tells one demo from another.
+        std::vector<effects::EffectLayerConfig> layers;
+        std::string key;
+        std::string bannerText;
     };
 
     // Live demo of the selected effect on the Parameters tab: the real simulation and renderer on a small mock
@@ -147,6 +153,8 @@ private:
     // Integrated Velora Effects & Traffic Lights UI state
     int fxSubTab_ = 0;   // 0=Catalog, 1=Parameters, 2=Automation, 3=Performance
     int fxCatFilter_ = 0;  // 0=All, 1..7=EffectCategory+1
+    int fxThemeGroup_ = 0;  // Themes tab filter: 0=All, 1..6=ThemeGroup+1
+    std::string fxThemeSel_ = "int-christmas";  // the theme shown in the demo on the Themes tab
     effects::EffectId fxSelected_ = effects::EffectId::E02_GoldenMai;
     int tlSubTab_ = 0;   // 0=Detected, 1=Custom Enabled, 2=Excluded
     int recordingHotkey_ = 0;  // 0=none, 1=overview hotkey, 2=app expose hotkey

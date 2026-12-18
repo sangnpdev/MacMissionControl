@@ -35,7 +35,8 @@ add_library(mc_core STATIC
   src/effects/effects_simulation.cpp
   src/effects/effects_simulation_themes.cpp
   src/effects/effects_themes.cpp
-  src/effects/event_calendar.cpp)
+  src/effects/event_calendar.cpp
+  src/effects/decor_model.cpp)
 target_include_directories(mc_core PUBLIC src)
 
 # Native application.
