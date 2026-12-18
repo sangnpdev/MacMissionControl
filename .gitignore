@@ -23,3 +23,4 @@ node_modules/
 
 # Copy of build/Release/MissionControl.exe for running from the repo root
 /MissionControl.exe
+/.serena/
