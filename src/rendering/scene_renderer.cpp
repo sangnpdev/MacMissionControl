@@ -68,6 +68,7 @@ bool SceneRenderer::init(HWND overlay, int width, int height) {
 
 void SceneRenderer::reset() {
     backdrops_.clear();
+    veil_.clear(); veil3_.clear(); veilAreas_.clear(); veilSurface_.Reset();
     labelFormat_.Reset();
     focus_.Reset(); focus3_.Reset(); focusRaster_ = {};
     traffic_.Reset(); traffic3_.Reset(); trafficRaster_ = {}; trafficHot_ = -2;
@@ -264,6 +265,49 @@ void SceneRenderer::setBareAreas(const std::vector<Rect>& areas) {
         clip->SetLeft(float(x * kBackdropScale)); clip->SetRight(float((x + a->w) * kBackdropScale));
         clip->SetTop(float(y * kBackdropScale)); clip->SetBottom(float((y + a->h) * kBackdropScale));
         b.bare->SetClip(clip.Get());
+    }
+    if (!device_ || !cardLayer_ || (areas == veilAreas_ && veil_.size() == areas.size())) return;
+    for (auto& v : veil_) cardLayer_->RemoveVisual(v.Get());
+    veil_.clear();
+    veil3_.clear();
+    veilAreas_ = areas;
+    constexpr UINT kVeilPx = 8;
+    if (!veilSurface_ && !areas.empty()) {
+        ComPtr<ID2D1DeviceContext> dc;
+        auto s = beginSurface(kVeilPx, kVeilPx, dc, true);
+        if (!s) return;
+        dc->Clear(D2D1::ColorF(0, 0, 0, 1));
+        dc->PopAxisAlignedClip();
+        if (!endSurface(s.Get())) return;
+        veilSurface_ = s;
+    }
+    for (const Rect& a : areas) {
+        ComPtr<IDCompositionVisual2> v;
+        ComPtr<IDCompositionVisual3> v3;
+        if (!log::check(device_->CreateVisual(&v), "CreateVisual(veil)") || FAILED(v.As(&v3))) continue;
+        v->SetContent(veilSurface_.Get());
+        v->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);  // sharp edges when stretched
+        v->SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD);
+        v->SetTransform(D2D1::Matrix3x2F::Scale(float(a.w / kVeilPx), float(a.h / kVeilPx)) * D2D1::Matrix3x2F::Translation(float(a.x), float(a.y)));
+        v3->SetVisible(FALSE);
+        if (!log::check(cardLayer_->AddVisual(v.Get(), TRUE, nullptr), "AddVisual(veil)")) continue;  // bottom until placed
+        veil_.push_back(v);
+        veil3_.push_back(v3);
+    }
+}
+
+void SceneRenderer::setVeilBelow(IDCompositionVisual2* card) {
+    for (auto& v : veil_) {
+        cardLayer_->RemoveVisual(v.Get());
+        // FALSE: behind the reference; with a null reference, on top of every card.
+        if (FAILED(cardLayer_->AddVisual(v.Get(), FALSE, card)) && card) cardLayer_->AddVisual(v.Get(), FALSE, nullptr);
+    }
+}
+
+void SceneRenderer::placeVeil(double opacity) {
+    for (auto& v3 : veil3_) {
+        setOpacity(v3.Get(), opacity);
+        v3->SetVisible(opacity > 0);
     }
 }
 

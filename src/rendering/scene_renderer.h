@@ -84,7 +84,12 @@ public:
     void parkLabel(Label& label);    // off screen, kept for the next open
     void unparkLabel(Label& label);  // back, still invisible
     // Parts of the screen that can show the bare wallpaper (placeBackdrop's `bare`): where every window has a card.
+    // The Focus Dimmer's veil covers the same areas.
     void setBareAreas(const std::vector<Rect>& areas);
+    // Black over the bare areas that stands in for the Focus Dimmer while the overview comes and goes: it darkens
+    // everything below `card` (a thumbnail visual; null = above every card), the card itself and the ones above stay bright.
+    void setVeilBelow(IDCompositionVisual2* card);
+    void placeVeil(double opacity);
     void setFocusChrome(const Rect& cardRect, float dpiScale);  // rasterize ring + shadow for this size
     // Close/minimize/zoom circles. `hot` = hovered button (-1 none); glyphs show while any is hot.
     void setTrafficLights(const TrafficLights& tl, float dpiScale, int hot);
@@ -137,6 +142,10 @@ private:
 
     std::vector<Backdrop> backdrops_;
     BackdropStyle style_;
+    ComPtr<IDCompositionSurface> veilSurface_;  // a few black pixels, stretched over each area
+    std::vector<ComPtr<IDCompositionVisual2>> veil_;
+    std::vector<ComPtr<IDCompositionVisual3>> veil3_;
+    std::vector<Rect> veilAreas_;
     ComPtr<IDWriteTextFormat> labelFormat_;
     float labelFormatScale_ = 0;
 

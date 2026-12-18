@@ -38,6 +38,7 @@ public:
     bool update(const Rect& dest, double opacity);
     // Puts a visual above its siblings. False for a DWM thumbnail: create it again instead.
     bool raise();
+    bool hide() { return update(lastDest_, 0.0); }  // where it last was
     // Still right for `source`? A visual can be kept and shown again (creating one costs DWM frames, ADR-013), unless the
     // window was resized, minimized or destroyed since.
     bool reusableFor(HWND source, const RECT& sourceInWindow) const;
@@ -45,6 +46,7 @@ public:
 
     explicit operator bool() const { return h_ != nullptr; }
     bool isVisual() const { return visual_ != nullptr; }
+    IDCompositionVisual2* visual() const { return visual_.Get(); }  // null for a DWM thumbnail
     HWND source() const { return source_; }
 
 private:

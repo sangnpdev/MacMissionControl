@@ -4,14 +4,29 @@
 #include <cmath>
 #include <cwchar>
 
+#include "rendering/frame_pacer.h"
+
 namespace mc {
 
 namespace {
 
 constexpr wchar_t kDimmerClass[] = L"VeloraFocusDimmer";
+constexpr double kDefaultFadeSec = 0.22;
 FocusDimmer* g_dimmer = nullptr;
 
 }  // namespace
+
+double FocusDimmer::nowSec() const {
+    LARGE_INTEGER c{};
+    QueryPerformanceCounter(&c);
+    return freq_.QuadPart > 0 ? double(c.QuadPart) / double(freq_.QuadPart) : 0.0;
+}
+
+bool FocusDimmer::reducedMotion() const {
+    BOOL anim = TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &anim, 0);
+    return anim == FALSE;
+}
 
 bool FocusDimmer::shouldSkipTarget(HWND fg) {
     if (!fg || !IsWindowVisible(fg) || IsIconic(fg)) return true;
@@ -46,13 +61,74 @@ bool FocusDimmer::shouldSkipTarget(HWND fg) {
 
 void CALLBACK FocusDimmer::winEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObj, LONG idChild, DWORD, DWORD) {
     if (event != EVENT_SYSTEM_FOREGROUND || idObj != OBJID_WINDOW || idChild != CHILDID_SELF) return;
-    if (g_dimmer) g_dimmer->placeBehind(hwnd);
+    if (g_dimmer) g_dimmer->placeBehind(hwnd, kDefaultFadeSec);
 }
 
 LRESULT CALLBACK FocusDimmer::wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
     if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+    if (msg == frame_pacer::kMsgFrame && g_dimmer && g_dimmer->hwnd_ == h) {
+        g_dimmer->tick();
+        return 0;
+    }
     return DefWindowProcW(h, msg, wp, lp);
+}
+
+void FocusDimmer::applyAlpha(double a) {
+    if (!hwnd_) return;
+    const BYTE b = BYTE(std::lround(std::clamp(a, 0.0, 1.0) * 255.0));
+    SetLayeredWindowAttributes(hwnd_, 0, b, LWA_ALPHA);
+}
+
+void FocusDimmer::fadeTo(double targetOpacity, double durationSec) {
+    if (!hwnd_) return;
+    targetAlpha_ = std::clamp(targetOpacity, 0.0, 0.75);
+    const double now = nowSec();
+    if (reducedMotion() || durationSec <= 0.001) {
+        alpha_.jump(targetAlpha_);
+        applyAlpha(targetAlpha_);
+        animating_ = false;
+        if (targetAlpha_ <= 0.001 && visible_) {
+            ShowWindow(hwnd_, SW_HIDE);
+            visible_ = false;
+        }
+        return;
+    }
+    const double cur = alpha_.value(now);
+    if (animating_ && std::abs(alpha_.target() - targetAlpha_) < 0.002) return;
+    if (std::abs(cur - targetAlpha_) < 0.002 && alpha_.settled(now)) {
+        applyAlpha(targetAlpha_);
+        if (targetAlpha_ <= 0.001 && visible_) {
+            ShowWindow(hwnd_, SW_HIDE);
+            visible_ = false;
+        }
+        return;
+    }
+    // Smooth macOS-like curve: gentle deceleration when appearing, smooth ease-in-out when fading away.
+    const auto curve = (targetAlpha_ > cur) ? anim::easing::emphasized : anim::easing::easeInOut;
+    alpha_.jump(cur);
+    alpha_.easeTo(targetAlpha_, now, durationSec, curve);
+    if (!animating_) {
+        animating_ = true;
+        frame_pacer::request(hwnd_);
+    }
+}
+
+void FocusDimmer::tick() {
+    if (!hwnd_ || !animating_) return;
+    const double now = nowSec();
+    const double cur = alpha_.value(now);
+    applyAlpha(cur);
+    if (alpha_.settled(now)) {
+        animating_ = false;
+        applyAlpha(targetAlpha_);
+        if (targetAlpha_ <= 0.001 && visible_) {
+            ShowWindow(hwnd_, SW_HIDE);
+            visible_ = false;
+        }
+    } else {
+        frame_pacer::request(hwnd_);
+    }
 }
 
 void FocusDimmer::configure(HINSTANCE inst, bool enabled, double opacity) {
@@ -62,7 +138,9 @@ void FocusDimmer::configure(HINSTANCE inst, bool enabled, double opacity) {
         return;
     }
 
-    if (!hwnd_) {
+    QueryPerformanceFrequency(&freq_);
+    const bool fresh = (hwnd_ == nullptr);
+    if (fresh) {
         WNDCLASSEXW wc{sizeof wc};
         wc.lpfnWndProc = &FocusDimmer::wndProc;
         wc.hInstance = inst;
@@ -75,39 +153,63 @@ void FocusDimmer::configure(HINSTANCE inst, bool enabled, double opacity) {
             kDimmerClass, L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, inst, nullptr);
         if (!hwnd_) return;
         g_dimmer = this;
+        alpha_.jump(0.0);
+        targetAlpha_ = 0.0;
+        visible_ = false;
+        animating_ = false;
+        applyAlpha(0.0);
         hook_ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
                                 &FocusDimmer::winEventProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     }
 
-    const BYTE alpha = BYTE(std::lround(opacity_ * 255.0));
-    SetLayeredWindowAttributes(hwnd_, 0, alpha, LWA_ALPHA);
-    reposition();
+    if (fresh) {
+        placeBehind(GetForegroundWindow(), kDefaultFadeSec);
+    } else if (visible_ && !suppressed_ && targetAlpha_ > 0.0) {
+        // Live slider drag in Control Center: update opacity immediately without lag.
+        alpha_.jump(opacity_);
+        targetAlpha_ = opacity_;
+        applyAlpha(opacity_);
+    }
 }
 
-void FocusDimmer::setSuppressed(bool suppressed) {
+void FocusDimmer::setSuppressed(bool suppressed, double durationSec) {
     suppressed_ = suppressed;
     if (!hwnd_) return;
-    if (suppressed_) ShowWindow(hwnd_, SW_HIDE);
-    else placeBehind(GetForegroundWindow());
+    if (suppressed_) {
+        fadeTo(0.0, durationSec);
+    } else {
+        placeBehind(GetForegroundWindow(), durationSec);
+    }
+}
+
+void FocusDimmer::fadeInBehind(HWND target, double durationSec) {
+    suppressed_ = false;
+    if (!hwnd_) return;
+    placeBehind(target ? target : GetForegroundWindow(), durationSec);
 }
 
 void FocusDimmer::reposition() {
     if (!hwnd_) return;
-    placeBehind(GetForegroundWindow());
+    placeBehind(GetForegroundWindow(), kDefaultFadeSec);
 }
 
-void FocusDimmer::placeBehind(HWND fg) {
+void FocusDimmer::placeBehind(HWND fg, double fadeDurationSec) {
     if (!hwnd_) return;
     if (suppressed_ || shouldSkipTarget(fg)) {
-        ShowWindow(hwnd_, SW_HIDE);
+        fadeTo(0.0, fadeDurationSec);
         return;
     }
     const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
     const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
     const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
     const int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-    // Place the click-through dim sheet directly behind the active foreground window.
+    if (!visible_) {
+        // Ensure first visible frame starts at current alpha (0) before fading in smoothly.
+        applyAlpha(alpha_.value(nowSec()));
+        visible_ = true;
+    }
     SetWindowPos(hwnd_, fg, vx, vy, vw, vh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    fadeTo(opacity_, fadeDurationSec);
 }
 
 void FocusDimmer::stop() {
@@ -120,6 +222,10 @@ void FocusDimmer::stop() {
         hwnd_ = nullptr;
     }
     if (g_dimmer == this) g_dimmer = nullptr;
+    visible_ = false;
+    animating_ = false;
+    targetAlpha_ = 0.0;
+    alpha_.jump(0.0);
 }
 
 }  // namespace mc

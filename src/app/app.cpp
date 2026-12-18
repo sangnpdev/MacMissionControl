@@ -1057,15 +1057,26 @@ void App::open(bool keepSlots) {
     pressed_ = drag_ = nullptr;
     scrubbing_ = false;
 
-    // Suppress Velora Effects & Focus Dimmer before Mission Control's first frame (MC-02).
-    focusDimmer_.setSuppressed(true);
+    // Focus Dimmer: when the overview can dim its own cards (bare areas, thumbnail visuals), its first frame is as dark as
+    // the dimmer and the darkness goes with the backdrop's arrival, in one animation. The dimmer stays up under the overlay
+    // until the entrance is done. Otherwise the dimmer fades out over the overview's dim-in.
+    const bool reduced = !systemAnimationsOn();
+    auto bare = appFilter_.empty() ? workAreas() : std::vector<Rect>{};  // App Expose: the windows of other apps have no card, they fade
+    veilable_ = !reduced && !bare.empty() && cfg_.compositionThumbnails && thumbnailVisualsSupported();
+    HWND veilBelow = previous_;
+    double veil = focusDimmer_.shownAlpha();
+    if (state_ == State::Closing && exitVeil_) {  // back in mid-exit: the veil is up, the dimmer hidden
+        veilBelow = exitVeil_;
+        veil = focusDimmer_.opacity();
+    }
+    exitVeil_ = nullptr;
+    if (!veilable_) veil = 0;
+    if (veil <= 0) focusDimmer_.setSuppressed(true, std::max(0.18, cfg_.dimInDuration));
     effects_.setOverviewSuppressed(true, ++overviewGen_);
     SetWindowPos(overlay_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     if (!SetForegroundWindow(overlay_)) log::write("open: overlay could not take foreground (keyboard input unavailable)");
     if (backdropCache_.empty()) backdropCache_ = backdrops();
-    comp_.enter(std::move(cards), backdropCache_, std::move(strip), !systemAnimationsOn(),
-                // App Expose: the windows of other apps have no card, they fade.
-                appFilter_.empty() ? workAreas() : std::vector<Rect>{});
+    comp_.enter(std::move(cards), backdropCache_, std::move(strip), reduced, std::move(bare), veilBelow, veil);
     state_ = State::Opening;
     hookWindowEvents();
     log::write("open: UI thread %.1f ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
@@ -1096,7 +1107,18 @@ void App::close(HWND selected, const char* reason, bool fromGesture) {
     // Activate now so the real window is already on top (under the overlay) when the animation lands.
     // Minimized windows are restored at the end instead, to avoid the system restore animation mid-flight.
     if (selected && !IsIconic(selected)) WindowManager::activate(selected);
-    comp_.exit(selected, fromGesture);
+    double veil = 0;
+    if (veilable_ && focusDimmer_.wouldDim(selected)) {
+        // The overview darkens toward the dimmer's opacity as its backdrop goes; the dimmer, hidden till then (the
+        // overview covers it), comes back under the overlay just before it is hidden.
+        veil = focusDimmer_.opacity();
+        exitVeil_ = selected;
+        focusDimmer_.setSuppressed(true, 0.0);
+    } else if (selected && !IsIconic(selected)) {
+        // Cross-fade Focus Dimmer in behind the activated window while the overview backdrop fades out.
+        focusDimmer_.fadeInBehind(selected, std::max(0.20, cfg_.dimOutDuration));
+    }
+    comp_.exit(selected, fromGesture, veil);
 }
 
 // Vertical scroll (two-finger touchpad swipe or wheel) scrubs the exit: progress follows the
@@ -1422,7 +1444,10 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         if (state_ == State::Idle) trimWorkingSet();
         return 0;
     case CompositorThread::kMsgEnterDone:
-        if (state_ == State::Opening) state_ = State::Open;
+        if (state_ == State::Opening) {
+            state_ = State::Open;
+            focusDimmer_.setSuppressed(true, 0.0);  // under the backdrop now
+        }
         updateBackdrops(false);  // a slideshow may have moved on without telling us
         if (opt_.benchCycles > 0) {
             collectBenchSamples();
@@ -1434,7 +1459,10 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         if (state_ != State::Closing) return 0;  // reopened mid-exit
         HWND selected = reinterpret_cast<HWND>(wp);
         if (selected && IsIconic(selected)) WindowManager::activate(selected);
+        const HWND veiled = std::exchange(exitVeil_, nullptr);
+        if (veiled) focusDimmer_.fadeInBehind(veiled, 0.0);  // first: the overlay shows it just as dark
         ShowWindow(overlay_, SW_HIDE);
+        if (veiled) comp_.clearVeil();
         state_ = State::Idle;
         searchQuery_.clear();
         windows_.clear();
@@ -1447,7 +1475,7 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         trimWorkingSet();
         // Release overview suppression only after Mission Control is fully hidden & idle (MC-02).
         effects_.setOverviewSuppressed(false, overviewGen_);
-        focusDimmer_.setSuppressed(false);
+        if (!veiled) focusDimmer_.setSuppressed(false, std::max(0.20, cfg_.dimOutDuration));
         if (opt_.benchCycles > 0) {
             collectBenchSamples();
             const bool timeUp = opt_.benchSeconds > 0 && GetTickCount64() - benchStart_ >= ULONGLONG(opt_.benchSeconds) * 1000;

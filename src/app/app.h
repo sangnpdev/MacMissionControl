@@ -175,6 +175,8 @@ private:
     double scrubAccum_ = 0;
     double scrubHeading_ = 0;      // where the cards were going when the gesture began: 0 overview, 1 their windows
     bool closedByScroll_ = false;  // only such a close can be pulled back by scrolling
+    bool veilable_ = false;     // this open: the overview can stand in for the Focus Dimmer (CompositorThread::enter)
+    HWND exitVeil_ = nullptr;   // this close: the overview ends dimmed like the Focus Dimmer behind this window
     anim::GestureTracker tracker_;
     int hAccum_ = 0;
     bool swipeLocked_ = false;

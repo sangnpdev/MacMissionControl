@@ -61,10 +61,15 @@ public:
     // reducedMotion: until the exit, cards fade in place instead of moving (Windows "Animation effects" off).
     // bareAreas: parts of the screen where every window has a card. The wallpaper hides the windows there, so none is seen in
     // its old place while its card flies.
+    // veil: opacity of the Focus Dimmer that is up now, behind `veilBelow`. The first frame shows the screen just as dimmed
+    // and the veil goes as the backdrop comes (with bare areas and thumbnail visuals only; 0 = none).
     void enter(std::vector<CardTarget> cards, std::vector<BackdropSpec> backdrops, StripContent strip, bool reducedMotion = false,
-               std::vector<Rect> bareAreas = {});
+               std::vector<Rect> bareAreas = {}, HWND veilBelow = nullptr, double veil = 0);
     // fromGesture: continue a scrub with the gesture spring instead of the exit spring.
-    void exit(HWND selected, bool fromGesture = false);
+    // veil: the Focus Dimmer comes back behind `selected` at this opacity; the last frame shows it, and the overview stays
+    // up with it until clearVeil() (the dimmer must be up first, or the screen would brighten for a moment).
+    void exit(HWND selected, bool fromGesture = false, double veil = 0);
+    void clearVeil();  // after the overlay was hidden: veil off, kept thumbnails hidden
     // slideDir != 0: a desktop switch. Cards that left slide out toward -slideDir and fade; new cards
     // slide in from +slideDir, the backdrop crossfades with parallax (desktopTransition config).
     // gentle: cards making room for a dragged one; slower than the reaction to a closed window.
@@ -90,7 +95,7 @@ public:
     void simulateDeviceLoss() { loseDevice_ = true; }  // tests only: the next frame acts as if the GPU device was removed
 
 private:
-    enum class Cmd { Prepare, Enter, Exit, Relayout, Strip, Focus, QuickLook, Filter, Drag, TrafficHot, CardClose, Scrub, CancelScrub };
+    enum class Cmd { Prepare, Enter, Exit, Relayout, Strip, Focus, QuickLook, Filter, Drag, TrafficHot, CardClose, Scrub, CancelScrub, ClearVeil };
     struct Command {
         Cmd cmd;
         double postedAt = 0;
@@ -107,6 +112,8 @@ private:
         std::optional<double> grab;  // Scrub
         int hot = -1;         // TrafficHot
         Rect rect;            // QuickLook, Drag; CardClose (p: dpi scale, flag: mouse on the button)
+        HWND veilHwnd = nullptr;  // Enter
+        double veil = 0;          // Enter, Exit
     };
     struct Card {
         CardTarget target;
@@ -117,6 +124,7 @@ private:
     };
 
     void post(Command c);
+    void veilBelow(HWND hwnd);
     void run();
     void handle(Command& cmd, double now);
     void applyFrame(double now);
@@ -168,6 +176,7 @@ private:
     anim::AnimatedValue presence_;    // backdrop, strip and labels: 0 hidden, 1 shown
     anim::AnimatedValue bare_;        // wallpaper over the real windows while their cards are elsewhere
     std::vector<Rect> bareAreas_;
+    double veil_ = 0;  // Focus Dimmer stand-in: veil_ * (1 - presence)
     std::atomic<double> exitProgress_{0.0};
     double grabP_ = 0, grabPresence_ = 0;  // the gesture started here; how far presence_ was from it
     bool regrab_ = false;                  // the cards were moved by something else in the middle of a gesture

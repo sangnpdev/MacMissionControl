@@ -21,6 +21,7 @@ constexpr double kMaxThrow = 4000.0;           // px/s a released card keeps at 
 constexpr double kQuickLookOthers = 0.15;     // opacity of the other cards during Quick Look
 constexpr double kVanishDuration = 0.2, kVanishScale = 0.82;  // a card whose window is being closed
 constexpr double kBareOut = 0.09;             // s; the wallpaper gives way to the real windows
+constexpr double kUnderVeil = 1.0 / 255.0;    // a card under the veil before it is up: unseen, but taken in by DWM
 constexpr double kLandedDistance = 12.0;      // px left to go: the real window can return without being seen twice
 }  // namespace
 
@@ -60,21 +61,25 @@ void CompositorThread::prepare(std::vector<BackdropSpec> backdrops, StripContent
     post(std::move(c));
 }
 void CompositorThread::enter(std::vector<CardTarget> cards, std::vector<BackdropSpec> backdrops, StripContent strip, bool reducedMotion,
-                             std::vector<Rect> bareAreas) {
+                             std::vector<Rect> bareAreas, HWND veilBelow, double veil) {
     Command c{Cmd::Enter};
     c.areas = std::move(bareAreas);
+    c.veilHwnd = veilBelow;
+    c.veil = veil;
     c.flag = reducedMotion;
     c.cards = std::move(cards);
     c.backdrops = std::move(backdrops);
     c.strip = std::move(strip);
     post(std::move(c));
 }
-void CompositorThread::exit(HWND selected, bool fromGesture) {
+void CompositorThread::exit(HWND selected, bool fromGesture, double veil) {
     Command c{Cmd::Exit};
     c.hwnd = selected;
     c.flag = fromGesture;
+    c.veil = veil;
     post(std::move(c));
 }
+void CompositorThread::clearVeil() { post(Command{Cmd::ClearVeil}); }
 void CompositorThread::relayout(std::vector<CardTarget> cards, int slideDir, bool gentle, HWND vanish) {
     Command c{Cmd::Relayout};
     c.hwnd = vanish;
@@ -300,6 +305,11 @@ void CompositorThread::raiseCard(HWND hwnd, double now) {
     }
 }
 
+void CompositorThread::veilBelow(HWND hwnd) {
+    auto it = std::find_if(cards_.begin(), cards_.end(), [&](const Card& c) { return hwnd && c.target.hwnd == hwnd && !c.leaving; });
+    scene_.setVeilBelow(it != cards_.end() ? it->thumb.visual() : nullptr);
+}
+
 void CompositorThread::updateTraffic(const Card* card) {
     if (!card || !cfg_.trafficLights) return;
     const float d = card->target.dpiScale, gap = std::round(6.f * d);
@@ -325,6 +335,13 @@ void CompositorThread::handle(Command& cmd, double now) {
         scene_.setStrip(cmd.strip);
         scene_.commit();
         return;  // no animation
+
+    case Cmd::ClearVeil:
+        veil_ = 0;
+        scene_.placeVeil(0);
+        for (auto& k : kept_) k.hide();
+        scene_.commit();
+        return;
 
     case Cmd::Strip:
         strip_ = cmd.strip;
@@ -482,6 +499,8 @@ void CompositorThread::handle(Command& cmd, double now) {
         // Back to the real stacking order: Quick Look or a drag may have raised a card. The cards do not overlap yet.
         for (auto c = cards_.rbegin(); c != cards_.rend(); ++c) c->thumb.raise();
         if (selected_) raiseCard(selected_, now);  // lands on top
+        veil_ = cmd.veil;
+        veilBelow(selected_);
         presence_.easeTo(0.0, now, cfg_.dimOutDuration, cfg_.dimOutEasing);
         focusAlpha_.easeTo(0.0, now, cfg_.dimOutDuration, cfg_.dimOutEasing);
         enterPending_ = false;
@@ -531,9 +550,14 @@ void CompositorThread::handle(Command& cmd, double now) {
         kept_.clear();  // windows that are gone, resized or on another desktop
         if (entering) {
             // DWM needs a few refreshes to take in many new thumbnails. Let it do that while every card still covers its
-            // own window, where a late frame cannot be seen.
-            for (auto& c : fresh)
-                if (c.thumb && !c.target.minimized && !reduced_) c.thumb.update(c.target.real, 1.0);
+            // own window, where a late frame cannot be seen. The windows the Focus Dimmer darkens show through their cards
+            // until the veil is up in the first frame: bright pictures would light them up for those refreshes.
+            const auto lit = std::find_if(fresh.begin(), fresh.end(), [&](const Card& c) { return c.target.hwnd == cmd.veilHwnd; });
+            const std::size_t firstDimmed = lit == fresh.end() ? 0 : std::size_t(lit - fresh.begin()) + 1;  // fresh[0] is the top
+            for (std::size_t i = 0; i < fresh.size(); ++i) {
+                Card& c = fresh[i];
+                if (c.thumb && !c.target.minimized && !reduced_) c.thumb.update(c.target.real, cmd.veil > 0 && i >= firstDimmed ? kUnderVeil : 1.0);
+            }
             if (scene_.commit()) scene_.waitForCommit();
         }
         now = nowSec();
@@ -600,6 +624,8 @@ void CompositorThread::handle(Command& cmd, double now) {
         if (entering) {
             presence_.easeTo(1.0, now, cfg_.dimInDuration, cfg_.dimInEasing);
             bare_.jump(1.0);  // the cards cover their windows now
+            veil_ = cmd.veil;
+            veilBelow(cmd.veilHwnd);
             enterPending_ = true;
             next = TransitionKind::Enter;
         } else if (next != TransitionKind::Enter && next != TransitionKind::Exit) {
@@ -696,6 +722,7 @@ void CompositorThread::applyFrame(double now) {
         done = done && landed && bare_.settled(now);
     }
     scene_.placeBackdrop(presence, deskQ_.value(now), deskDir_, bare_.value(now));
+    scene_.placeVeil(veil_ * (1.0 - presence));
     scene_.placeStrip(presence, stripRingX_.value(now));
     if (scene_.ready() && (loseDevice_.exchange(false) || !scene_.commit())) {
         rebuildScene();
@@ -727,7 +754,7 @@ void CompositorThread::applyFrame(double now) {
         }
         for (auto& c : cards_) {
             if (!c.thumb.isVisual()) continue;
-            c.thumb.update(c.target.real, 0.0);
+            if (veil_ <= 0) c.thumb.update(c.target.real, 0.0);  // else clearVeil(): until the dimmer is back, the overview shows it
             kept_.push_back(std::move(c.thumb));
         }
         dropCards();

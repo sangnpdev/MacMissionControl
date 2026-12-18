@@ -493,6 +493,45 @@ TEST(wallpaper_hides_the_windows_while_their_cards_fly) {
     DestroyWindow(dest);
 }
 
+// The Focus Dimmer's veil: the overview starts and ends as dark as the dimmer, the window it sits behind stays bright, and
+// the overlay is see-through again after clearVeil().
+TEST(focus_dimmer_veil_dims_all_but_the_lit_window) {
+    if (!thumbnailVisualsSupported()) return;  // the veil needs thumbnail visuals
+    Spawned s(1);
+    WindowManager wm;
+    wm.init();
+    const auto ws = wm.enumerate(benchOnly());
+    CHECK(ws.size() == 1);
+    if (ws.size() != 1) return;
+    HWND dest = makeDest();
+    SetWindowPos(dest, HWND_TOPMOST, 100, 100, 1200, 800, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    SetWindowPos(ws[0].hwnd, nullptr, 120, 120, 500, 360, SWP_NOZORDER | SWP_NOACTIVATE);
+    AnimationConfig cfg;
+    cfg.dimInDuration = 30.0;  // the backdrop is practically still transparent when we look
+    cfg.dimInEasing = {0.9, 0.0, 1.0, 0.1};
+    cfg.dimOutDuration = 0.1;
+    auto pixel = [](int x, int y) { HDC dc = GetDC(nullptr); const COLORREF c = GetPixel(dc, 100 + x, 100 + y); ReleaseDC(nullptr, dc); return c; };
+    CompositorThread comp;
+    comp.start(dest, 1200, 800, cfg, dest);
+    CHECK(waitFor(dest, CompositorThread::kMsgReady));
+    comp.enter({{ws[0].hwnd, ws[0].sourceInWindow, {20, 20, 500, 360}, {800, 500, 200, 150}, {0, 0, 1200, 800}, false, ws[0].title, nullptr, 1.0f, 30.0f}},
+               {{{0, 0, 1200, 800}, L"", RGB(10, 200, 30)}}, {}, false, {{0, 0, 1200, 700}}, ws[0].hwnd, 0.5);
+    pump(1000);
+    const COLORREF in = pixel(100, 300);  // the wallpaper where the window was, under the veil
+    CHECK(std::abs(GetGValue(in) - 100) < 12 && GetRValue(in) < 15);
+    comp.exit(ws[0].hwnd, false, 0.5);
+    CHECK(waitFor(dest, CompositorThread::kMsgExitDone));
+    CHECK(showsWindow(ws[0].title, 100, 300));  // its card is above the veil
+    const COLORREF veiled = pixel(900, 600);
+    comp.clearVeil();
+    pump(300);
+    CHECK(showsWindow(ws[0].title, 100, 300));
+    const COLORREF clear = pixel(900, 600);
+    CHECK(GetGValue(veiled) <= GetGValue(clear) * 0.6 + 6 && GetRValue(veiled) <= GetRValue(clear) * 0.6 + 6);
+    comp.stop();
+    DestroyWindow(dest);
+}
+
 // A scroll during the entrance or the exit takes the cards from where they are.
 TEST(gesture_catches_the_cards_where_they_are) {
     Spawned s(1);
