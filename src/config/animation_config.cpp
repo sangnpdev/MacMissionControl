@@ -266,4 +266,130 @@ std::vector<std::string> loadAnimationConfig(std::string_view jsonText, Animatio
     return errs;
 }
 
+namespace {
+
+std::string jsonEscape(std::string_view s) {
+    std::string out;
+    out.reserve(s.size() + 2);
+    out.push_back('"');
+    for (unsigned char ch : s) {
+        switch (ch) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\b': out += "\\b"; break;
+        case '\f': out += "\\f"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (ch < 0x20) {
+                char buf[8];
+                std::snprintf(buf, sizeof buf, "\\u%04x", ch);
+                out += buf;
+            } else {
+                out.push_back(char(ch));
+            }
+            break;
+        }
+    }
+    out.push_back('"');
+    return out;
+}
+
+std::string fmtNum(double v) {
+    if (!std::isfinite(v)) return "0";
+    if (std::abs(v - std::round(v)) < 1e-6) return std::to_string(static_cast<long long>(std::llround(v)));
+    char buf[48];
+    std::snprintf(buf, sizeof buf, "%.4f", v);
+    std::string s(buf);
+    while (s.size() > 1 && s.back() == '0') s.pop_back();
+    if (!s.empty() && s.back() == '.') s.pop_back();
+    return s;
+}
+
+std::string fmtSpring(const anim::SpringParams& s) {
+    return "{ \"stiffness\": " + fmtNum(s.stiffness) + ", \"dampingRatio\": " + fmtNum(s.dampingRatio) +
+           ", \"mass\": " + fmtNum(s.mass) + ", \"initialVelocity\": " + fmtNum(s.initialVelocity) + " }";
+}
+
+std::string fmtEasing(const anim::CubicBezier& b) {
+    return "[" + fmtNum(b.x1) + ", " + fmtNum(b.y1) + ", " + fmtNum(b.x2) + ", " + fmtNum(b.y2) + "]";
+}
+
+std::string fmtStrList(const std::vector<std::string>& v) {
+    std::string out = "[";
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        if (i) out += ", ";
+        out += jsonEscape(v[i]);
+    }
+    out.push_back(']');
+    return out;
+}
+
+}  // namespace
+
+std::string serializeAnimationConfig(const AnimationConfig& c) {
+    std::string s;
+    s.reserve(1400);
+    s += "{\n";
+    s += "  \"$schemaVersion\": 1,\n";
+    s += "  \"entrance\": {\n";
+    s += "    \"spring\": " + fmtSpring(c.entranceSpring) + ",\n";
+    s += "    \"staggerStep\": " + fmtNum(c.staggerStep) + ",\n";
+    s += "    \"staggerMax\": " + fmtNum(c.staggerMax) + ",\n";
+    s += "    \"minimizedStartScale\": " + fmtNum(c.minimizedStartScale) + "\n";
+    s += "  },\n";
+    s += "  \"exit\": {\n";
+    s += "    \"spring\": " + fmtSpring(c.exitSpring) + "\n";
+    s += "  },\n";
+    s += "  \"dim\": {\n";
+    s += "    \"opacity\": " + fmtNum(c.dimOpacity) + ",\n";
+    s += "    \"inDuration\": " + fmtNum(c.dimInDuration) + ",\n";
+    s += "    \"outDuration\": " + fmtNum(c.dimOutDuration) + ",\n";
+    s += "    \"inEasing\": " + fmtEasing(c.dimInEasing) + ",\n";
+    s += "    \"outEasing\": " + fmtEasing(c.dimOutEasing) + "\n";
+    s += "  },\n";
+    s += "  \"hover\": {\n";
+    s += "    \"scale\": " + fmtNum(c.hoverScale) + ",\n";
+    s += "    \"spring\": " + fmtSpring(c.hoverSpring) + "\n";
+    s += "  },\n";
+    s += "  \"trafficLights\": {\n";
+    s += "    \"enabled\": " + std::string(c.trafficLights ? "true" : "false") + ",\n";
+    s += "    \"diameter\": " + fmtNum(c.trafficDiameter) + ",\n";
+    s += "    \"spacing\": " + fmtNum(c.trafficSpacing) + "\n";
+    s += "  },\n";
+    s += "  \"globalTrafficLights\": {\n";
+    s += "    \"experimentalOverlay\": {\n";
+    s += "      \"enabled\": " + std::string(c.edgePocEnabled ? "true" : "false") + ",\n";
+    s += "      \"titleContains\": " + jsonEscape(c.edgePocTitle) + ",\n";
+    s += "      \"extraApps\": " + fmtStrList(c.edgePocExtraApps) + ",\n";
+    s += "      \"excludeApps\": " + fmtStrList(c.edgePocExcludeApps) + "\n";
+    s += "    }\n";
+    s += "  },\n";
+    s += "  \"desktopTransition\": {\n";
+    s += "    \"duration\": " + fmtNum(c.desktopDuration) + ",\n";
+    s += "    \"easing\": " + fmtEasing(c.desktopEasing) + ",\n";
+    s += "    \"parallax\": " + fmtNum(c.desktopParallax) + "\n";
+    s += "  },\n";
+    s += "  \"gesture\": {\n";
+    s += "    \"rubberBand\": " + fmtNum(c.gestureRubberBand) + ",\n";
+    s += "    \"projection\": " + fmtNum(c.gestureProjection) + ",\n";
+    s += "    \"spring\": " + fmtSpring(c.gestureSpring) + "\n";
+    s += "  },\n";
+    s += "  \"blur\": {\n";
+    s += "    \"enabled\": " + std::string(c.blurEnabled ? "true" : "false") + ",\n";
+    s += "    \"intensity\": " + fmtNum(c.blurIntensity) + "\n";
+    s += "  },\n";
+    s += "  \"integration\": {\n";
+    s += "    \"takeoverWinTab\": " + std::string(c.takeoverWinTab ? "true" : "false") + ",\n";
+    s += "    \"winKeyAlone\": " + std::string(c.winKeyAlone ? "true" : "false") + ",\n";
+    s += "    \"moveBetweenDesktops\": " + std::string(c.moveBetweenDesktops ? "true" : "false") + ",\n";
+    s += "    \"compositionThumbnails\": " + std::string(c.compositionThumbnails ? "true" : "false") + ",\n";
+    s += "    \"hotkey\": " + jsonEscape(c.hotkey) + ",\n";
+    s += "    \"appExposeHotkey\": " + jsonEscape(c.appExposeHotkey) + "\n";
+    s += "  }\n";
+    s += "}\n";
+    return s;
+}
+
 }  // namespace mc

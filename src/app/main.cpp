@@ -65,6 +65,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         if (a == L"--show") opt.show = true;
         else if (a == L"--settings") opt.settings = true;
         else if (a == L"--effects-settings") opt.effectsSettings = true;
+        else if (a == L"--control-center" || a == L"--ui") opt.controlCenter = true;
         else if (a == L"--probe-hotkeys") probe = true;
         else if (a == L"--no-trim") opt.noTrim = true;
         else if (a == L"--no-takeover") opt.noTakeover = true;
@@ -107,6 +108,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             if (quit) PostMessageW(other, WM_CLOSE, 0, 0);
             else if (opt.settings) PostMessageW(other, mc::App::kMsgOpenSettings, 0, 0);
             else if (opt.effectsSettings) PostMessageW(other, mc::App::kMsgOpenEffectsSettings, 0, 0);
+            else if (opt.controlCenter) PostMessageW(other, mc::App::kMsgOpenControlCenter, 0, 0);
             else if (desktopCmd) PostMessageW(other, mc::App::kMsgDesktopCommand, desktopCmd, 0);
             else PostMessageW(other, WM_HOTKEY, 1, 0);
         }

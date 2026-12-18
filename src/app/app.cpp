@@ -108,7 +108,8 @@ int App::run(HINSTANCE inst, const Options& opt) {
         effects_.init(inst);
     }
     if (opt_.settings) openSettings();
-    if (opt_.effectsSettings) effectsSettings_.show(inst, &effects_);
+    if (opt_.effectsSettings) openControlCenter(ui::ControlCenterPage::Effects);
+    if (opt_.controlCenter) openControlCenter(ui::ControlCenterPage::Home);
 
     benchStart_ = GetTickCount64();
     if (opt_.benchCycles > 0 || opt_.show) open();
@@ -125,8 +126,6 @@ int App::run(HINSTANCE inst, const Options& opt) {
         bool quit = false;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) { quit = true; break; }
-            if (settings_.preTranslate(&msg)) continue;  // Tab / Esc inside the settings window
-            if (effectsSettings_.preTranslate(&msg)) continue;  // Tab / Esc inside Velora Effects Settings
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -135,8 +134,7 @@ int App::run(HINSTANCE inst, const Options& opt) {
 
     // Shutdown order: keyboard hook (Win+Tab back to Windows first) -> compositor (thumbnails, GPU) -> hooks.
     // The overlay is already destroyed.
-    settings_.close();
-    effectsSettings_.close();
+    controlCenter_.close();
     effects_.shutdown();
     edgeOverlays_.stop();
     hook_.stop();
@@ -387,16 +385,109 @@ void App::setOverlaysRunning(bool on) {
 }
 
 void App::openSettings() {
-    SettingsHost host;
-    host.detected = [this] { return edgeOverlays_.apps(); };
-    host.user = [this]() -> RegistryData& { return userApps_; };
-    host.running = [this] { return edgeOverlays_.running(); };
-    host.setRunning = [this](bool on) { setOverlaysRunning(on); };
-    host.changed = [this] {
-        saveUserApps();
-        edgeOverlays_.applyRules(overlayRules());  // takes effect at once, only the overlays that change
+    openControlCenter(ui::ControlCenterPage::TrafficLights);
+}
+
+bool App::saveConfig() const {
+    const std::wstring path = opt_.configPath.empty() ? log::directory() + L"\\config.json" : opt_.configPath;
+    const std::wstring tmp = path + L".tmp";
+    const std::string text = serializeAnimationConfig(cfg_);
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, tmp.c_str(), L"wb") || !f) return false;
+    const bool wrote = fwrite(text.data(), 1, text.size(), f) == text.size();
+    fclose(f);
+    if (!wrote || !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(tmp.c_str());
+        log::write("config: failed to save %ls", path.c_str());
+        return false;
+    }
+    log::write("config: saved %ls", path.c_str());
+    return true;
+}
+
+void App::applyConfigChanges(const AnimationConfig& next) {
+    const bool hookChanged = (next.takeoverWinTab != cfg_.takeoverWinTab) || (next.winKeyAlone != cfg_.winKeyAlone);
+    const bool compChanged = (next.dimOpacity != cfg_.dimOpacity) || (next.blurEnabled != cfg_.blurEnabled) ||
+                             (next.blurIntensity != cfg_.blurIntensity) || (next.hoverScale != cfg_.hoverScale) ||
+                             (next.entranceSpring.stiffness != cfg_.entranceSpring.stiffness) ||
+                             (next.entranceSpring.dampingRatio != cfg_.entranceSpring.dampingRatio) ||
+                             (next.exitSpring.stiffness != cfg_.exitSpring.stiffness) ||
+                             (next.exitSpring.dampingRatio != cfg_.exitSpring.dampingRatio);
+    cfg_ = next;
+    saveConfig();
+
+    if (hookChanged && opt_.benchCycles == 0) {
+        hook_.stop();
+        UnregisterHotKey(overlay_, kHotkeyBridgeWin);
+        UnregisterHotKey(overlay_, kHotkeyBridge);
+        if (cfg_.takeoverWinTab && !opt_.noTakeover) {
+            const bool bridge = RegisterHotKey(overlay_, kHotkeyBridgeWin, MOD_WIN | MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, KeyboardHook::kBridgeKey) &&
+                                RegisterHotKey(overlay_, kHotkeyBridge, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, KeyboardHook::kBridgeKey);
+            if (bridge) hook_.start(opt_.hookAcceptInjected, cfg_.winKeyAlone);
+        }
+    }
+    if (compChanged && state_ == State::Idle) {
+        comp_.stop();
+        startCompositor();
+        updateBackdrops(true);
+    }
+}
+
+void App::openControlCenter(ui::ControlCenterPage page) {
+    ControlCenterHost host;
+    host.config = [this] { return cfg_; };
+    host.applyConfig = [this](const AnimationConfig& c) { applyConfigChanges(c); };
+    host.resetConfig = [this] {
+        AnimationConfig def;
+        def.edgePocEnabled = cfg_.edgePocEnabled;
+        def.edgePocTitle = cfg_.edgePocTitle;
+        def.edgePocExtraApps = cfg_.edgePocExtraApps;
+        def.edgePocExcludeApps = cfg_.edgePocExcludeApps;
+        def.edgePocRegistry = cfg_.edgePocRegistry;
+        applyConfigChanges(def);
     };
-    settings_.show(GetModuleHandleW(nullptr), std::move(host));
+    host.openOverview = [this] {
+        if (state_ == State::Idle || state_ == State::Closing) open();
+    };
+
+    host.trafficRunning = [this] { return edgeOverlays_.running(); };
+    host.setTrafficRunning = [this](bool on) { setOverlaysRunning(on); };
+    host.trafficDetected = [this] { return edgeOverlays_.apps(); };
+    host.trafficUser = [this]() -> RegistryData& { return userApps_; };
+    host.trafficChanged = [this] {
+        saveUserApps();
+        edgeOverlays_.applyRules(overlayRules());
+    };
+
+    host.effectsConfig = [this] { return effects_.config(); };
+    host.applyEffectsConfig = [this](const effects::EffectsConfig& ec) { effects_.applyConfig(ec, true); };
+    host.resetEffectsConfig = [this] {
+        auto def = effects::defaultEffectsConfig();
+        def.masterEnabled = effects_.masterEnabled();
+        effects_.applyConfig(def, true);
+    };
+    host.effectsMetrics = [this] { return effects_.metrics(); };
+    host.effectsWeatherSummary = [this] { return effects_.weatherSummary(); };
+    host.clearEffectsDeposits = [this] { effects_.clearDeposits(); };
+    host.triggerEffectsCelebration = [this] { effects_.triggerCelebration(); };
+    host.retryEffectsGpu = [this] { effects_.retryAfterFault(); };
+
+    host.autostartEnabled = [] { return autostart::state() == autostart::State::On; };
+    host.setAutostart = [](bool on) {
+        if (autostart::state() == autostart::State::DisabledByUser && on) {
+            ShellExecuteW(nullptr, L"open", L"ms-settings:startupapps", nullptr, nullptr, SW_SHOWNORMAL);
+            return;
+        }
+        if (on) autostart::enable();
+        else autostart::disable();
+    };
+    host.openConfigFolder = [] {
+        ShellExecuteW(nullptr, L"open", log::directory().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    };
+    host.onClosed = [this] {
+        if (state_ == State::Idle) trimWorkingSet();
+    };
+    controlCenter_.show(GetModuleHandleW(nullptr), std::move(host), page);
 }
 
 void App::loadConfig() {
@@ -986,11 +1077,12 @@ LRESULT CALLBACK App::wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 void App::showTrayMenu(int x, int y) {
-    enum : UINT { kOpen = 1, kAutostart, kEdgePoc, kEdgeOff, kEdgeVerifiedOnly, kQuit, kSettings, kEffectsToggle, kEffectsSettings, kEdgeOnBase = 100 };
+    enum : UINT { kOpen = 1, kControlCenter, kAutostart, kEdgePoc, kEdgeOff, kEdgeVerifiedOnly, kQuit, kSettings, kEffectsToggle, kEffectsSettings, kEdgeOnBase = 100 };
     const autostart::State as = autostart::state();
     HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, kOpen, L"Open Mission Control");
+    AppendMenuW(menu, MF_STRING, kOpen, L"Open VeloraLumina");
     SetMenuDefaultItem(menu, kOpen, FALSE);
+    AppendMenuW(menu, MF_STRING, kControlCenter, L"Open Control Center...");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     if (as == autostart::State::DisabledByUser)
         AppendMenuW(menu, MF_STRING, kAutostart, L"Start with Windows (turned off in Settings › Startup apps)…");
@@ -1027,6 +1119,9 @@ void App::showTrayMenu(int x, int y) {
     case kOpen:
         if (state_ == State::Idle || state_ == State::Closing) open();
         break;
+    case kControlCenter:
+        openControlCenter(ui::ControlCenterPage::Home);
+        break;
     case kAutostart:
         // The user's own switch in Settings wins: we never overwrite it, we take them there instead.
         if (as == autostart::State::DisabledByUser) ShellExecuteW(nullptr, L"open", L"ms-settings:startupapps", nullptr, nullptr, SW_SHOWNORMAL);
@@ -1043,7 +1138,7 @@ void App::showTrayMenu(int x, int y) {
         effects_.setMasterEnabled(!effects_.masterEnabled());
         break;
     case kEffectsSettings:
-        effectsSettings_.show(GetModuleHandleW(nullptr), &effects_);
+        openControlCenter(ui::ControlCenterPage::Effects);
         break;
     case kEdgeOff: {
         userApps_.apps[edgeOverlays_.lastApp()].enabled = false;
@@ -1176,7 +1271,10 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         openSettings();
         return 0;
     case kMsgOpenEffectsSettings:
-        effectsSettings_.show(GetModuleHandleW(nullptr), &effects_);
+        openControlCenter(ui::ControlCenterPage::Effects);
+        return 0;
+    case kMsgOpenControlCenter:
+        openControlCenter(ui::ControlCenterPage::Home);
         return 0;
     case kMsgDesktopCommand:
         log::write("desktop command %llu", static_cast<unsigned long long>(wp));
@@ -1338,7 +1436,7 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         return TRUE;
     case WM_DESTROY:
         WTSUnRegisterSessionNotification(overlay_);
-        effectsSettings_.close();
+        controlCenter_.close();
         effects_.shutdown();
         hook_.stop();  // give Win+Tab back to Windows first
         tray_.remove();

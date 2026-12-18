@@ -1,0 +1,1774 @@
+#include "app/control_center_window.h"
+
+#include <commdlg.h>
+#include <dwmapi.h>
+#include <windowsx.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <map>
+
+#include "core/windows_build.h"
+#include "diagnostics/log.h"
+#include "rendering/effect_preview_draw.h"
+#include "rendering/frame_pacer.h"
+
+namespace mc {
+
+namespace {
+
+constexpr wchar_t kClass[] = L"VeloraLuminaControlCenter";
+
+#ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
+constexpr DWORD DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+#endif
+#ifndef DWMWA_WINDOW_CORNER_PREFERENCE
+constexpr DWORD DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+#endif
+#ifndef DWMWA_SYSTEMBACKDROP_TYPE
+constexpr DWORD DWMWA_SYSTEMBACKDROP_TYPE = 38;
+#endif
+constexpr DWORD kDwmBackdropMainWindow = 2;  // DWMSBT_MAINWINDOW (Mica)
+constexpr DWORD kDwmCornerRound = 2;         // DWMWCP_ROUND
+
+enum CtrlId {
+    ID_HOME_OPEN_OVERVIEW = 100,
+    ID_HOME_TOGGLE_TRAFFIC,
+    ID_HOME_TOGGLE_EFFECTS,
+    ID_HOME_GOTO_MC,
+    ID_HOME_GOTO_TRAFFIC,
+    ID_HOME_GOTO_EFFECTS,
+
+    ID_MC_TAKEOVER_WINTAB = 200,
+    ID_MC_WINKEY_ALONE,
+    ID_MC_CARD_TRAFFIC,
+    ID_MC_MOVE_DESKTOPS,
+    ID_MC_BLUR_ENABLED,
+    ID_MC_FEEL_SNAPPY,
+    ID_MC_FEEL_BALANCED,
+    ID_MC_FEEL_MAC,
+    ID_MC_SLD_DIM,
+    ID_MC_SLD_BLUR,
+    ID_MC_SLD_HOVER,
+
+    ID_TL_ENABLE = 300,
+    ID_TL_MODE_ALL,
+    ID_TL_MODE_VERIFIED,
+    ID_TL_MODE_LISTED,
+    ID_TL_ADD_APP,
+    ID_TL_REFRESH,
+    ID_TL_RESET_RULES,
+    ID_TL_SUBTAB_DETECTED,
+    ID_TL_SUBTAB_CUSTOM,
+    ID_TL_SUBTAB_EXCLUDED,
+    ID_TL_APP_TOGGLE,
+
+    ID_FX_MASTER = 400,
+    ID_FX_CLEAR_DEP,
+    ID_FX_CELEBRATE,
+    ID_FX_RETRY_GPU,
+    ID_FX_RESET,
+    ID_FX_SUBTAB_CATALOG,
+    ID_FX_SUBTAB_PARAMS,
+    ID_FX_SUBTAB_AUTO,
+    ID_FX_SUBTAB_PERF,
+    ID_FX_CAT_BASE = 420,  // 420..427 (All + 7 categories)
+    ID_FX_CARD = 440,
+    ID_FX_PARAM_ENABLE = 450,
+    ID_FX_SLD_DENSITY,
+    ID_FX_SLD_SIZE,
+    ID_FX_SLD_SPEED,
+    ID_FX_SLD_OPACITY,
+    ID_FX_SLD_GLOW,
+    ID_FX_SLD_WIND,
+    ID_FX_SLD_WINDDIR,
+    ID_FX_SLD_GRAVITY,
+    ID_FX_SLD_DEPTH,
+    ID_FX_SLD_MELT,
+    ID_FX_SLD_RATIO,
+    ID_FX_SLD_CURSTR,
+    ID_FX_CHK_COLLISION,
+    ID_FX_CHK_ACCUM,
+    ID_FX_CHK_TASKBAR,
+    ID_FX_CHK_CURSOR,
+    ID_FX_CHK_FLASH,
+    ID_FX_AUTO_ENABLE,
+    ID_FX_AUTO_OVERRIDE,
+    ID_FX_WEATHER_ENABLE,
+    ID_FX_RULE_TOGGLE,
+    ID_FX_QUAL_AUTO,
+    ID_FX_QUAL_LOW,
+    ID_FX_QUAL_BALANCED,
+    ID_FX_QUAL_HIGH,
+    ID_FX_FPS_30,
+    ID_FX_FPS_60,
+    ID_FX_FPS_120,
+    ID_FX_SCOPE_ALL,
+    ID_FX_SCOPE_PRIMARY,
+    ID_FX_PAUSE_FS,
+    ID_FX_PAUSE_BATT,
+    ID_FX_REDUCE_MOTION,
+    ID_FX_QUIET_MODE,
+    ID_FX_ALLOW_POC,
+
+    ID_SYS_AUTOSTART = 500,
+    ID_SYS_OPEN_FOLDER,
+    ID_SYS_RESET_MC,
+};
+
+D2D1_COLOR_F toColor(const ui::ColorRGBA& c) { return D2D1::ColorF(c.r, c.g, c.b, c.a); }
+D2D1_RECT_F toRect(const Rect& r) { return D2D1::RectF(float(r.x), float(r.y), float(r.right()), float(r.bottom())); }
+D2D1_ROUNDED_RECT rounded(const Rect& r, double rad) { return D2D1::RoundedRect(toRect(r), float(rad), float(rad)); }
+
+std::wstring toWide(std::string_view s) {
+    if (s.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
+    std::wstring w(std::size_t(std::max(0, n)), L'\0');
+    if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), n);
+    return w;
+}
+
+bool readWindowsDarkTheme() {
+    DWORD val = 0;
+    DWORD sz = sizeof val;
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                     L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &val, &sz) == ERROR_SUCCESS) {
+        return val == 0;
+    }
+    return true;
+}
+
+const wchar_t* pageLabel(ui::ControlCenterPage p) {
+    switch (p) {
+    case ui::ControlCenterPage::Home: return L"Home";
+    case ui::ControlCenterPage::MissionControl: return L"Mission Control";
+    case ui::ControlCenterPage::TrafficLights: return L"Traffic Lights";
+    case ui::ControlCenterPage::Effects: return L"Velora Effects";
+    case ui::ControlCenterPage::System: return L"System & About";
+    default: return L"";
+    }
+}
+
+const wchar_t* pageSubtitle(ui::ControlCenterPage p) {
+    switch (p) {
+    case ui::ControlCenterPage::Home: return L"Quick controls and shortcuts for your desktop.";
+    case ui::ControlCenterPage::MissionControl: return L"Window overview behavior, animation feel, and backdrop.";
+    case ui::ControlCenterPage::TrafficLights: return L"macOS-style window buttons and hover tiling menu.";
+    case ui::ControlCenterPage::Effects: return L"Visual gallery, live tuning, dynamic rules, and GPU performance.";
+    case ui::ControlCenterPage::System: return L"Startup, configuration files, and open-source info.";
+    default: return L"";
+    }
+}
+
+std::wstring fmtPct(double v01) {
+    wchar_t buf[32];
+    swprintf_s(buf, L"%d%%", int(std::lround(std::clamp(v01, 0.0, 1.0) * 100.0)));
+    return buf;
+}
+
+std::wstring fmtSignedPct(double v) {
+    wchar_t buf[32];
+    swprintf_s(buf, L"%+d%%", int(std::lround(std::clamp(v, -1.0, 1.0) * 100.0)));
+    return buf;
+}
+
+std::wstring fmtScale(double s) {
+    wchar_t buf[32];
+    swprintf_s(buf, L"%.2fx", s);
+    return buf;
+}
+
+std::wstring fmtDip(double d) {
+    wchar_t buf[32];
+    swprintf_s(buf, L"%d px", int(std::lround(d)));
+    return buf;
+}
+
+std::wstring appVersionW() {
+    const std::string_view v = MC_VERSION;
+    return std::wstring(v.begin(), v.end());
+}
+
+std::vector<effects::EffectLayerConfig>& layerVecFor(effects::EffectsConfig& cfg, effects::EffectId id) {
+    const auto cat = effects::descriptorOf(id).category;
+    if (cat == effects::EffectCategory::WindowMotion) return cfg.motionLayers;
+    if (cat == effects::EffectCategory::Cursor) return cfg.cursorLayers;
+    return cfg.layers;
+}
+
+const std::vector<effects::EffectLayerConfig>& layerVecFor(const effects::EffectsConfig& cfg, effects::EffectId id) {
+    const auto cat = effects::descriptorOf(id).category;
+    if (cat == effects::EffectCategory::WindowMotion) return cfg.motionLayers;
+    if (cat == effects::EffectCategory::Cursor) return cfg.cursorLayers;
+    return cfg.layers;
+}
+
+const effects::EffectLayerConfig* findEffectLayer(const effects::EffectsConfig& cfg, effects::EffectId id) {
+    for (const auto& l : layerVecFor(cfg, id))
+        if (l.effectId == id) return &l;
+    return nullptr;
+}
+
+effects::EffectLayerConfig& ensureEffectLayer(effects::EffectsConfig& cfg, effects::EffectId id) {
+    auto& vec = layerVecFor(cfg, id);
+    for (auto& l : vec)
+        if (l.effectId == id) return l;
+    if (vec.size() >= effects::kMaxPresetLayers) vec.erase(vec.begin());
+    vec.push_back({id, true, effects::descriptorOf(id).defaults});
+    return vec.back();
+}
+
+bool isEffectActive(const effects::EffectsConfig& cfg, effects::EffectId id) {
+    const auto* l = findEffectLayer(cfg, id);
+    return l && l->enabled;
+}
+
+std::wstring effectsStatusBadge(const effects::EffectsConfig& ec, const effects::RuntimeMetrics& m, bool& okOut) {
+    okOut = false;
+    if (!ec.masterEnabled) return L"Off";
+    if (m.state == effects::LifecycleState::Faulted) return L"Faulted";
+    if (m.suppressionMask != effects::SuppressNone) return L"Paused";
+    okOut = true;
+    return L"Active";
+}
+
+std::wstring friendlyExeName(const std::wstring& exe) {
+    std::wstring n = exe;
+    if (n.size() > 4 && _wcsicmp(n.c_str() + n.size() - 4, L".exe") == 0) n.resize(n.size() - 4);
+    if (!n.empty() && n[0] >= L'a' && n[0] <= L'z') n[0] = wchar_t(n[0] - L'a' + L'A');
+    return n;
+}
+
+bool trafficCoversByDefault(CoverMode mode, const std::wstring&, const AppInfo* info) {
+    if (mode == CoverMode::ListedApps) return false;
+    if (!info || !info->known) return mode == CoverMode::AllCompatible;
+    if (info->verdict == Verdict::Supported)
+        return mode == CoverMode::AllCompatible || info->source == StripSource::Verified;
+    if (mode == CoverMode::AllCompatible && info->verdict == Verdict::Partial) return true;
+    return false;
+}
+
+bool trafficEffectiveOn(const RegistryData& user, const std::wstring& exe, const AppInfo* info) {
+    if (auto it = user.apps.find(exe); it != user.apps.end() && it->second.enabled) return *it->second.enabled;
+    return trafficCoversByDefault(user.mode, exe, info);
+}
+
+std::wstring trafficRowSubtitle(const RegistryData& user, const std::wstring& exe, const AppInfo* info) {
+    std::wstring out = exe;
+    auto it = user.apps.find(exe);
+    const bool hasOverride = (it != user.apps.end() && it->second.enabled);
+    if (info && info->windows > 0) {
+        wchar_t buf[48];
+        swprintf_s(buf, L"  •  Active (%d %s)", info->windows, info->windows == 1 ? L"window" : L"windows");
+        out += buf;
+    } else if (hasOverride && !*it->second.enabled) {
+        out += L"  •  Excluded by you";
+    } else if (hasOverride && *it->second.enabled) {
+        out += L"  •  Enabled by you";
+    } else if (info && info->known) {
+        if (info->verdict == Verdict::Supported && info->source == StripSource::Verified) out += L"  •  Verified profile";
+        else if (info->verdict == Verdict::Supported) out += L"  •  Supported";
+        else if (info->verdict == Verdict::Partial) out += L"  •  Compatible (partial)";
+        else if (info->verdict == Verdict::Excluded) out += L"  •  Excluded";
+        else out += L"  •  Unsupported";
+    } else {
+        out += L"  •  Not seen yet";
+    }
+    return out;
+}
+
+}  // namespace
+
+double ControlCenterWindow::nowSec() const {
+    LARGE_INTEGER c{};
+    QueryPerformanceCounter(&c);
+    return freq_.QuadPart > 0 ? double(c.QuadPart) / double(freq_.QuadPart) : 0.0;
+}
+
+bool ControlCenterWindow::reducedMotion() const {
+    BOOL anim = TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &anim, 0);
+    return anim == FALSE;
+}
+
+void ControlCenterWindow::show(HINSTANCE inst, ControlCenterHost host, ui::ControlCenterPage initialPage) {
+    inst_ = inst;
+    host_ = std::move(host);
+    QueryPerformanceFrequency(&freq_);
+
+    if (hwnd_) {
+        if (IsIconic(hwnd_)) ShowWindow(hwnd_, SW_RESTORE);
+        SetForegroundWindow(hwnd_);
+        selectPage(initialPage);
+        return;
+    }
+
+    page_ = initialPage;
+    scrollY_ = 0.0;
+    hoverNav_ = -1;
+    hoverCtrl_ = -1;
+    hoverAux_ = false;
+    dragSliderId_ = 0;
+
+    WNDCLASSEXW wc{sizeof wc};
+    wc.lpfnWndProc = &ControlCenterWindow::wndProc;
+    wc.hInstance = inst;
+    wc.lpszClassName = kClass;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
+    RegisterClassExW(&wc);
+
+    const UINT sysDpi = GetDpiForSystem();
+    const int initW = MulDiv(1040, int(sysDpi), 96);
+    const int initH = MulDiv(700, int(sysDpi), 96);
+    hwnd_ = CreateWindowExW(0, kClass, L"VeloraLumina Control Center", WS_OVERLAPPEDWINDOW,
+                            CW_USEDEFAULT, CW_USEDEFAULT, initW, initH, nullptr, nullptr, inst, this);
+    if (!hwnd_) {
+        log::lastError("CreateWindow(ControlCenter)");
+        return;
+    }
+    ShowWindow(hwnd_, SW_SHOWNORMAL);
+    SetForegroundWindow(hwnd_);
+}
+
+void ControlCenterWindow::close() {
+    if (hwnd_) DestroyWindow(hwnd_);
+}
+
+LRESULT CALLBACK ControlCenterWindow::wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    ControlCenterWindow* self = nullptr;
+    if (msg == WM_NCCREATE) {
+        self = static_cast<ControlCenterWindow*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
+        SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+        self->hwnd_ = h;
+    } else {
+        self = reinterpret_cast<ControlCenterWindow*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    }
+    return self ? self->onMessage(msg, wp, lp) : DefWindowProcW(h, msg, wp, lp);
+}
+
+void ControlCenterWindow::refreshThemeAndBackdrop() {
+    if (!hwnd_) return;
+    dark_ = readWindowsDarkTheme();
+    const BOOL darkFlag = dark_ ? TRUE : FALSE;
+    DwmSetWindowAttribute(hwnd_, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkFlag, sizeof darkFlag);
+
+    const DWORD corner = kDwmCornerRound;
+    DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof corner);
+
+    mica_ = false;
+    if (windowsBuild() >= 22621) {
+        const DWORD backdrop = kDwmBackdropMainWindow;
+        if (SUCCEEDED(DwmSetWindowAttribute(hwnd_, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof backdrop))) {
+            const MARGINS m{-1, -1, -1, -1};
+            if (SUCCEEDED(DwmExtendFrameIntoClientArea(hwnd_, &m))) mica_ = true;
+        }
+    }
+    theme_ = ui::makeThemePalette(dark_, mica_);
+}
+
+bool ControlCenterWindow::ensureD2D() {
+    if (!hwnd_ || width_ <= 0 || height_ <= 0) return false;
+    if (!d2dFactory_) {
+        if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), nullptr,
+                                     reinterpret_cast<void**>(d2dFactory_.GetAddressOf()))))
+            return false;
+    }
+    if (!dwrite_) {
+        if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                       reinterpret_cast<IUnknown**>(dwrite_.GetAddressOf()))))
+            return false;
+    }
+    if (!rt_) {
+        const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            96.f, 96.f);
+        const D2D1_HWND_RENDER_TARGET_PROPERTIES hwndProps = D2D1::HwndRenderTargetProperties(
+            hwnd_, D2D1::SizeU(UINT32(width_), UINT32(height_)), D2D1_PRESENT_OPTIONS_IMMEDIATELY);
+        if (FAILED(d2dFactory_->CreateHwndRenderTarget(props, hwndProps, &rt_))) return false;
+        rt_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        rt_->CreateSolidColorBrush(D2D1::ColorF(1.f, 1.f, 1.f, 1.f), &brush_);
+    }
+    if (!fmtBrand_) {
+        const float s = float(dpiScale());
+        auto mkFmt = [&](float dipSize, DWRITE_FONT_WEIGHT weight, DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING,
+                         bool wrap = false, DWRITE_PARAGRAPH_ALIGNMENT valign = DWRITE_PARAGRAPH_ALIGNMENT_CENTER) {
+            Microsoft::WRL::ComPtr<IDWriteTextFormat> f;
+            dwrite_->CreateTextFormat(L"Segoe UI Variable Text", nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
+                                      DWRITE_FONT_STRETCH_NORMAL, dipSize * s, L"en-us", &f);
+            if (!f) {
+                dwrite_->CreateTextFormat(L"Segoe UI", nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
+                                          DWRITE_FONT_STRETCH_NORMAL, dipSize * s, L"en-us", &f);
+            }
+            if (f) {
+                f->SetTextAlignment(align);
+                f->SetParagraphAlignment(valign);
+                f->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+                if (!wrap) {
+                    DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+                    Microsoft::WRL::ComPtr<IDWriteInlineObject> ellip;
+                    if (SUCCEEDED(dwrite_->CreateEllipsisTrimmingSign(f.Get(), &ellip)))
+                        f->SetTrimming(&trim, ellip.Get());
+                }
+            }
+            return f;
+        };
+        fmtBrand_ = mkFmt(17.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        fmtTitle_ = mkFmt(22.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        fmtHeading_ = mkFmt(14.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        fmtBody_ = mkFmt(13.5f, DWRITE_FONT_WEIGHT_REGULAR);
+        fmtSub_ = mkFmt(12.f, DWRITE_FONT_WEIGHT_REGULAR);
+        fmtSubWrap_ = mkFmt(11.5f, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_TEXT_ALIGNMENT_LEADING, true, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        fmtBadge_ = mkFmt(11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
+    }
+    return rt_ && brush_ && fmtBody_;
+}
+
+void ControlCenterWindow::discardD2D() {
+    brush_.Reset();
+    fmtBrand_.Reset();
+    fmtTitle_.Reset();
+    fmtHeading_.Reset();
+    fmtBody_.Reset();
+    fmtSub_.Reset();
+    fmtSubWrap_.Reset();
+    fmtBadge_.Reset();
+    rt_.Reset();
+    dwrite_.Reset();
+    d2dFactory_.Reset();
+}
+
+void ControlCenterWindow::scheduleAnim() {
+    if (!hwnd_ || animating_) return;
+    animating_ = true;
+    frame_pacer::request(hwnd_);
+}
+
+void ControlCenterWindow::selectPage(ui::ControlCenterPage p) {
+    page_ = p;
+    scrollY_ = 0.0;
+    hoverCtrl_ = -1;
+    hoverAux_ = false;
+    dragSliderId_ = 0;
+    rebuildScene();
+    const double targetY = shell_.navItems[std::size_t(page_)].y;
+    if (reducedMotion()) navIndicatorY_.jump(targetY);
+    else {
+        navIndicatorY_.springTo(targetY, nowSec(), {520.0, 0.92, 1.0, 0.0}, 0.5);
+        scheduleAnim();
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void ControlCenterWindow::rebuildScene() {
+    shell_ = ui::layoutControlCenterShell(width_, height_, dpiScale());
+    cards_.clear();
+    controls_.clear();
+    keycaps_.clear();
+    banners_.clear();
+
+    const double s = dpiScale();
+    auto px = [&](double dip) { return std::round(dip * s); };
+    const double colX = shell_.contentColumn.x;
+    const double colW = shell_.contentColumn.w;
+    const double pad = px(16.0);
+    const double gap = px(12.0);
+    double y = shell_.viewport.y + px(8.0) - scrollY_;
+
+    const AnimationConfig cfg = host_.config ? host_.config() : AnimationConfig{};
+    const bool trafficOn = host_.trafficRunning ? host_.trafficRunning() : false;
+    const effects::EffectsConfig ec = host_.effectsConfig ? host_.effectsConfig() : effects::defaultEffectsConfig();
+    const effects::RuntimeMetrics fxMetrics = host_.effectsMetrics ? host_.effectsMetrics() : effects::RuntimeMetrics{};
+
+    auto addToggleRow = [&](int id, double rx, double rw, double& ry, const std::wstring& title,
+                            const std::wstring& sub, bool checked, int extraIdx = -1, std::wstring extraKey = {}) {
+        const double rowH = sub.empty() ? px(40.0) : px(50.0);
+        const double swW = px(40.0), swH = px(22.0);
+        Control c;
+        c.id = id;
+        c.kind = ControlKind::Toggle;
+        c.rect = {rx, ry, rw, rowH};
+        c.hitRect = {rx + rw - swW, ry + std::round((rowH - swH) * 0.5), swW, swH};
+        c.title = title;
+        c.subtitle = sub;
+        c.checked = checked;
+        c.extraIndex = extraIdx;
+        c.extraKey = std::move(extraKey);
+        controls_.push_back(std::move(c));
+        ry += rowH + px(4.0);
+    };
+
+    auto addSliderRow = [&](int id, double rx, double rw, double& ry, const std::wstring& title,
+                            const std::wstring& valText, double normVal) {
+        const double rowH = px(44.0);
+        const double trkW = std::min(px(220.0), std::max(px(110.0), rw * 0.42));
+        const double trkH = px(24.0);
+        const double valW = px(54.0);
+        Control c;
+        c.id = id;
+        c.kind = ControlKind::Slider;
+        c.rect = {rx, ry, rw, rowH};
+        c.hitRect = {rx + rw - valW - trkW - px(8.0), ry + std::round((rowH - trkH) * 0.5), trkW, trkH};
+        c.title = title;
+        c.valueText = valText;
+        c.value = std::clamp(normVal, 0.0, 1.0);
+        controls_.push_back(std::move(c));
+        ry += rowH + px(4.0);
+    };
+
+    auto addButton = [&](int id, const Rect& r, const std::wstring& label, bool primary) {
+        Control c;
+        c.id = id;
+        c.kind = ControlKind::Button;
+        c.rect = r;
+        c.hitRect = r;
+        c.title = label;
+        c.primary = primary;
+        controls_.push_back(std::move(c));
+    };
+
+    auto addSegments = [&](double rx, double rw, double& ry, const std::vector<std::tuple<int, std::wstring, bool>>& items,
+                           double hDip = 32.0) {
+        const double h = px(hDip);
+        const double segGap = px(6.0);
+        const int n = int(items.size());
+        const double segW = n > 0 ? std::floor((rw - segGap * (n - 1)) / n) : rw;
+        for (int i = 0; i < n; ++i) {
+            const auto& [id, lbl, sel] = items[std::size_t(i)];
+            Control c;
+            c.id = id;
+            c.kind = ControlKind::Segment;
+            c.rect = {rx + i * (segW + segGap), ry, segW, h};
+            c.hitRect = c.rect;
+            c.title = lbl;
+            c.selected = sel;
+            controls_.push_back(std::move(c));
+        }
+        ry += h + px(8.0);
+    };
+
+    if (page_ == ui::ControlCenterPage::Home) {
+        {
+            const double cardTop = y;
+            double cy = y + px(44.0);
+            const double btnW = px(156.0), btnH = px(34.0);
+            addButton(ID_HOME_OPEN_OVERVIEW, {colX + pad, cy, btnW, btnH}, L"Open Mission Control", true);
+            addButton(ID_HOME_GOTO_MC, {colX + pad + btnW + px(10.0), cy, px(136.0), btnH}, L"Configure...", false);
+            cy += btnH + pad;
+            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Mission Control Overview", L"Active", true});
+            y = cy + gap;
+        }
+        {
+            const double cardTop = y;
+            double cy = y + px(42.0);
+            addToggleRow(ID_HOME_TOGGLE_TRAFFIC, colX + pad, colW - pad * 2, cy,
+                         L"Window Traffic Lights & Tiling",
+                         L"macOS-style close/minimize/tile buttons on app windows (opt-in)", trafficOn);
+            addToggleRow(ID_HOME_TOGGLE_EFFECTS, colX + pad, colW - pad * 2, cy,
+                         L"Velora Effects",
+                         L"Click-through GPU desktop atmosphere (0% idle cost when off)", ec.masterEnabled);
+            cy += px(4.0);
+            addButton(ID_HOME_GOTO_EFFECTS, {colX + pad, cy, px(190.0), px(32.0)}, L"Browse 45 Visual Effects...", false);
+            cy += px(32.0) + pad;
+            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Optional Modules", L"", false});
+            y = cy + gap;
+        }
+        {
+            const double cardTop = y;
+            double cy = y + px(42.0);
+            const std::pair<std::wstring, std::wstring> shortcuts[] = {
+                {L"Win + Tab  /  Ctrl + Alt + Space", L"Open or close Mission Control"},
+                {L"Space", L"Quick Look enlarged preview of hovered window"},
+                {L"Drag card -> Top strip", L"Move window to another virtual desktop"},
+                {L"Ctrl + Shift + Alt + Down", L"App Expose (windows of current app only)"},
+                {L"Scroll down / Esc", L"Close overview smoothly"}
+            };
+            for (const auto& [k, lbl] : shortcuts) {
+                const double rh = px(30.0);
+                keycaps_.push_back({{colX + pad, cy, colW - pad * 2, rh}, k, lbl});
+                cy += rh + px(4.0);
+            }
+            cy += px(8.0);
+            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Essential Shortcuts", L"", false});
+            y = cy + gap;
+        }
+    } else if (page_ == ui::ControlCenterPage::MissionControl) {
+        {
+            const double cardTop = y;
+            double cy = y + px(42.0);
+            addToggleRow(ID_MC_TAKEOVER_WINTAB, colX + pad, colW - pad * 2, cy,
+                         L"Take over Win + Tab",
+                         L"Open VeloraLumina instead of Windows Task View (reverts immediately on quit)", cfg.takeoverWinTab);
+            addToggleRow(ID_MC_WINKEY_ALONE, colX + pad, colW - pad * 2, cy,
+                         L"Single Win key opens overview",
+                         L"Tap Win alone for Mission Control (Start opens via click or Ctrl+Esc)", cfg.winKeyAlone);
+            addToggleRow(ID_MC_CARD_TRAFFIC, colX + pad, colW - pad * 2, cy,
+                         L"Show traffic lights on overview cards",
+                         L"Close, minimize, and zoom controls on hovered window cards", cfg.trafficLights);
+            addToggleRow(ID_MC_MOVE_DESKTOPS, colX + pad, colW - pad * 2, cy,
+                         L"Drag windows between virtual desktops",
+                         L"Allow dropping cards onto desktop tiles in the top strip", cfg.moveBetweenDesktops);
+            cy += px(6.0);
+            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Behavior & Integration", L"Auto-saved", true});
+            y = cy + gap;
+        }
+        {
+            const double cardTop = y;
+            double cy = y + px(44.0);
+            const ui::FeelPreset feel = ui::detectFeelPreset(cfg.entranceSpring, cfg.exitSpring);
+            addSegments(colX + pad, colW - pad * 2, cy, {
+                {ID_MC_FEEL_SNAPPY, L"Snappy", feel == ui::FeelPreset::Snappy},
+                {ID_MC_FEEL_BALANCED, L"Balanced", feel == ui::FeelPreset::Balanced},
+                {ID_MC_FEEL_MAC, L"macOS Smooth", feel == ui::FeelPreset::MacSmooth},
+            });
+            addToggleRow(ID_MC_BLUR_ENABLED, colX + pad, colW - pad * 2, cy,
+                         L"Wallpaper backdrop blur",
+                         L"Softly blur the desktop wallpaper behind overview cards", cfg.blurEnabled);
+            addSliderRow(ID_MC_SLD_DIM, colX + pad, colW - pad * 2, cy,
+                         L"Backdrop dim opacity", fmtPct(cfg.dimOpacity), cfg.dimOpacity);
+            addSliderRow(ID_MC_SLD_BLUR, colX + pad, colW - pad * 2, cy,
+                         L"Blur intensity", fmtPct(cfg.blurIntensity), cfg.blurIntensity);
+            addSliderRow(ID_MC_SLD_HOVER, colX + pad, colW - pad * 2, cy,
+                         L"Card hover zoom", fmtScale(cfg.hoverScale), (cfg.hoverScale - 1.0) / 0.12);
+            cy += px(6.0);
+            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Motion & Backdrop", L"", false});
+            y = cy + gap;
+        }
+    } else if (page_ == ui::ControlCenterPage::TrafficLights) {
+        const RegistryData emptyReg{};
+        const RegistryData& user = host_.trafficUser ? host_.trafficUser() : emptyReg;
+        const std::vector<AppInfo> detected = host_.trafficDetected ? host_.trafficDetected() : std::vector<AppInfo>{};
+
+        // Top master + mode + actions card
+        {
+            const double cardTop = y;
+            double cy = y + px(42.0);
+            addToggleRow(ID_TL_ENABLE, colX + pad, colW - pad * 2, cy,
+                         L"Enable Traffic Lights on application windows",
+                         L"macOS close/minimize/zoom buttons with 9-layout hover tiling menu", trafficOn);
+            addSegments(colX + pad, colW - pad * 2, cy, {
+                {ID_TL_MODE_ALL, L"All Compatible", user.mode == CoverMode::AllCompatible},
+                {ID_TL_MODE_VERIFIED, L"Verified Only", user.mode == CoverMode::VerifiedOnly},
+                {ID_TL_MODE_LISTED, L"Listed Apps", user.mode == CoverMode::ListedApps},
+            });
+
+            double bx = colX + pad;
+            const double bh = px(30.0);
+            addButton(ID_TL_ADD_APP, {bx, cy, px(136.0), bh},
+                      tlSubTab_ == 2 ? L"Exclude App (.exe)..." : L"Add App (.exe)...", false);
+            bx += px(144.0);
+            addButton(ID_TL_REFRESH, {bx, cy, px(90.0), bh}, L"Refresh", false);
+            bx += px(98.0);
+            addButton(ID_TL_RESET_RULES, {bx, cy, px(124.0), bh}, L"Reset All Rules", false);
+            cy += bh + px(12.0);
+
+            int customCount = 0, exclCount = 0;
+            for (const auto& [exe, st] : user.apps) {
+                if (st.enabled && *st.enabled) ++customCount;
+                else if (st.enabled && !*st.enabled) ++exclCount;
+            }
+            wchar_t lblDet[48], lblCus[48], lblExc[48];
+            swprintf_s(lblDet, L"Detected (%zu)", detected.size());
+            swprintf_s(lblCus, L"Custom (%d)", customCount);
+            swprintf_s(lblExc, L"Excluded (%d)", exclCount);
+            addSegments(colX + pad, colW - pad * 2, cy, {
+                {ID_TL_SUBTAB_DETECTED, lblDet, tlSubTab_ == 0},
+                {ID_TL_SUBTAB_CUSTOM, lblCus, tlSubTab_ == 1},
+                {ID_TL_SUBTAB_EXCLUDED, lblExc, tlSubTab_ == 2},
+            }, 30.0);
+            cy += px(4.0);
+            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Traffic Lights & Window Tiling",
+                              trafficOn ? L"Running" : L"Off", trafficOn});
+            y = cy + gap;
+        }
+
+        // Application list card
+        {
+            std::map<std::wstring, const AppInfo*> byExe;
+            for (const auto& a : detected) byExe[a.exe] = &a;
+
+            std::vector<std::pair<std::wstring, const AppInfo*>> rows;
+            if (tlSubTab_ == 0) {
+                for (const auto& a : detected) rows.emplace_back(a.exe, &a);
+                for (const auto& [exe, st] : user.apps)
+                    if (!byExe.count(exe)) rows.emplace_back(exe, nullptr);
+            } else if (tlSubTab_ == 1) {
+                for (const auto& [exe, st] : user.apps)
+                    if (st.enabled && *st.enabled) rows.emplace_back(exe, byExe.count(exe) ? byExe[exe] : nullptr);
+            } else {
+                for (const auto& [exe, st] : user.apps)
+                    if (st.enabled && !*st.enabled) rows.emplace_back(exe, byExe.count(exe) ? byExe[exe] : nullptr);
+            }
+            std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+
+            const double cardTop = y;
+            double cy = y + px(42.0);
+            if (rows.empty()) {
+                const std::wstring msg = tlSubTab_ == 0
+                    ? (trafficOn ? L"Open or focus any app window to detect it automatically."
+                                 : L"Enable Traffic Lights above to start detecting compatible windows.")
+                    : (tlSubTab_ == 1 ? L"No custom-enabled apps yet. Use Add App (.exe)... or toggle any detected app."
+                                      : L"No excluded apps. Toggle off any detected app or use Exclude App (.exe)...");
+                keycaps_.push_back({{colX + pad, cy, colW - pad * 2, px(30.0)}, L"Empty", msg});
+                cy += px(38.0);
+            } else {
+                for (const auto& [exe, info] : rows) {
+                    const bool on = trafficEffectiveOn(user, exe, info);
+                    addToggleRow(ID_TL_APP_TOGGLE, colX + pad, colW - pad * 2, cy,
+                                 friendlyExeName(exe), trafficRowSubtitle(user, exe, info), on, -1, exe);
+                }
+                cy += px(6.0);
+            }
+            const wchar_t* heading = tlSubTab_ == 0 ? L"Applications" : (tlSubTab_ == 1 ? L"Custom Enabled Applications" : L"Excluded Applications");
+            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, heading, L"Live", true});
+            y = cy + gap;
+        }
+    } else if (page_ == ui::ControlCenterPage::Effects) {
+        // Top master control + sub-tabs card
+        {
+            bool badgeOk = false;
+            const std::wstring badge = effectsStatusBadge(ec, fxMetrics, badgeOk);
+            const double cardTop = y;
+            double cy = y + px(40.0);
+            addToggleRow(ID_FX_MASTER, colX + pad, colW - pad * 2, cy,
+                         L"Enable Velora Effects (Master Switch)",
+                         L"Click-through D3D11/D2D overlays; automatically pauses during Mission Control", ec.masterEnabled);
+
+            // Quick utility action row
+            double bx = colX + pad;
+            const double bh = px(30.0);
+            addButton(ID_FX_CLEAR_DEP, {bx, cy, px(120.0), bh}, L"Clear Deposits", false);
+            bx += px(128.0);
+            addButton(ID_FX_CELEBRATE, {bx, cy, px(142.0), bh}, L"Trigger Celebration", false);
+            bx += px(150.0);
+            addButton(ID_FX_RESET, {bx, cy, px(116.0), bh}, L"Reset Defaults", false);
+            if (fxMetrics.state == effects::LifecycleState::Faulted) {
+                bx += px(124.0);
+                addButton(ID_FX_RETRY_GPU, {bx, cy, px(96.0), bh}, L"Retry GPU", true);
+            }
+            cy += bh + px(12.0);
+
+            addSegments(colX + pad, colW - pad * 2, cy, {
+                {ID_FX_SUBTAB_CATALOG, L"Catalog (45)", fxSubTab_ == 0},
+                {ID_FX_SUBTAB_PARAMS, L"Parameters", fxSubTab_ == 1},
+                {ID_FX_SUBTAB_AUTO, L"Automation", fxSubTab_ == 2},
+                {ID_FX_SUBTAB_PERF, L"Performance", fxSubTab_ == 3},
+            }, 32.0);
+            cy += px(4.0);
+            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Velora Effects Engine", badge, badgeOk});
+            y = cy + gap;
+        }
+
+        if (fxSubTab_ == 0) {
+            // Category filter chips
+            double cy = y;
+            addSegments(colX, colW, cy, {
+                {ID_FX_CAT_BASE + 0, L"All", fxCatFilter_ == 0},
+                {ID_FX_CAT_BASE + 1, L"Seasonal", fxCatFilter_ == 1},
+                {ID_FX_CAT_BASE + 2, L"Weather", fxCatFilter_ == 2},
+                {ID_FX_CAT_BASE + 3, L"Ambient", fxCatFilter_ == 3},
+            }, 28.0);
+            addSegments(colX, colW, cy, {
+                {ID_FX_CAT_BASE + 4, L"Living", fxCatFilter_ == 4},
+                {ID_FX_CAT_BASE + 5, L"Festive", fxCatFilter_ == 5},
+                {ID_FX_CAT_BASE + 6, L"Motion", fxCatFilter_ == 6},
+                {ID_FX_CAT_BASE + 7, L"Cursor", fxCatFilter_ == 7},
+            }, 28.0);
+            y = cy + px(4.0);
+
+            // Visual Effect Card Grid (2 or 3 columns depending on column width)
+            const int cols = colW >= px(640.0) ? 3 : 2;
+            const double cardGap = px(12.0);
+            const double cardW = std::floor((colW - cardGap * (cols - 1)) / cols);
+            const double cardH = px(188.0);
+            const double tuneW = px(56.0), tuneH = px(24.0);
+
+            int idx = 0;
+            for (const auto& desc : effects::effectCatalog()) {
+                if (fxCatFilter_ > 0 && int(desc.category) + 1 != fxCatFilter_) continue;
+                const int col = idx % cols;
+                const int row = idx / cols;
+                const double cx = colX + col * (cardW + cardGap);
+                const double rtop = y + row * (cardH + cardGap);
+
+                Control c;
+                c.id = ID_FX_CARD;
+                c.kind = ControlKind::EffectCard;
+                c.rect = {cx, rtop, cardW, cardH};
+                c.hitRect = c.rect;
+                c.auxHitRect = {cx + cardW - px(10.0) - tuneW, rtop + cardH - px(10.0) - tuneH, tuneW, tuneH};
+                c.effectId = desc.id;
+                c.title = toWide(desc.displayName);
+                c.subtitle = toWide(desc.description);
+                c.badgeText = toWide(desc.code);
+                c.checked = isEffectActive(ec, desc.id);
+                c.selected = (desc.id == fxSelected_);
+                controls_.push_back(std::move(c));
+                ++idx;
+            }
+            const int rows = (idx + cols - 1) / cols;
+            y += rows * (cardH + cardGap);
+        } else if (fxSubTab_ == 1) {
+            // Parameters for selected effect
+            const auto& desc = effects::descriptorOf(fxSelected_);
+            const auto* existing = findEffectLayer(ec, fxSelected_);
+            const effects::EffectParams p = existing ? existing->params : desc.defaults;
+            const bool on = existing && existing->enabled;
+
+            // Preview banner card
+            {
+                const double cardTop = y;
+                const double artW = px(176.0), artH = px(102.0);
+                const double bx = colX + pad, by = y + px(14.0);
+                PreviewBanner b;
+                b.artRect = {bx, by, artW, artH};
+                b.titleRect = {bx + artW + px(16.0), by + px(2.0), std::max(0.0, colW - pad * 2 - artW - px(16.0)), px(24.0)};
+                b.descRect = {bx + artW + px(16.0), by + px(30.0), b.titleRect.w, px(44.0)};
+                b.effectId = fxSelected_;
+                b.active = on;
+                b.title = toWide(desc.code) + L" — " + toWide(desc.displayName);
+                b.desc = toWide(desc.description);
+                banners_.push_back(std::move(b));
+
+                addButton(ID_FX_PARAM_ENABLE, {bx + artW + px(16.0), by + artH - px(28.0), px(138.0), px(28.0)},
+                          on ? L"Active (Click to Off)" : L"Enable Effect", on);
+                cards_.push_back({{colX, cardTop, colW, artH + px(28.0)}, L"", L"", false});
+                y = cardTop + artH + px(28.0) + gap;
+            }
+
+            // Sliders card
+            {
+                const double cardTop = y;
+                double cy = y + px(42.0);
+                addSliderRow(ID_FX_SLD_DENSITY, colX + pad, colW - pad * 2, cy, L"Density", fmtPct(p.density), p.density);
+                addSliderRow(ID_FX_SLD_SIZE, colX + pad, colW - pad * 2, cy, L"Particle Size", fmtScale(p.size), (p.size - 0.1) / 1.9);
+                addSliderRow(ID_FX_SLD_SPEED, colX + pad, colW - pad * 2, cy, L"Movement Speed", fmtScale(p.speed), (p.speed - 0.1) / 1.9);
+                addSliderRow(ID_FX_SLD_OPACITY, colX + pad, colW - pad * 2, cy, L"Opacity", fmtPct(p.opacity), (p.opacity - 0.05) / 0.95);
+                addSliderRow(ID_FX_SLD_GLOW, colX + pad, colW - pad * 2, cy, L"Brightness / Glow", fmtPct(p.glow), p.glow);
+                addSliderRow(ID_FX_SLD_WIND, colX + pad, colW - pad * 2, cy, L"Wind Strength", fmtPct(p.windStrength), p.windStrength);
+                addSliderRow(ID_FX_SLD_WINDDIR, colX + pad, colW - pad * 2, cy, L"Wind Direction", fmtSignedPct(p.windDirection), (p.windDirection + 1.0) * 0.5);
+                addSliderRow(ID_FX_SLD_GRAVITY, colX + pad, colW - pad * 2, cy, L"Gravity", fmtScale(p.gravity), p.gravity / 2.0);
+                addSliderRow(ID_FX_SLD_DEPTH, colX + pad, colW - pad * 2, cy, L"Accumulation Depth", fmtDip(p.maxDepthDip), (p.maxDepthDip - 2.0) / 30.0);
+                addSliderRow(ID_FX_SLD_MELT, colX + pad, colW - pad * 2, cy, L"Melt / Fade Rate", fmtPct(p.meltRate), p.meltRate);
+                addSliderRow(ID_FX_SLD_RATIO, colX + pad, colW - pad * 2, cy, L"Blossom / Petal Mix", fmtPct(p.petalRatio), p.petalRatio);
+                addSliderRow(ID_FX_SLD_CURSTR, colX + pad, colW - pad * 2, cy, L"Cursor Field Strength", fmtSignedPct(p.cursorStrength), (p.cursorStrength + 1.0) * 0.5);
+                cy += px(6.0);
+                cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Visual & Physics Parameters", L"Live", true});
+                y = cy + gap;
+            }
+
+            // Interaction toggles card
+            {
+                const double cardTop = y;
+                double cy = y + px(42.0);
+                addToggleRow(ID_FX_CHK_COLLISION, colX + pad, colW - pad * 2, cy, L"Window Edge Collision",
+                             L"Particles land and slide along visible window tops", p.collision);
+                addToggleRow(ID_FX_CHK_ACCUM, colX + pad, colW - pad * 2, cy, L"Surface Accumulation",
+                             L"Snowbanks and petals build up naturally on ledges", p.accumulation);
+                addToggleRow(ID_FX_CHK_TASKBAR, colX + pad, colW - pad * 2, cy, L"Taskbar Accumulation",
+                             L"Allow deposits along the top edge of the Windows taskbar", p.taskbarAccumulation);
+                addToggleRow(ID_FX_CHK_CURSOR, colX + pad, colW - pad * 2, cy, L"Cursor Interaction",
+                             L"Cursor movement gently pushes or attracts nearby particles", p.cursorInteraction);
+                if (desc.caps & effects::CapFlashesOptIn) {
+                    addToggleRow(ID_FX_CHK_FLASH, colX + pad, colW - pad * 2, cy, L"Thunderstorm Muted Glow (Opt-in)",
+                                 L"Off by default; automatically disabled under Reduce Motion", p.flashOptIn);
+                }
+                cy += px(6.0);
+                cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Interaction & Surfaces", L"", false});
+                y = cy + gap;
+            }
+        } else if (fxSubTab_ == 2) {
+            // Automation (Dynamic Effects)
+            const std::wstring wSum = host_.effectsWeatherSummary ? toWide(host_.effectsWeatherSummary()) : L"Offline";
+            {
+                const double cardTop = y;
+                double cy = y + px(42.0);
+                addToggleRow(ID_FX_AUTO_ENABLE, colX + pad, colW - pad * 2, cy,
+                             L"Enable Dynamic Effects Automation",
+                             L"Automatically switch atmosphere by local calendar, Lunar New Year, time of day, or opt-in weather", ec.automationEnabled);
+                addToggleRow(ID_FX_AUTO_OVERRIDE, colX + pad, colW - pad * 2, cy,
+                             L"Manual Override",
+                             L"Pause automatic rule switching while you test manual effects", ec.manualOverride);
+                addToggleRow(ID_FX_WEATHER_ENABLE, colX + pad, colW - pad * 2, cy,
+                             L"Opt-in Live Weather",
+                             wSum, ec.weather.enabled);
+                cy += px(6.0);
+                cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Automation Engine",
+                                  ec.automationEnabled ? L"Enabled" : L"Off", ec.automationEnabled});
+                y = cy + gap;
+            }
+            {
+                const double cardTop = y;
+                double cy = y + px(42.0);
+                for (int i = 0; i < int(ec.rules.size()); ++i) {
+                    const auto& rule = ec.rules[std::size_t(i)];
+                    const auto& eff = effects::descriptorOf(rule.actionEffect);
+                    const std::wstring sub = L"Triggers " + toWide(eff.code) + L" " + toWide(eff.displayName);
+                    addToggleRow(ID_FX_RULE_TOGGLE, colX + pad, colW - pad * 2, cy, toWide(rule.name), sub, rule.enabled, i);
+                }
+                cy += px(6.0);
+                cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Calendar & Time Rules", L"", false});
+                y = cy + gap;
+            }
+        } else {
+            // Performance & Scope
+            {
+                const double cardTop = y;
+                double cy = y + px(44.0);
+                addSegments(colX + pad, colW - pad * 2, cy, {
+                    {ID_FX_QUAL_AUTO, L"Quality: Auto", ec.quality == effects::QualityLevel::Auto},
+                    {ID_FX_QUAL_LOW, L"Low", ec.quality == effects::QualityLevel::Low},
+                    {ID_FX_QUAL_BALANCED, L"Balanced", ec.quality == effects::QualityLevel::Balanced},
+                    {ID_FX_QUAL_HIGH, L"High", ec.quality == effects::QualityLevel::High},
+                });
+                addSegments(colX + pad, colW - pad * 2, cy, {
+                    {ID_FX_FPS_30, L"30 FPS Cap", ec.fpsLimit == 30},
+                    {ID_FX_FPS_60, L"60 FPS Cap", ec.fpsLimit == 60},
+                    {ID_FX_FPS_120, L"120 FPS Cap", ec.fpsLimit == 120},
+                });
+                addSegments(colX + pad, colW - pad * 2, cy, {
+                    {ID_FX_SCOPE_ALL, L"All Monitors", ec.monitorScope == effects::MonitorScope::All},
+                    {ID_FX_SCOPE_PRIMARY, L"Primary Monitor Only", ec.monitorScope == effects::MonitorScope::PrimaryOnly},
+                });
+                addToggleRow(ID_FX_PAUSE_FS, colX + pad, colW - pad * 2, cy,
+                             L"Pause in Fullscreen Apps & Games",
+                             L"Automatically suspends rendering when a fullscreen window is active", ec.pauseOnFullscreen);
+                addToggleRow(ID_FX_PAUSE_BATT, colX + pad, colW - pad * 2, cy,
+                             L"Pause on Battery Saver",
+                             L"Saves laptop battery whenever Windows Battery Saver is enabled", ec.pauseOnBatterySaver);
+                addToggleRow(ID_FX_REDUCE_MOTION, colX + pad, colW - pad * 2, cy,
+                             L"Respect Windows Reduce Motion",
+                             L"Calms particle motion and disables flashes when OS animations are off", ec.respectReduceMotion);
+                addToggleRow(ID_FX_QUIET_MODE, colX + pad, colW - pad * 2, cy,
+                             L"Quiet Mode",
+                             L"Temporarily silences all desktop effects without clearing your selection", ec.quietMode);
+                addToggleRow(ID_FX_ALLOW_POC, colX + pad, colW - pad * 2, cy,
+                             L"Enable Geometry-Only POC Effects (E38-E41)",
+                             L"Opt-in experimental window-motion proxies", ec.allowPocEffects);
+                cy += px(6.0);
+                cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Performance, Power & Scope", L"", false});
+                y = cy + gap;
+            }
+            {
+                const double cardTop = y;
+                double cy = y + px(42.0);
+                wchar_t buf[128];
+                swprintf_s(buf, L"%d particles  •  %d deposits  •  %d entities",
+                           fxMetrics.activeParticles, fxMetrics.activeDeposits, fxMetrics.activeEntities);
+                keycaps_.push_back({{colX + pad, cy, colW - pad * 2, px(28.0)}, L"Active Pool", buf});
+                cy += px(32.0);
+                swprintf_s(buf, L"%.1f FPS  •  Sim %.2f ms  •  Render %.2f ms",
+                           fxMetrics.measuredFps, fxMetrics.lastSimMs, fxMetrics.lastRenderMs);
+                keycaps_.push_back({{colX + pad, cy, colW - pad * 2, px(28.0)}, L"Frame Budget", buf});
+                cy += px(36.0);
+                cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Live Telemetry", L"Bounded", true});
+                y = cy + gap;
+            }
+        }
+    } else if (page_ == ui::ControlCenterPage::System) {
+        const bool autostart = host_.autostartEnabled ? host_.autostartEnabled() : false;
+        {
+            const double cardTop = y;
+            double cy = y + px(42.0);
+            addToggleRow(ID_SYS_AUTOSTART, colX + pad, colW - pad * 2, cy,
+                         L"Start VeloraLumina with Windows",
+                         L"Adds a per-user Run entry only; never modifies system policies or Explorer", autostart);
+            cy += px(6.0);
+            addButton(ID_SYS_OPEN_FOLDER, {colX + pad, cy, px(190.0), px(34.0)}, L"Open Config & Logs Folder", false);
+            addButton(ID_SYS_RESET_MC, {colX + pad + px(202.0), cy, px(190.0), px(34.0)}, L"Reset Mission Control Defaults", false);
+            cy += px(34.0) + pad;
+            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"Startup & Configuration", L"", false});
+            y = cy + gap;
+        }
+        {
+            const double cardTop = y;
+            double cy = y + px(42.0);
+            keycaps_.push_back({{colX + pad, cy, colW - pad * 2, px(28.0)}, L"Version", L"VeloraLumina " + appVersionW() + L" (MIT License)"});
+            cy += px(32.0);
+            keycaps_.push_back({{colX + pad, cy, colW - pad * 2, px(28.0)}, L"Stack", L"C++20 / Win32 / Direct2D / DirectComposition (No WebView)"});
+            cy += px(32.0);
+            keycaps_.push_back({{colX + pad, cy, colW - pad * 2, px(28.0)}, L"Memory", L"Control Center releases all GPU & UI resources on close"});
+            cy += px(36.0);
+            cards_.push_back({{colX, cardTop, colW, cy - cardTop}, L"About VeloraLumina", L"Open Source", true});
+            y = cy + gap;
+        }
+    }
+
+    contentHeight_ = (y + scrollY_) - shell_.viewport.y + px(16.0);
+    const double clamped = ui::clampScrollOffset(scrollY_, contentHeight_, shell_.viewport.h);
+    if (std::abs(clamped - scrollY_) > 0.5) {
+        scrollY_ = clamped;
+        rebuildScene();
+    }
+}
+
+void ControlCenterWindow::render() {
+    if (!ensureD2D()) return;
+
+    const double now = nowSec();
+    const double navY = navIndicatorY_.value(now);
+    const bool stillAnim = !navIndicatorY_.settled(now);
+
+    const double s = dpiScale();
+    auto px = [&](double dip) { return std::round(dip * s); };
+
+    rt_->BeginDraw();
+    rt_->Clear(toColor(theme_.windowBg));
+
+    // Sidebar background + hairline divider
+    brush_->SetColor(toColor(theme_.sidebarBg));
+    rt_->FillRectangle(toRect(shell_.sidebar), brush_.Get());
+    brush_->SetColor(toColor(theme_.divider));
+    rt_->DrawLine(D2D1::Point2F(float(shell_.sidebarWidth), 0.f),
+                  D2D1::Point2F(float(shell_.sidebarWidth), float(height_)), brush_.Get(), 1.f);
+
+    // Brand & version
+    brush_->SetColor(toColor(theme_.textPrimary));
+    rt_->DrawTextW(L"VeloraLumina", 12, fmtBrand_.Get(), toRect(shell_.brandRect), brush_.Get());
+    brush_->SetColor(toColor(theme_.textMuted));
+    const std::wstring ver = L"v" + appVersionW() + L"  •  Native";
+    rt_->DrawTextW(ver.c_str(), UINT32(ver.size()), fmtSub_.Get(), toRect(shell_.versionRect), brush_.Get());
+
+    // Sidebar items + animated selection pill & accent bar
+    const Rect selBase = shell_.navItems[std::size_t(page_)];
+    const Rect selPill{selBase.x, navY, selBase.w, selBase.h};
+    brush_->SetColor(toColor(theme_.pillSelected));
+    rt_->FillRoundedRectangle(rounded(selPill, shell_.itemRadius), brush_.Get());
+    brush_->SetColor(toColor(theme_.accent));
+    const Rect accentBar{selPill.x + px(3.0), selPill.y + px(9.0), px(3.0), std::max(px(12.0), selPill.h - px(18.0))};
+    rt_->FillRoundedRectangle(rounded(accentBar, px(1.5)), brush_.Get());
+
+    for (int i = 0; i < ui::kControlCenterPageCount; ++i) {
+        const Rect& r = shell_.navItems[std::size_t(i)];
+        if (i == hoverNav_ && i != int(page_)) {
+            brush_->SetColor(toColor(theme_.cardHover));
+            rt_->FillRoundedRectangle(rounded(r, shell_.itemRadius), brush_.Get());
+        }
+        const wchar_t* lbl = pageLabel(ui::ControlCenterPage(i));
+        brush_->SetColor(toColor(i == int(page_) ? theme_.textPrimary : theme_.textSecondary));
+        Rect tr{r.x + px(14.0), r.y, std::max(0.0, r.w - px(20.0)), r.h};
+        rt_->DrawTextW(lbl, UINT32(wcslen(lbl)), fmtBody_.Get(), toRect(tr), brush_.Get());
+    }
+
+    // Header
+    {
+        const double hx = shell_.contentColumn.x;
+        const double hw = shell_.contentColumn.w;
+        const wchar_t* title = pageLabel(page_);
+        const wchar_t* sub = pageSubtitle(page_);
+        brush_->SetColor(toColor(theme_.textPrimary));
+        rt_->DrawTextW(title, UINT32(wcslen(title)), fmtTitle_.Get(),
+                       toRect({hx, px(12.0), hw, px(28.0)}), brush_.Get());
+        brush_->SetColor(toColor(theme_.textMuted));
+        rt_->DrawTextW(sub, UINT32(wcslen(sub)), fmtSub_.Get(),
+                       toRect({hx, px(40.0), hw, px(18.0)}), brush_.Get());
+    }
+
+    // Scrollable viewport
+    rt_->PushAxisAlignedClip(toRect(shell_.viewport), D2D1_ANTIALIAS_MODE_ALIASED);
+
+    // Cards
+    for (const auto& card : cards_) {
+        if (card.rect.bottom() < shell_.viewport.y - 20.0 || card.rect.y > shell_.viewport.bottom() + 20.0) continue;
+        brush_->SetColor(toColor(theme_.cardBg));
+        rt_->FillRoundedRectangle(rounded(card.rect, shell_.cardRadius), brush_.Get());
+        brush_->SetColor(toColor(theme_.border));
+        rt_->DrawRoundedRectangle(rounded(card.rect, shell_.cardRadius), brush_.Get(), 1.f);
+
+        if (!card.heading.empty()) {
+            brush_->SetColor(toColor(theme_.textPrimary));
+            Rect hr{card.rect.x + px(16.0), card.rect.y + px(12.0), card.rect.w - px(120.0), px(22.0)};
+            rt_->DrawTextW(card.heading.c_str(), UINT32(card.heading.size()), fmtHeading_.Get(), toRect(hr), brush_.Get());
+        }
+
+        if (!card.badge.empty()) {
+            const double bw = std::max(px(64.0), double(card.badge.size()) * px(7.2) + px(18.0));
+            const Rect br{card.rect.right() - px(16.0) - bw, card.rect.y + px(12.0), bw, px(22.0)};
+            ui::ColorRGBA bg = card.badgeOk ? theme_.statusOk : theme_.statusOff;
+            bg.a = theme_.dark ? 0.18f : 0.14f;
+            brush_->SetColor(toColor(bg));
+            rt_->FillRoundedRectangle(rounded(br, px(11.0)), brush_.Get());
+            brush_->SetColor(toColor(card.badgeOk ? theme_.statusOk : theme_.textSecondary));
+            rt_->DrawTextW(card.badge.c_str(), UINT32(card.badge.size()), fmtBadge_.Get(), toRect(br), brush_.Get());
+        }
+    }
+
+    // Preview banners (Parameters tab)
+    for (const auto& b : banners_) {
+        if (b.artRect.bottom() < shell_.viewport.y - 20.0 || b.artRect.y > shell_.viewport.bottom() + 20.0) continue;
+        ui::drawEffectPreviewArtwork(rt_.Get(), brush_.Get(), b.artRect, px(8.0), b.effectId, b.active);
+        brush_->SetColor(toColor(theme_.textPrimary));
+        rt_->DrawTextW(b.title.c_str(), UINT32(b.title.size()), fmtHeading_.Get(), toRect(b.titleRect), brush_.Get());
+        brush_->SetColor(toColor(theme_.textSecondary));
+        rt_->DrawTextW(b.desc.c_str(), UINT32(b.desc.size()), fmtSubWrap_.Get(), toRect(b.descRect), brush_.Get());
+    }
+
+    // Keycap / info rows
+    for (const auto& k : keycaps_) {
+        if (k.rect.bottom() < shell_.viewport.y - 20.0 || k.rect.y > shell_.viewport.bottom() + 20.0) continue;
+        const double kw = std::min(px(230.0), k.rect.w * 0.44);
+        const Rect pill{k.rect.x, k.rect.y + px(2.0), kw, k.rect.h - px(4.0)};
+        brush_->SetColor(toColor(theme_.keycapBg));
+        rt_->FillRoundedRectangle(rounded(pill, px(6.0)), brush_.Get());
+        brush_->SetColor(toColor(theme_.border));
+        rt_->DrawRoundedRectangle(rounded(pill, px(6.0)), brush_.Get(), 1.f);
+        brush_->SetColor(toColor(theme_.textPrimary));
+        rt_->DrawTextW(k.keys.c_str(), UINT32(k.keys.size()), fmtSub_.Get(),
+                       toRect({pill.x + px(10.0), pill.y, std::max(0.0, pill.w - px(16.0)), pill.h}), brush_.Get());
+        brush_->SetColor(toColor(theme_.textSecondary));
+        rt_->DrawTextW(k.label.c_str(), UINT32(k.label.size()), fmtSub_.Get(),
+                       toRect({pill.right() + px(12.0), k.rect.y, std::max(0.0, k.rect.right() - pill.right() - px(12.0)), k.rect.h}),
+                       brush_.Get());
+    }
+
+    // Interactive Controls
+    for (int i = 0; i < int(controls_.size()); ++i) {
+        const Control& c = controls_[std::size_t(i)];
+        if (c.rect.bottom() < shell_.viewport.y - 20.0 || c.rect.y > shell_.viewport.bottom() + 20.0) continue;
+        const bool hot = (i == hoverCtrl_);
+
+        if (c.kind == ControlKind::EffectCard) {
+            // Card container
+            brush_->SetColor(toColor(hot ? theme_.cardHover : theme_.cardBg));
+            rt_->FillRoundedRectangle(rounded(c.rect, shell_.cardRadius), brush_.Get());
+            brush_->SetColor(toColor(c.checked ? theme_.accent : theme_.border));
+            rt_->DrawRoundedRectangle(rounded(c.rect, shell_.cardRadius), brush_.Get(), c.checked ? float(px(1.6)) : 1.f);
+
+            // Procedural artwork thumbnail at top of card
+            const double artPad = px(8.0);
+            const double artH = px(92.0);
+            const Rect artRect{c.rect.x + artPad, c.rect.y + artPad, std::max(0.0, c.rect.w - artPad * 2), artH};
+            ui::drawEffectPreviewArtwork(rt_.Get(), brush_.Get(), artRect, px(7.0), c.effectId, c.checked);
+
+            // Top-left code badge (E01..E45)
+            const Rect codePill{artRect.x + px(6.0), artRect.y + px(6.0), px(36.0), px(18.0)};
+            brush_->SetColor(D2D1::ColorF(0.f, 0.f, 0.f, 0.56f));
+            rt_->FillRoundedRectangle(rounded(codePill, px(5.0)), brush_.Get());
+            brush_->SetColor(D2D1::ColorF(1.f, 1.f, 1.f, 0.94f));
+            rt_->DrawTextW(c.badgeText.c_str(), UINT32(c.badgeText.size()), fmtBadge_.Get(), toRect(codePill), brush_.Get());
+
+            // Top-right ON pill when active
+            if (c.checked) {
+                const Rect onPill{artRect.right() - px(40.0), artRect.y + px(6.0), px(34.0), px(18.0)};
+                brush_->SetColor(toColor(theme_.accent));
+                rt_->FillRoundedRectangle(rounded(onPill, px(9.0)), brush_.Get());
+                brush_->SetColor(toColor(theme_.accentText));
+                rt_->DrawTextW(L"ON", 2, fmtBadge_.Get(), toRect(onPill), brush_.Get());
+            }
+
+            // Title & wrapped short description
+            const double textX = c.rect.x + px(10.0);
+            const double textW = std::max(0.0, c.rect.w - px(20.0));
+            const double titleY = artRect.bottom() + px(7.0);
+            brush_->SetColor(toColor(theme_.textPrimary));
+            rt_->DrawTextW(c.title.c_str(), UINT32(c.title.size()), fmtHeading_.Get(),
+                           toRect({textX, titleY, textW, px(20.0)}), brush_.Get());
+            brush_->SetColor(toColor(theme_.textMuted));
+            rt_->DrawTextW(c.subtitle.c_str(), UINT32(c.subtitle.size()), fmtSubWrap_.Get(),
+                           toRect({textX, titleY + px(21.0), textW, px(30.0)}), brush_.Get());
+
+            // Bottom status hint + Tune button
+            const double footY = c.auxHitRect.y;
+            brush_->SetColor(toColor(c.checked ? theme_.accent : theme_.textMuted));
+            const wchar_t* hint = c.checked ? L"Active — click to disable" : L"Click to enable";
+            rt_->DrawTextW(hint, UINT32(wcslen(hint)), fmtSub_.Get(),
+                           toRect({textX, footY, std::max(0.0, c.auxHitRect.x - textX - px(6.0)), c.auxHitRect.h}), brush_.Get());
+
+            const bool tuneHot = hot && hoverAux_;
+            brush_->SetColor(toColor(tuneHot ? theme_.accent : theme_.keycapBg));
+            rt_->FillRoundedRectangle(rounded(c.auxHitRect, px(6.0)), brush_.Get());
+            if (!tuneHot) {
+                brush_->SetColor(toColor(theme_.border));
+                rt_->DrawRoundedRectangle(rounded(c.auxHitRect, px(6.0)), brush_.Get(), 1.f);
+            }
+            brush_->SetColor(toColor(tuneHot ? theme_.accentText : theme_.textPrimary));
+            rt_->DrawTextW(L"Tune", 4, fmtBadge_.Get(), toRect(c.auxHitRect), brush_.Get());
+        } else if (c.kind == ControlKind::Toggle) {
+            if (hot) {
+                brush_->SetColor(toColor(theme_.cardHover));
+                Rect bg{c.rect.x - px(8.0), c.rect.y, c.rect.w + px(16.0), c.rect.h};
+                rt_->FillRoundedRectangle(rounded(bg, shell_.itemRadius), brush_.Get());
+            }
+            const double textW = std::max(0.0, c.hitRect.x - c.rect.x - px(12.0));
+            if (c.subtitle.empty()) {
+                brush_->SetColor(toColor(theme_.textPrimary));
+                rt_->DrawTextW(c.title.c_str(), UINT32(c.title.size()), fmtBody_.Get(),
+                               toRect({c.rect.x, c.rect.y, textW, c.rect.h}), brush_.Get());
+            } else {
+                brush_->SetColor(toColor(theme_.textPrimary));
+                rt_->DrawTextW(c.title.c_str(), UINT32(c.title.size()), fmtBody_.Get(),
+                               toRect({c.rect.x, c.rect.y + px(4.0), textW, px(21.0)}), brush_.Get());
+                brush_->SetColor(toColor(theme_.textMuted));
+                rt_->DrawTextW(c.subtitle.c_str(), UINT32(c.subtitle.size()), fmtSub_.Get(),
+                               toRect({c.rect.x, c.rect.y + px(25.0), textW, px(18.0)}), brush_.Get());
+            }
+            const double rad = c.hitRect.h * 0.5;
+            brush_->SetColor(toColor(c.checked ? (hot ? theme_.accentHover : theme_.accent) : theme_.switchTrackOff));
+            rt_->FillRoundedRectangle(rounded(c.hitRect, rad), brush_.Get());
+            const double knobR = c.hitRect.h * 0.36;
+            const double knobCx = c.checked ? (c.hitRect.right() - rad) : (c.hitRect.x + rad);
+            const double knobCy = c.hitRect.y + rad;
+            brush_->SetColor(toColor(theme_.switchKnob));
+            rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(float(knobCx), float(knobCy)), float(knobR), float(knobR)), brush_.Get());
+        } else if (c.kind == ControlKind::Slider) {
+            const double textW = std::max(0.0, c.hitRect.x - c.rect.x - px(12.0));
+            brush_->SetColor(toColor(theme_.textPrimary));
+            rt_->DrawTextW(c.title.c_str(), UINT32(c.title.size()), fmtBody_.Get(),
+                           toRect({c.rect.x, c.rect.y, textW, c.rect.h}), brush_.Get());
+            const double barH = px(4.0);
+            const double barY = c.hitRect.y + (c.hitRect.h - barH) * 0.5;
+            const Rect track{c.hitRect.x, barY, c.hitRect.w, barH};
+            brush_->SetColor(toColor(theme_.sliderTrack));
+            rt_->FillRoundedRectangle(rounded(track, barH * 0.5), brush_.Get());
+            const double fillW = c.hitRect.w * std::clamp(c.value, 0.0, 1.0);
+            if (fillW > 0.5) {
+                brush_->SetColor(toColor(theme_.accent));
+                rt_->FillRoundedRectangle(rounded({track.x, barY, fillW, barH}, barH * 0.5), brush_.Get());
+            }
+            const double thumbR = hot || dragSliderId_ == c.id ? px(8.0) : px(6.5);
+            const double thumbX = track.x + fillW;
+            const double thumbY = c.hitRect.y + c.hitRect.h * 0.5;
+            brush_->SetColor(toColor(theme_.switchKnob));
+            rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(float(thumbX), float(thumbY)), float(thumbR), float(thumbR)), brush_.Get());
+            brush_->SetColor(toColor(theme_.accent));
+            rt_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(float(thumbX), float(thumbY)), float(thumbR), float(thumbR)), brush_.Get(), float(px(1.5)));
+            brush_->SetColor(toColor(theme_.textSecondary));
+            rt_->DrawTextW(c.valueText.c_str(), UINT32(c.valueText.size()), fmtSub_.Get(),
+                           toRect({c.hitRect.right() + px(8.0), c.rect.y, c.rect.right() - c.hitRect.right() - px(8.0), c.rect.h}),
+                           brush_.Get());
+        } else if (c.kind == ControlKind::Button || c.kind == ControlKind::Segment) {
+            const bool active = (c.kind == ControlKind::Segment) ? c.selected : c.primary;
+            ui::ColorRGBA bg = active ? (hot ? theme_.accentHover : theme_.accent)
+                                      : (hot ? theme_.cardHover : theme_.keycapBg);
+            brush_->SetColor(toColor(bg));
+            rt_->FillRoundedRectangle(rounded(c.rect, shell_.itemRadius), brush_.Get());
+            if (!active) {
+                brush_->SetColor(toColor(theme_.border));
+                rt_->DrawRoundedRectangle(rounded(c.rect, shell_.itemRadius), brush_.Get(), 1.f);
+            }
+            brush_->SetColor(toColor(active ? theme_.accentText : theme_.textPrimary));
+            rt_->DrawTextW(c.title.c_str(), UINT32(c.title.size()), fmtBadge_.Get(), toRect(c.rect), brush_.Get());
+        }
+    }
+
+    // Subtle scrollbar when content overflows
+    if (contentHeight_ > shell_.viewport.h + 1.0) {
+        const double ratio = shell_.viewport.h / contentHeight_;
+        const double barH = std::max(px(28.0), shell_.viewport.h * ratio);
+        const double maxScroll = contentHeight_ - shell_.viewport.h;
+        const double barY = shell_.viewport.y + (scrollY_ / maxScroll) * (shell_.viewport.h - barH);
+        const Rect bar{shell_.viewport.right() - px(6.0), barY, px(3.5), barH};
+        brush_->SetColor(toColor(theme_.textMuted));
+        rt_->FillRoundedRectangle(rounded(bar, px(2.0)), brush_.Get());
+    }
+
+    rt_->PopAxisAlignedClip();
+
+    const HRESULT hr = rt_->EndDraw();
+    if (hr == D2DERR_RECREATE_TARGET) {
+        rt_.Reset();
+        brush_.Reset();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+
+    if (stillAnim) frame_pacer::request(hwnd_);
+    else animating_ = false;
+}
+
+void ControlCenterWindow::onClickControl(const Control& c, bool auxClicked) {
+    auto editFx = [&](auto&& fn) {
+        if (!host_.effectsConfig || !host_.applyEffectsConfig) return;
+        effects::EffectsConfig ec = host_.effectsConfig();
+        fn(ec);
+        host_.applyEffectsConfig(ec);
+    };
+
+    if (c.id >= ID_FX_CAT_BASE && c.id < ID_FX_CAT_BASE + 8) {
+        fxCatFilter_ = c.id - ID_FX_CAT_BASE;
+        scrollY_ = 0.0;
+        rebuildScene();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+
+    switch (c.id) {
+    case ID_HOME_OPEN_OVERVIEW:
+        if (host_.openOverview) host_.openOverview();
+        return;
+    case ID_HOME_GOTO_MC:
+        selectPage(ui::ControlCenterPage::MissionControl);
+        return;
+    case ID_HOME_GOTO_TRAFFIC:
+        selectPage(ui::ControlCenterPage::TrafficLights);
+        return;
+    case ID_HOME_GOTO_EFFECTS:
+        selectPage(ui::ControlCenterPage::Effects);
+        return;
+    case ID_HOME_TOGGLE_TRAFFIC:
+    case ID_TL_ENABLE:
+        if (host_.setTrafficRunning) host_.setTrafficRunning(!c.checked);
+        break;
+    case ID_HOME_TOGGLE_EFFECTS:
+    case ID_FX_MASTER:
+        editFx([&](effects::EffectsConfig& ec) { ec.masterEnabled = !ec.masterEnabled; });
+        break;
+    case ID_FX_CLEAR_DEP:
+        if (host_.clearEffectsDeposits) host_.clearEffectsDeposits();
+        return;
+    case ID_FX_CELEBRATE:
+        if (host_.triggerEffectsCelebration) host_.triggerEffectsCelebration();
+        return;
+    case ID_FX_RETRY_GPU:
+        if (host_.retryEffectsGpu) host_.retryEffectsGpu();
+        break;
+    case ID_FX_RESET:
+        if (host_.resetEffectsConfig) host_.resetEffectsConfig();
+        break;
+    case ID_FX_SUBTAB_CATALOG:
+    case ID_FX_SUBTAB_PARAMS:
+    case ID_FX_SUBTAB_AUTO:
+    case ID_FX_SUBTAB_PERF:
+        fxSubTab_ = c.id - ID_FX_SUBTAB_CATALOG;
+        scrollY_ = 0.0;
+        break;
+    case ID_FX_CARD:
+        fxSelected_ = c.effectId;
+        if (auxClicked) {
+            fxSubTab_ = 1;
+            scrollY_ = 0.0;
+        } else {
+            editFx([&](effects::EffectsConfig& ec) {
+                auto& vec = layerVecFor(ec, c.effectId);
+                auto it = std::find_if(vec.begin(), vec.end(), [&](const auto& l) { return l.effectId == c.effectId; });
+                if (it != vec.end() && it->enabled) {
+                    vec.erase(it);
+                } else {
+                    auto& layer = ensureEffectLayer(ec, c.effectId);
+                    layer.enabled = true;
+                    ec.masterEnabled = true;  // auto-enable master when user picks an effect from gallery
+                    if (effects::descriptorOf(c.effectId).caps & effects::CapPocProxy) ec.allowPocEffects = true;
+                }
+            });
+        }
+        break;
+    case ID_FX_PARAM_ENABLE:
+        editFx([&](effects::EffectsConfig& ec) {
+            auto& vec = layerVecFor(ec, fxSelected_);
+            auto it = std::find_if(vec.begin(), vec.end(), [&](const auto& l) { return l.effectId == fxSelected_; });
+            if (it != vec.end() && it->enabled) {
+                vec.erase(it);
+            } else {
+                auto& layer = ensureEffectLayer(ec, fxSelected_);
+                layer.enabled = true;
+                ec.masterEnabled = true;
+            }
+        });
+        break;
+    case ID_FX_CHK_COLLISION:
+    case ID_FX_CHK_ACCUM:
+    case ID_FX_CHK_TASKBAR:
+    case ID_FX_CHK_CURSOR:
+    case ID_FX_CHK_FLASH:
+        editFx([&](effects::EffectsConfig& ec) {
+            auto& layer = ensureEffectLayer(ec, fxSelected_);
+            if (c.id == ID_FX_CHK_COLLISION) layer.params.collision = !layer.params.collision;
+            else if (c.id == ID_FX_CHK_ACCUM) layer.params.accumulation = !layer.params.accumulation;
+            else if (c.id == ID_FX_CHK_TASKBAR) layer.params.taskbarAccumulation = !layer.params.taskbarAccumulation;
+            else if (c.id == ID_FX_CHK_CURSOR) layer.params.cursorInteraction = !layer.params.cursorInteraction;
+            else if (c.id == ID_FX_CHK_FLASH) layer.params.flashOptIn = !layer.params.flashOptIn;
+        });
+        break;
+    case ID_FX_AUTO_ENABLE:
+        editFx([](effects::EffectsConfig& ec) { ec.automationEnabled = !ec.automationEnabled; });
+        break;
+    case ID_FX_AUTO_OVERRIDE:
+        editFx([](effects::EffectsConfig& ec) { ec.manualOverride = !ec.manualOverride; });
+        break;
+    case ID_FX_WEATHER_ENABLE:
+        editFx([](effects::EffectsConfig& ec) { ec.weather.enabled = !ec.weather.enabled; });
+        break;
+    case ID_FX_RULE_TOGGLE:
+        editFx([&](effects::EffectsConfig& ec) {
+            if (c.extraIndex >= 0 && c.extraIndex < int(ec.rules.size()))
+                ec.rules[std::size_t(c.extraIndex)].enabled = !ec.rules[std::size_t(c.extraIndex)].enabled;
+        });
+        break;
+    case ID_FX_QUAL_AUTO:
+        editFx([](effects::EffectsConfig& ec) { ec.quality = effects::QualityLevel::Auto; });
+        break;
+    case ID_FX_QUAL_LOW:
+        editFx([](effects::EffectsConfig& ec) { ec.quality = effects::QualityLevel::Low; });
+        break;
+    case ID_FX_QUAL_BALANCED:
+        editFx([](effects::EffectsConfig& ec) { ec.quality = effects::QualityLevel::Balanced; });
+        break;
+    case ID_FX_QUAL_HIGH:
+        editFx([](effects::EffectsConfig& ec) { ec.quality = effects::QualityLevel::High; });
+        break;
+    case ID_FX_FPS_30:
+        editFx([](effects::EffectsConfig& ec) { ec.fpsLimit = 30; });
+        break;
+    case ID_FX_FPS_60:
+        editFx([](effects::EffectsConfig& ec) { ec.fpsLimit = 60; });
+        break;
+    case ID_FX_FPS_120:
+        editFx([](effects::EffectsConfig& ec) { ec.fpsLimit = 120; });
+        break;
+    case ID_FX_SCOPE_ALL:
+        editFx([](effects::EffectsConfig& ec) { ec.monitorScope = effects::MonitorScope::All; });
+        break;
+    case ID_FX_SCOPE_PRIMARY:
+        editFx([](effects::EffectsConfig& ec) { ec.monitorScope = effects::MonitorScope::PrimaryOnly; });
+        break;
+    case ID_FX_PAUSE_FS:
+        editFx([](effects::EffectsConfig& ec) { ec.pauseOnFullscreen = !ec.pauseOnFullscreen; });
+        break;
+    case ID_FX_PAUSE_BATT:
+        editFx([](effects::EffectsConfig& ec) { ec.pauseOnBatterySaver = !ec.pauseOnBatterySaver; });
+        break;
+    case ID_FX_REDUCE_MOTION:
+        editFx([](effects::EffectsConfig& ec) { ec.respectReduceMotion = !ec.respectReduceMotion; });
+        break;
+    case ID_FX_QUIET_MODE:
+        editFx([](effects::EffectsConfig& ec) { ec.quietMode = !ec.quietMode; });
+        break;
+    case ID_FX_ALLOW_POC:
+        editFx([](effects::EffectsConfig& ec) { ec.allowPocEffects = !ec.allowPocEffects; });
+        break;
+
+    case ID_MC_TAKEOVER_WINTAB:
+    case ID_MC_WINKEY_ALONE:
+    case ID_MC_CARD_TRAFFIC:
+    case ID_MC_MOVE_DESKTOPS:
+    case ID_MC_BLUR_ENABLED:
+    case ID_MC_FEEL_SNAPPY:
+    case ID_MC_FEEL_BALANCED:
+    case ID_MC_FEEL_MAC:
+        if (host_.config && host_.applyConfig) {
+            AnimationConfig cfg = host_.config();
+            if (c.id == ID_MC_TAKEOVER_WINTAB) cfg.takeoverWinTab = !cfg.takeoverWinTab;
+            else if (c.id == ID_MC_WINKEY_ALONE) cfg.winKeyAlone = !cfg.winKeyAlone;
+            else if (c.id == ID_MC_CARD_TRAFFIC) cfg.trafficLights = !cfg.trafficLights;
+            else if (c.id == ID_MC_MOVE_DESKTOPS) cfg.moveBetweenDesktops = !cfg.moveBetweenDesktops;
+            else if (c.id == ID_MC_BLUR_ENABLED) cfg.blurEnabled = !cfg.blurEnabled;
+            else {
+                const ui::FeelPreset p = c.id == ID_MC_FEEL_SNAPPY ? ui::FeelPreset::Snappy
+                                       : c.id == ID_MC_FEEL_MAC ? ui::FeelPreset::MacSmooth
+                                                                : ui::FeelPreset::Balanced;
+                const auto sp = ui::springsForFeel(p);
+                cfg.entranceSpring = sp.entrance;
+                cfg.exitSpring = sp.exit;
+            }
+            host_.applyConfig(cfg);
+        }
+        break;
+    case ID_TL_MODE_ALL:
+    case ID_TL_MODE_VERIFIED:
+    case ID_TL_MODE_LISTED:
+        if (host_.trafficUser && host_.trafficChanged) {
+            host_.trafficUser().mode = c.id == ID_TL_MODE_ALL ? CoverMode::AllCompatible
+                                     : c.id == ID_TL_MODE_VERIFIED ? CoverMode::VerifiedOnly
+                                                                   : CoverMode::ListedApps;
+            host_.trafficChanged();
+        }
+        break;
+    case ID_TL_SUBTAB_DETECTED:
+    case ID_TL_SUBTAB_CUSTOM:
+    case ID_TL_SUBTAB_EXCLUDED:
+        tlSubTab_ = c.id - ID_TL_SUBTAB_DETECTED;
+        scrollY_ = 0.0;
+        break;
+    case ID_TL_REFRESH:
+        break;
+    case ID_TL_RESET_RULES:
+        if (host_.trafficUser && host_.trafficChanged) {
+            host_.trafficUser().apps.clear();
+            host_.trafficChanged();
+        }
+        break;
+    case ID_TL_ADD_APP:
+        if (host_.trafficUser && host_.trafficChanged) {
+            wchar_t file[MAX_PATH] = {};
+            OPENFILENAMEW ofn{sizeof ofn};
+            ofn.hwndOwner = hwnd_;
+            ofn.lpstrFilter = L"Applications (*.exe)\0*.exe\0All files\0*.*\0";
+            ofn.lpstrFile = file;
+            ofn.nMaxFile = MAX_PATH;
+            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+            if (GetOpenFileNameW(&ofn)) {
+                const wchar_t* slash = wcsrchr(file, L'\\');
+                std::wstring exe = slash ? (slash + 1) : file;
+                for (auto& ch : exe) ch = towlower(ch);
+                if (!exe.empty()) {
+                    host_.trafficUser().apps[exe].enabled = (tlSubTab_ != 2);
+                    host_.trafficChanged();
+                }
+            }
+        }
+        break;
+    case ID_TL_APP_TOGGLE:
+        if (host_.trafficUser && host_.trafficChanged && !c.extraKey.empty()) {
+            auto& user = host_.trafficUser();
+            const std::vector<AppInfo> detected = host_.trafficDetected ? host_.trafficDetected() : std::vector<AppInfo>{};
+            const AppInfo* info = nullptr;
+            for (const auto& a : detected)
+                if (a.exe == c.extraKey) { info = &a; break; }
+            const bool nextOn = !c.checked;
+            if (nextOn == trafficCoversByDefault(user.mode, c.extraKey, info)) {
+                auto it = user.apps.find(c.extraKey);
+                if (it != user.apps.end()) {
+                    it->second.enabled.reset();
+                    if (!it->second.any()) user.apps.erase(it);
+                }
+            } else {
+                user.apps[c.extraKey].enabled = nextOn;
+            }
+            host_.trafficChanged();
+        }
+        break;
+    case ID_SYS_AUTOSTART:
+        if (host_.setAutostart) host_.setAutostart(!c.checked);
+        break;
+    case ID_SYS_OPEN_FOLDER:
+        if (host_.openConfigFolder) host_.openConfigFolder();
+        return;
+    case ID_SYS_RESET_MC:
+        if (host_.resetConfig) host_.resetConfig();
+        break;
+    default:
+        break;
+    }
+    rebuildScene();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void ControlCenterWindow::updateSliderAt(int id, double x) {
+    for (const auto& c : controls_) {
+        if (c.id != id || c.kind != ControlKind::Slider) continue;
+        const double t = ui::sliderValueFromX(c.hitRect, x);
+        if (id == ID_MC_SLD_DIM || id == ID_MC_SLD_BLUR || id == ID_MC_SLD_HOVER) {
+            if (!host_.config || !host_.applyConfig) return;
+            AnimationConfig cfg = host_.config();
+            if (id == ID_MC_SLD_DIM) cfg.dimOpacity = std::round(t * 100.0) / 100.0;
+            else if (id == ID_MC_SLD_BLUR) {
+                cfg.blurIntensity = std::round(t * 100.0) / 100.0;
+                if (cfg.blurIntensity > 0.01) cfg.blurEnabled = true;
+            } else if (id == ID_MC_SLD_HOVER) {
+                cfg.hoverScale = std::round((1.0 + t * 0.12) * 100.0) / 100.0;
+            }
+            host_.applyConfig(cfg);
+        } else if (id >= ID_FX_SLD_DENSITY && id <= ID_FX_SLD_CURSTR) {
+            if (!host_.effectsConfig || !host_.applyEffectsConfig) return;
+            effects::EffectsConfig ec = host_.effectsConfig();
+            auto& layer = ensureEffectLayer(ec, fxSelected_);
+            auto& p = layer.params;
+            if (id == ID_FX_SLD_DENSITY) p.density = std::round(t * 100.0) / 100.0;
+            else if (id == ID_FX_SLD_SIZE) p.size = std::round((0.1 + t * 1.9) * 100.0) / 100.0;
+            else if (id == ID_FX_SLD_SPEED) p.speed = std::round((0.1 + t * 1.9) * 100.0) / 100.0;
+            else if (id == ID_FX_SLD_OPACITY) p.opacity = std::round((0.05 + t * 0.95) * 100.0) / 100.0;
+            else if (id == ID_FX_SLD_GLOW) p.glow = std::round(t * 100.0) / 100.0;
+            else if (id == ID_FX_SLD_WIND) p.windStrength = std::round(t * 100.0) / 100.0;
+            else if (id == ID_FX_SLD_WINDDIR) p.windDirection = std::round((t * 2.0 - 1.0) * 100.0) / 100.0;
+            else if (id == ID_FX_SLD_GRAVITY) p.gravity = std::round((t * 2.0) * 100.0) / 100.0;
+            else if (id == ID_FX_SLD_DEPTH) p.maxDepthDip = std::round(2.0 + t * 30.0);
+            else if (id == ID_FX_SLD_MELT) p.meltRate = std::round(t * 100.0) / 100.0;
+            else if (id == ID_FX_SLD_RATIO) p.petalRatio = std::round(t * 100.0) / 100.0;
+            else if (id == ID_FX_SLD_CURSTR) p.cursorStrength = std::round((t * 2.0 - 1.0) * 100.0) / 100.0;
+            effects::clampParams(p);
+            host_.applyEffectsConfig(ec);
+        }
+        rebuildScene();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+}
+
+LRESULT ControlCenterWindow::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_CREATE:
+        dpi_ = int(GetDpiForWindow(hwnd_));
+        refreshThemeAndBackdrop();
+        {
+            RECT rc{};
+            GetClientRect(hwnd_, &rc);
+            width_ = rc.right - rc.left;
+            height_ = rc.bottom - rc.top;
+        }
+        rebuildScene();
+        navIndicatorY_.jump(shell_.navItems[std::size_t(page_)].y);
+        return 0;
+
+    case WM_GETMINMAXINFO: {
+        auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
+        mmi->ptMinTrackSize.x = MulDiv(740, dpi_, 96);
+        mmi->ptMinTrackSize.y = MulDiv(500, dpi_, 96);
+        return 0;
+    }
+
+    case WM_SIZE:
+        width_ = LOWORD(lp);
+        height_ = HIWORD(lp);
+        if (rt_ && width_ > 0 && height_ > 0) rt_->Resize(D2D1::SizeU(UINT32(width_), UINT32(height_)));
+        rebuildScene();
+        navIndicatorY_.jump(shell_.navItems[std::size_t(page_)].y);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
+
+    case WM_DPICHANGED: {
+        dpi_ = HIWORD(wp);
+        fmtBrand_.Reset();
+        fmtTitle_.Reset();
+        fmtHeading_.Reset();
+        fmtBody_.Reset();
+        fmtSub_.Reset();
+        fmtSubWrap_.Reset();
+        fmtBadge_.Reset();
+        const auto* r = reinterpret_cast<const RECT*>(lp);
+        SetWindowPos(hwnd_, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        rebuildScene();
+        navIndicatorY_.jump(shell_.navItems[std::size_t(page_)].y);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
+    }
+
+    case WM_SETTINGCHANGE:
+        refreshThemeAndBackdrop();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
+
+    case WM_ERASEBKGND:
+        return 1;
+
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        BeginPaint(hwnd_, &ps);
+        render();
+        EndPaint(hwnd_, &ps);
+        return 0;
+    }
+
+    case frame_pacer::kMsgFrame:
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
+
+    case WM_MOUSEMOVE: {
+        if (!trackingMouse_) {
+            TRACKMOUSEEVENT tme{sizeof tme, TME_LEAVE, hwnd_, 0};
+            TrackMouseEvent(&tme);
+            trackingMouse_ = true;
+        }
+        const double x = double(GET_X_LPARAM(lp));
+        const double y = double(GET_Y_LPARAM(lp));
+        if (dragSliderId_ != 0) {
+            updateSliderAt(dragSliderId_, x);
+            return 0;
+        }
+        const int prevNav = hoverNav_;
+        const int prevCtrl = hoverCtrl_;
+        const bool prevAux = hoverAux_;
+        hoverNav_ = ui::hitSidebarItem(shell_, x, y);
+        hoverCtrl_ = -1;
+        hoverAux_ = false;
+        if (shell_.viewport.contains(x, y)) {
+            for (int i = 0; i < int(controls_.size()); ++i) {
+                const auto& c = controls_[std::size_t(i)];
+                const Rect& hr = (c.kind == ControlKind::Toggle) ? c.rect : c.hitRect;
+                if (hr.contains(x, y)) {
+                    hoverCtrl_ = i;
+                    hoverAux_ = (c.kind == ControlKind::EffectCard) && c.auxHitRect.contains(x, y);
+                    break;
+                }
+            }
+        }
+        if (hoverNav_ != prevNav || hoverCtrl_ != prevCtrl || hoverAux_ != prevAux)
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
+    }
+
+    case WM_MOUSELEAVE:
+        trackingMouse_ = false;
+        if (hoverNav_ != -1 || hoverCtrl_ != -1 || hoverAux_) {
+            hoverNav_ = -1;
+            hoverCtrl_ = -1;
+            hoverAux_ = false;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        return 0;
+
+    case WM_LBUTTONDOWN: {
+        const double x = double(GET_X_LPARAM(lp));
+        const double y = double(GET_Y_LPARAM(lp));
+        const int nav = ui::hitSidebarItem(shell_, x, y);
+        if (nav >= 0) {
+            selectPage(ui::ControlCenterPage(nav));
+            return 0;
+        }
+        if (shell_.viewport.contains(x, y)) {
+            for (const auto& c : controls_) {
+                if (c.kind == ControlKind::Slider && c.hitRect.contains(x, y)) {
+                    dragSliderId_ = c.id;
+                    SetCapture(hwnd_);
+                    updateSliderAt(c.id, x);
+                    return 0;
+                }
+                const Rect& hr = (c.kind == ControlKind::Toggle) ? c.rect : c.hitRect;
+                if (hr.contains(x, y)) {
+                    const bool aux = (c.kind == ControlKind::EffectCard) && c.auxHitRect.contains(x, y);
+                    onClickControl(c, aux);
+                    return 0;
+                }
+            }
+        }
+        return 0;
+    }
+
+    case WM_LBUTTONUP:
+        if (dragSliderId_ != 0) {
+            dragSliderId_ = 0;
+            ReleaseCapture();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        return 0;
+
+    case WM_MOUSEWHEEL: {
+        const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        const double step = std::round(56.0 * dpiScale());
+        const double next = ui::clampScrollOffset(scrollY_ - (double(delta) / 120.0) * step, contentHeight_, shell_.viewport.h);
+        if (std::abs(next - scrollY_) > 0.5) {
+            scrollY_ = next;
+            rebuildScene();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        return 0;
+    }
+
+    case WM_KEYDOWN:
+        if (wp == VK_ESCAPE) {
+            DestroyWindow(hwnd_);
+            return 0;
+        }
+        if (wp >= '1' && wp <= '5') {
+            selectPage(ui::ControlCenterPage(wp - '1'));
+            return 0;
+        }
+        return 0;
+
+    case WM_NCDESTROY:
+        discardD2D();
+        cards_.clear();
+        controls_.clear();
+        keycaps_.clear();
+        banners_.clear();
+        hwnd_ = nullptr;
+        animating_ = false;
+        trackingMouse_ = false;
+        dragSliderId_ = 0;
+        if (host_.onClosed) host_.onClosed();
+        return 0;
+    }
+    return DefWindowProcW(hwnd_, msg, wp, lp);
+}
+
+}  // namespace mc

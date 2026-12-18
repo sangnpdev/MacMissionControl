@@ -19,7 +19,7 @@
 
 ---
 
-**Status: 0.9.5.** Phases 0–6 done. What works, what was measured and the known issues:
+**Status: 0.9.6.** Phases 0–6 done. What works, what was measured and the known issues:
 [`docs/benchmarks/phase-1.md`](docs/benchmarks/phase-1.md) … [`phase-6.md`](docs/benchmarks/phase-6.md).
 
 Settings stay in `%LOCALAPPDATA%\MissionControl\`, so existing configs keep working. Upgrading from a version before
@@ -61,8 +61,11 @@ back or stay off (ADR-010, ADR-011).
 | New desktop | `Ctrl+N` or the `+` tile |
 | App Exposé | `Ctrl+Shift+Alt+Down` |
 
-The app lives in the notification area. Click the icon to open the overview. Right-click for **Start with Windows**,
-**Velora Effects**, **Velora Effects Settings & Studio...** and **Quit**.
+The app lives in the notification area. Click the icon to open the overview. Right-click for **Open Control Center...**,
+**Start with Windows**, **Velora Effects** and **Quit**.
+
+**Control Center** is one native window (Direct2D, Mica) for every setting: Home, Mission Control, Traffic Lights,
+Velora Effects, and System & About. Changes apply at once and are saved to `config.json`.
 
 With Windows "Animation effects" off (Settings › Accessibility › Visual effects), the overview fades instead of moving
 windows.
@@ -76,7 +79,8 @@ VeloraLumina.exe --no-takeover            # leave Win+Tab to Windows Task View
 VeloraLumina.exe --quit                   # stop the running instance (Win+Tab goes back to Task View)
 VeloraLumina.exe --autostart on|off       # Start with Windows
 VeloraLumina.exe --desktop next|prev|new|N  # send a desktop command to the running instance
-VeloraLumina.exe --effects-settings       # open Velora Effects Settings & Studio
+VeloraLumina.exe --control-center         # open Control Center
+VeloraLumina.exe --effects-settings       # open Control Center on the Velora Effects page
 ```
 
 Launching the exe again while it runs toggles the overview.
@@ -107,7 +111,7 @@ Bluetooth & devices › Touchpad › Advanced gestures, set the three-finger swi
 Opt-in native GPU desktop effects: per-monitor `D3D11 + Direct2D 1.1 + DirectComposition` overlays. They are
 click-through and never take focus. They are off by default and cost nothing while off.
 
-- Turn them on from the tray menu, or open **Velora Effects Settings & Studio...** (`--effects-settings`).
+- Turn them on from the tray menu, or open the Velora Effects page in Control Center (`--effects-settings`).
 - Settings and user presets are saved atomically in `%LOCALAPPDATA%\MissionControl\effects.json`.
 - Effects pause on their own during Mission Control transitions, session lock, fullscreen apps and battery saver.
 
@@ -189,7 +193,7 @@ takes over the screen while the benchmark runs.
 ## Releasing
 
 Set the version in `CMakeLists.txt`, commit, then push a tag with that version, for example
-`git tag v0.9.5 && git push origin v0.9.5`. [`build.yml`](.github/workflows/build.yml) builds, runs the unit tests,
+`git tag v0.9.6 && git push origin v0.9.6`. [`build.yml`](.github/workflows/build.yml) builds, runs the unit tests,
 checks the tag against the version and publishes the zip as a GitHub release.
 
 ## License

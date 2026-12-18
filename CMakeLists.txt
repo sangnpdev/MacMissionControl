@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(MissionControl VERSION 0.9.5 LANGUAGES CXX RC)
+project(MissionControl VERSION 0.9.6 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,6 +19,7 @@ add_library(mc_core STATIC
   src/animation/gesture.cpp
   src/config/json.cpp
   src/ui/layout.cpp
+  src/ui/control_center_layout.cpp
   src/ui/traffic_lights.cpp
   src/ui/tile_menu_layout.cpp
   src/window/layout_engine.cpp
@@ -45,6 +46,7 @@ add_executable(MissionControl WIN32
   src/preview/thumbnail.cpp
   src/rendering/scene_renderer.cpp
   src/rendering/traffic_lights_draw.cpp
+  src/rendering/effect_preview_draw.cpp
   src/rendering/compositor_thread.cpp
   src/rendering/frame_pacer.cpp
   src/diagnostics/log.cpp
@@ -53,7 +55,7 @@ add_executable(MissionControl WIN32
   src/app/autostart.cpp
   src/app/tray.cpp
   src/app/edge_poc.cpp
-  src/app/settings_window.cpp
+  src/app/control_center_window.cpp
   src/app/window_tiler.cpp
   src/app/tiling_menu.cpp
   src/effects/effects_assets.cpp
@@ -61,7 +63,6 @@ add_executable(MissionControl WIN32
   src/effects/effects_renderer.cpp
   src/effects/weather_client.cpp
   src/effects/effects_manager.cpp
-  src/effects/effects_settings_window.cpp
   resources/version.rc
   resources/app.manifest)
 target_link_libraries(MissionControl PRIVATE mc_core dwmapi dcomp avrt d3d11 d2d1 dwrite windowscodecs dxgi dxguid dbghelp ole32 shell32 shcore user32 comctl32 comdlg32 version wtsapi32 winhttp)

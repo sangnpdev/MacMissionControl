@@ -83,4 +83,7 @@ std::vector<std::string> validate(const AnimationConfig& c);
 // wrong types are errors. Runs validate() too. On any error `out` is left unchanged.
 std::vector<std::string> loadAnimationConfig(std::string_view jsonText, AnimationConfig& out);
 
+// Serializes `c` to formatted JSON that round-trips cleanly through loadAnimationConfig().
+std::string serializeAnimationConfig(const AnimationConfig& c);
+
 }  // namespace mc

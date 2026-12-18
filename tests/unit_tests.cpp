@@ -14,6 +14,7 @@
 #include "effects/effects_types.h"
 #include "input/wintab_detector.h"
 #include "app/autostart.h"
+#include "ui/control_center_layout.h"
 #include "ui/layout.h"
 #include "ui/tile_menu_layout.h"
 #include "ui/traffic_lights.h"
@@ -1728,6 +1729,74 @@ TEST(effects_dynamic_rules_calendar_lunar_and_suppression) {
     ctx.monotonicSec = 105.0;  // within 15 s cooldown
     ev = engine.evaluate(cfg, ctx);
     CHECK(!ev.burstTriggered);
+}
+
+TEST(control_center_layout_and_feel_presets) {
+    using namespace mc::ui;
+    const auto darkMica = makeThemePalette(true, true);
+    CHECK(darkMica.dark && darkMica.mica && darkMica.windowBg.a == 0.0f);
+    const auto lightSolid = makeThemePalette(false, false);
+    CHECK(!lightSolid.dark && !lightSolid.mica && lightSolid.windowBg.a == 1.0f);
+
+    const auto shell = layoutControlCenterShell(1380.0, 960.0, 1.5);
+    CHECK(shell.sidebar.w > 250.0 && shell.sidebar.h == 960.0);
+    CHECK(shell.viewport.x == shell.sidebar.right());
+    CHECK(shell.contentColumn.x >= shell.viewport.x);
+    CHECK(shell.contentColumn.right() <= shell.viewport.right());
+
+    for (int i = 0; i < kControlCenterPageCount; ++i) {
+        const Rect& r = shell.navItems[std::size_t(i)];
+        CHECK(hitSidebarItem(shell, r.x + r.w * 0.5, r.y + r.h * 0.5) == i);
+    }
+    CHECK(hitSidebarItem(shell, shell.viewport.x + 20.0, shell.viewport.y + 20.0) == -1);
+
+    CHECK_NEAR(clampScrollOffset(-50.0, 1200.0, 500.0), 0.0, 1e-9);
+    CHECK_NEAR(clampScrollOffset(900.0, 1200.0, 500.0), 700.0, 1e-9);
+    CHECK_NEAR(clampScrollOffset(100.0, 300.0, 500.0), 0.0, 1e-9);
+
+    const Rect trk{100.0, 10.0, 200.0, 24.0};
+    CHECK_NEAR(sliderValueFromX(trk, 50.0), 0.0, 1e-9);
+    CHECK_NEAR(sliderValueFromX(trk, 200.0), 0.5, 1e-9);
+    CHECK_NEAR(sliderValueFromX(trk, 400.0), 1.0, 1e-9);
+
+    for (FeelPreset p : {FeelPreset::Snappy, FeelPreset::Balanced, FeelPreset::MacSmooth}) {
+        const auto s = springsForFeel(p);
+        CHECK(detectFeelPreset(s.entrance, s.exit) == p);
+    }
+    CHECK(detectFeelPreset({123.0, 0.5, 1.0, 0.0}, {456.0, 0.5, 1.0, 0.0}) == FeelPreset::Custom);
+}
+
+TEST(animation_config_serialize_roundtrip) {
+    AnimationConfig a;
+    a.dimOpacity = 0.42;
+    a.blurEnabled = true;
+    a.blurIntensity = 0.65;
+    a.hoverScale = 1.06;
+    a.takeoverWinTab = false;
+    a.winKeyAlone = true;
+    a.trafficLights = false;
+    a.moveBetweenDesktops = false;
+    a.entranceSpring = ui::springsForFeel(ui::FeelPreset::Snappy).entrance;
+    a.exitSpring = ui::springsForFeel(ui::FeelPreset::Snappy).exit;
+    a.hotkey = "Ctrl+Alt+M";
+    a.appExposeHotkey = "Ctrl+Shift+Alt+Up";
+
+    const std::string text = serializeAnimationConfig(a);
+    AnimationConfig b;
+    const auto errs = loadAnimationConfig(text, b);
+    CHECK(errs.empty());
+    CHECK_NEAR(b.dimOpacity, a.dimOpacity, 1e-6);
+    CHECK(b.blurEnabled == a.blurEnabled);
+    CHECK_NEAR(b.blurIntensity, a.blurIntensity, 1e-6);
+    CHECK_NEAR(b.hoverScale, a.hoverScale, 1e-6);
+    CHECK(b.takeoverWinTab == a.takeoverWinTab);
+    CHECK(b.winKeyAlone == a.winKeyAlone);
+    CHECK(b.trafficLights == a.trafficLights);
+    CHECK(b.moveBetweenDesktops == a.moveBetweenDesktops);
+    CHECK_NEAR(b.entranceSpring.stiffness, a.entranceSpring.stiffness, 1e-6);
+    CHECK_NEAR(b.exitSpring.stiffness, a.exitSpring.stiffness, 1e-6);
+    CHECK(b.hotkey == a.hotkey);
+    CHECK(b.appExposeHotkey == a.appExposeHotkey);
 }
 
 int main() {

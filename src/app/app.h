@@ -17,9 +17,8 @@
 #include <set>
 
 #include "app/edge_poc.h"
-#include "app/settings_window.h"
+#include "app/control_center_window.h"
 #include "effects/effects_manager.h"
-#include "effects/effects_settings_window.h"
 #include "ui/layout.h"
 #include "ui/traffic_lights.h"
 #include "window/window_filter.h"
@@ -39,6 +38,7 @@ struct Options {
     bool noTakeover = false;    // leave Win+Tab to Windows regardless of config
     bool settings = false;      // open the settings window at startup
     bool effectsSettings = false;  // open the Velora Effects Settings & Studio window at startup
+    bool controlCenter = false;    // open the unified Control Center window at startup
     bool hookAcceptInjected = false;  // tests only: let synthetic Win+Tab trigger the hook
 };
 
@@ -50,6 +50,7 @@ public:
     static constexpr UINT kMsgOpenSettings = WM_APP + 12;  // `VeloraLumina.exe --settings` on a running instance
     static constexpr UINT kMsgMoveDone = WM_APP + 13;  // from the move worker. wParam: MoveResult, lParam: moveToken_
     static constexpr UINT kMsgOpenEffectsSettings = WM_APP + 14;  // `VeloraLumina.exe --effects-settings`
+    static constexpr UINT kMsgOpenControlCenter = WM_APP + 15;    // `VeloraLumina.exe --control-center`
     static constexpr WPARAM kDesktopNext = 1000, kDesktopPrev = 1001, kDesktopNew = 1002;
 
     int run(HINSTANCE inst, const Options& opt);
@@ -111,10 +112,13 @@ private:
     void startCompositor();
     void trimWorkingSet();
     void loadConfig();
+    bool saveConfig() const;
+    void applyConfigChanges(const AnimationConfig& next);
     EdgePoc::Rules overlayRules() const;  // config + the user's own settings (apps.json)
     void loadUserApps();
     bool saveUserApps() const;
     void openSettings();
+    void openControlCenter(ui::ControlCenterPage page = ui::ControlCenterPage::Home);
     void setOverlaysRunning(bool on);
     void collectBenchSamples();
     void writeBenchCsv();
@@ -184,10 +188,9 @@ private:
     WindowFilterRules rules_;
     LayoutParams layout_;
     RegistryData userApps_;           // changed from the tray menu, saved to %LOCALAPPDATA%\MissionControl\apps.json
-    SettingsWindow settings_;
+    ControlCenterWindow controlCenter_;
     EdgeOverlays edgeOverlays_;       // experimental, off unless enabled in config or the tray menu
     effects::EffectsManager effects_; // Velora Effects (opt-in, off by default; zero idle cost when disabled)
-    effects::EffectsSettingsWindow effectsSettings_;
     std::uint64_t overviewGen_ = 0;   // generation token for Mission Control <-> Effects suppression handshake
     std::map<HWND, Rect> lastSlots_;  // screen coordinates; keeps cards in place when windows come and go
     WindowManager wm_;
