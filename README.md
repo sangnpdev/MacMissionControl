@@ -19,7 +19,7 @@
 
 ---
 
-**Status: 0.9.4.** Phases 0–6 done. What works, what was measured and the known issues:
+**Status: 0.9.5.** Phases 0–6 done. What works, what was measured and the known issues:
 [`docs/benchmarks/phase-1.md`](docs/benchmarks/phase-1.md) … [`phase-6.md`](docs/benchmarks/phase-6.md).
 
 Settings stay in `%LOCALAPPDATA%\MissionControl\`, so existing configs keep working. Upgrading from a version before
@@ -189,7 +189,7 @@ takes over the screen while the benchmark runs.
 ## Releasing
 
 Set the version in `CMakeLists.txt`, commit, then push a tag with that version, for example
-`git tag v0.9.4 && git push origin v0.9.4`. [`build.yml`](.github/workflows/build.yml) builds, runs the unit tests,
+`git tag v0.9.5 && git push origin v0.9.5`. [`build.yml`](.github/workflows/build.yml) builds, runs the unit tests,
 checks the tag against the version and publishes the zip as a GitHub release.
 
 ## License

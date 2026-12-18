@@ -989,7 +989,7 @@ void App::showTrayMenu(int x, int y) {
     enum : UINT { kOpen = 1, kAutostart, kEdgePoc, kEdgeOff, kEdgeVerifiedOnly, kQuit, kSettings, kEffectsToggle, kEffectsSettings, kEdgeOnBase = 100 };
     const autostart::State as = autostart::state();
     HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, kOpen, L"Open Mission Control\tWin+Tab");
+    AppendMenuW(menu, MF_STRING, kOpen, L"Open Mission Control");
     SetMenuDefaultItem(menu, kOpen, FALSE);
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     if (as == autostart::State::DisabledByUser)
