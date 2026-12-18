@@ -33,6 +33,7 @@ add_library(mc_core STATIC
   src/effects/effects_collision.cpp
   src/effects/effects_rules.cpp
   src/effects/effects_simulation.cpp
+  src/effects/effects_simulation_themes.cpp
   src/effects/effects_themes.cpp
   src/effects/event_calendar.cpp)
 target_include_directories(mc_core PUBLIC src)

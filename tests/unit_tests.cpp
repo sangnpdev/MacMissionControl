@@ -2212,6 +2212,105 @@ TEST(effects_distinct_botanical_profiles_and_all_45_effects_bounded) {
     }
 }
 
+TEST(effects_event_theme_building_blocks_bounded_every_style) {
+    using namespace mc::effects;
+    SceneSnapshot snap;
+    snap.revision = 1;
+    snap.desktopValid = true;
+    snap.desktopToken = 1;
+    snap.monitors = {{"M0", {0, 0, 1280, 720}, {0, 0, 1280, 680}, 1.0f, 60, true, true}};
+    WindowGeom w;
+    w.id = {500, 1}; w.bounds = {160, 220, 640, 260}; w.zOrder = 0; w.focused = true;
+    snap.windows = {w};
+    PerformancePolicy perf;
+    perf.configure(QualityLevel::High, 60, false);
+
+    // Every effect E01..E57 and every style of it: bounded pools, finite state, no entity runaway.
+    for (int id = 1; id <= kEffectCount; ++id) {
+        const int styles = std::max(1, styleCountOf(EffectId(id)));
+        for (int s = 0; s < styles; ++s) {
+            EffectsSimulation sim(2000u + std::uint32_t(id * 31 + s));
+            EffectLayerConfig layer{EffectId(id), true, descriptorOf(EffectId(id)).defaults};
+            layer.params.density = 1.0;
+            layer.params.style = std::uint8_t(s);
+            sim.setEffectiveLayers({layer}, false, true);
+            sim.setBanner("Ch\xC3\xBA" "c m\xE1\xBB\xAB" "ng", 90);
+            sim.setAudioLevel(0.8);
+            CHECK(sim.update(10.0, snap, {480, 350, true, true, false}, perf) == EffectsSimulation::kMaxStepsPerTick);
+            for (int f = 0; f < 600; ++f) sim.update(1.0 / 60.0, snap, {480, 350, true, false, false}, perf);
+            CHECK(sim.activeParticleCount() <= kHardMaxParticlesGlobal);
+            CHECK(sim.activeEntityCount() <= kHardMaxEntitiesGlobal);
+            CHECK(sim.fireworkBurstsLastSecond(0) <= 3);
+            for (const auto& p : sim.particlePool()) {
+                if (!p.active) continue;
+                CHECK(std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.vx) && std::isfinite(p.vy));
+            }
+            const RenderPacket pkt = sim.buildRenderPacket(snap);
+            for (const auto& e : pkt.entities) CHECK(std::isfinite(e.x) && std::isfinite(e.y) && std::isfinite(e.tilt));
+            CHECK(pkt.ambient.atmosphere[0] <= 0.15 + 1e-9);
+            CHECK(pkt.ambient.glitch == 0.0);  // glitch needs flashOptIn
+        }
+    }
+
+    // E46: rockets climb and open; never more than 3 bursts per second per monitor; Reduce Motion: twinkles only.
+    {
+        EffectsSimulation sim(9);
+        EffectLayerConfig fw{EffectId::E46_Fireworks, true, descriptorOf(EffectId::E46_Fireworks).defaults};
+        fw.params.density = 1.0;
+        sim.setEffectiveLayers({fw}, false, false);
+        int maxBursts = 0;
+        bool sawSpark = false;
+        for (int f = 0; f < 1200; ++f) {
+            sim.update(1.0 / 60.0, snap, {}, perf);
+            maxBursts = std::max(maxBursts, sim.fireworkBurstsLastSecond(0));
+            for (const auto& p : sim.particlePool()) if (p.active && p.role == RoleSpark) sawSpark = true;
+        }
+        CHECK(sawSpark);
+        CHECK(maxBursts >= 1 && maxBursts <= 3);
+        sim.setEffectiveLayers({fw}, true, false);
+        for (int f = 0; f < 600; ++f) sim.update(1.0 / 60.0, snap, {}, perf);
+        bool rocket = false;
+        for (const auto& p : sim.particlePool()) if (p.active && (p.role == RoleRocket || p.role == RoleSpark)) rocket = true;
+        CHECK(!rocket);
+    }
+
+    // E55: a greeting shows, then hides by itself; a countdown under an hour stays.
+    {
+        EffectsSimulation sim(3);
+        EffectLayerConfig b{EffectId::E55_TextBanner, true, descriptorOf(EffectId::E55_TextBanner).defaults};
+        b.params.style = std::uint8_t(BannerStyle::Greeting);
+        sim.setEffectiveLayers({b}, false, false);
+        sim.setBanner("Hello", -1);
+        for (int f = 0; f < 120; ++f) sim.update(1.0 / 60.0, snap, {}, perf);
+        CHECK(sim.buildRenderPacket(snap).banner.alpha > 0.5);
+        for (int f = 0; f < 60 * 14; ++f) sim.update(1.0 / 60.0, snap, {}, perf);
+        CHECK(sim.buildRenderPacket(snap).banner.alpha < 0.05);
+        b.params.style = std::uint8_t(BannerStyle::Countdown);
+        sim.setEffectiveLayers({b}, false, false);
+        sim.setBanner("2027", 1800);
+        for (int f = 0; f < 60 * 20; ++f) sim.update(1.0 / 60.0, snap, {}, perf);
+        const auto pkt = sim.buildRenderPacket(snap);
+        CHECK(pkt.banner.countdown && pkt.banner.remainingSec == 1800 && pkt.banner.alpha > 0.9);
+    }
+
+    // E51: decor stands on the window top, clear of the caption buttons, and springs in.
+    {
+        EffectsSimulation sim(5);
+        EffectLayerConfig d{EffectId::E51_LedgeDecor, true, descriptorOf(EffectId::E51_LedgeDecor).defaults};
+        sim.setEffectiveLayers({d}, false, false);
+        for (int f = 0; f < 180; ++f) sim.update(1.0 / 60.0, snap, {}, perf);
+        int n = 0;
+        for (const auto& e : sim.buildRenderPacket(snap).entities) {
+            if (e.kind != EntityKind::LedgeDecor || !e.visible) continue;
+            ++n;
+            CHECK(e.y == w.bounds.y);
+            CHECK(e.x >= w.bounds.x + 24.0 - 1e-6 && e.x <= w.bounds.right() - 140.0 + 1e-6);
+            CHECK(e.appear > 0.9 && e.appear < 1.2);
+        }
+        CHECK(n >= 1);
+    }
+}
+
 TEST(effects_dynamic_rules_calendar_lunar_and_suppression) {
     using namespace mc::effects;
     CHECK(isVietnameseTetWindow(2026, 2, 17));

@@ -3,7 +3,9 @@
 // Pure C++20 (no <windows.h>): drives both production desktop overlay rendering and Effect Studio preview.
 #include <cmath>
 #include <cstdint>
+#include <algorithm>
 #include <map>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -149,7 +151,13 @@ struct Particle {
     // Seconds left as a thrown clump: shaken off a moving window it keeps that window's momentum and falls like a
     // lump (stronger pull, little drag) until it lands or the time runs out, then drifts like a flake again.
     double fling = 0.0;
+    // Event-theme bodies: rockets (E46), lanterns on water (E48), quantum points (E56) keep a home line or a fuse here.
+    double anchorY = 0.0;
+    std::uint8_t role = 0;    // ParticleRole
 };
+
+// What a themed particle is doing (Particle::role); 0 for every E01-E45 particle.
+enum ParticleRole : std::uint8_t { RoleNone = 0, RoleRocket, RoleSpark, RoleTwinkle, RoleLanternFloat, RoleQuantum, RoleMusicMote };
 
 struct SnowBankState {
     SurfaceId surface;
@@ -281,6 +289,9 @@ enum class EntityKind : std::uint8_t {
     StarLantern,
     Pumpkin,
     SeaCreature,
+    Flyer,        // E50, style = FlyerStyle
+    LedgeDecor,   // E51, style = DecorStyle
+    Walker,       // E52, style = WalkerStyle
 };
 
 enum class EntityState : std::uint8_t { Idle, Walk, Sleep, Jump, Fall, Fly, Perch, Grow, Hidden };
@@ -304,6 +315,10 @@ struct DesktopEntity {
     int facing = 1;          // -1 left, +1 right
     std::uint32_t seed = 0;
     bool visible = true;
+    std::uint8_t style = 0;  // Flyer / LedgeDecor / Walker material
+    // Spring-hung decor and walkers: tilt (rad) and its rate, driven by the window's acceleration; pop-in scale.
+    double tilt = 0.0, tiltV = 0.0;
+    double appear = 1.0;     // [0, 1] scale-in (spring) when placed, scale-out before it moves
 };
 
 struct MotionOutline {
@@ -351,6 +366,25 @@ struct AmbientOverlayState {
     double spotlightDim = 0.35;
     double cursorX = 0.0, cursorY = 0.0;
     bool cursorValid = false;
+    // Event themes (E48, E52, E53, E54, E55, E56, E57): opacities eased toward their layer's setting.
+    double themeWater = 0.0;                              // calm water strip at the bottom (E48, E52 dragon boat)
+    double backdrop[int(BackdropStyle::Count)] = {};      // E53 per style
+    double atmosphere[int(AtmosphereStyle::Count)] = {};  // E54 per style, never above 0.15
+    std::uint32_t atmosphereTint = 0x7C3AED;
+    double glitch = 0.0;                                  // E54 Glitch, a short slice now and then (opt-in)
+    double glitchSeed = 0.0;
+    double quantum = 0.0;                                 // E56 link opacity
+    double musicLevel = 0.0;                              // E57 smoothed output level [0, 1]
+    double musicGlow = 0.0;
+};
+
+// E55: what the banner says, eased in and out. Text is UTF-8; the renderer caches its glyphs.
+struct BannerState {
+    std::string text;               // greeting, or the caption over a countdown
+    long long remainingSec = -1;    // >= 0: a countdown is shown
+    double alpha = 0.0;             // eased visibility
+    double rise = 0.0;              // [0, 1] slide-in progress (eased)
+    bool countdown = false;
 };
 
 struct EphemeralCursorInput {
@@ -380,6 +414,7 @@ struct RenderPacket {
     std::vector<RingRipple> ripples;
     std::vector<CursorTrailNode> cursorTrail;
     AmbientOverlayState ambient;
+    BannerState banner;
 };
 
 // The window rectangles effects must stay out of for a layering mode (empty for OverWindows): every shown window,
@@ -451,6 +486,13 @@ public:
     void setEffectiveLayers(const std::vector<EffectLayerConfig>& layers, bool reduceMotion, bool allowPoc);
     void triggerCelebrationBurst(EffectId id = EffectId::E29_NewYear, const SceneSnapshot* snap = nullptr);
     void notifyDesktopSwitch(int direction);
+    // E55 text from the rule engine: greeting text and, for a countdown, the seconds left (-1 = none).
+    void setBanner(const std::string& text, long long remainingSec);
+    // E57: the system output peak level [0, 1], sampled by the manager only while E57 is on.
+    void setAudioLevel(double level) { audioLevel_ = std::clamp(level, 0.0, 1.0); }
+    bool wantsAudioLevel() const;
+    // Fireworks opened on a monitor during the last second (E46, at most 3).
+    int fireworkBurstsLastSecond(int monitorIndex) const;
 
     // Advances fixed-step simulation by `elapsedSec` (monotonic delta, clamped to kMaxElapsedInput).
     // Returns number of fixed steps executed.
@@ -512,6 +554,17 @@ private:
     void updateEntities(double h, const SceneSnapshot& snap, const EphemeralCursorInput& cursor);
     void updateAmbientAndMotion(double h, const SceneSnapshot& snap, const EphemeralCursorInput& cursor);
     void spawnDissolveBurst(const Rect& bounds, int monitorIndex, float dpiScale, const EffectParams& p);
+    // Event themes (effects_simulation_themes.cpp).
+    void spawnThemeParticles(const EffectLayerConfig& layer, double h, const SceneSnapshot& snap,
+                             const PerformancePolicy& perf, int& burstBudget);
+    // Material for themed sprites: gravity, drag, turbulence, top speed and side flutter. False for other sprites.
+    bool themedMaterial(const Particle& p, const EffectParams& pr, double d, double& grav, double& drag,
+                        double& turbAmp, double& maxSpeed, double& flutterX) const;
+    // Rockets that open, lanterns that bob on the water, quantum points: true when the particle was handled here.
+    bool stepThemedParticle(Particle& p, double h, const SceneSnapshot& snap, const PerformancePolicy& perf);
+    void burstFirework(const Particle& rocket, int style, const PerformancePolicy& perf);
+    void updateThemeEntities(double h, const SceneSnapshot& snap, const EphemeralCursorInput& cursor);
+    void updateThemeAmbient(double h, const SceneSnapshot& snap);
 
     std::uint32_t rng_ = 0x5EED1234u;
     double accumulator_ = 0.0;
@@ -520,7 +573,7 @@ private:
     bool allowPoc_ = false;
 
     std::vector<EffectLayerConfig> layers_;
-    std::map<EffectId, double> spawnAccum_;
+    std::map<int, double> spawnAccum_;  // per effect and style
     CollisionScene collision_;
     std::uint64_t lastSceneRev_ = 0;
     std::uint64_t lastDesktopToken_ = 0;
@@ -552,6 +605,14 @@ private:
     std::uint64_t droppedSpawns_ = 0;
     std::uint64_t shedDeposits_ = 0;
     int allocHint_ = 0;  // where the last free particle slot was found
+    // Event themes.
+    std::string bannerText_;
+    long long bannerRemaining_ = -1;
+    double bannerShownFor_ = 0.0;     // seconds the current greeting has been on screen
+    BannerState banner_;
+    double audioLevel_ = 0.0;
+    std::vector<std::pair<int, double>> fireworkBursts_;  // (monitor, sim time) of the last second's bursts
+    double nextGlitchAt_ = 0.0;
 };
 
 }  // namespace mc::effects

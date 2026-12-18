@@ -34,10 +34,20 @@ const WindowGeom* findWindow(const SceneSnapshot& snap, SurfaceId id) {
     return nullptr;
 }
 
+// Light flat things that drift down, play with the pointer and settle on ledges piece by piece (petals, leaves, and
+// the falling Event Theme items of E49).
 bool isBotanical(SpriteKind k) {
-    return k == SpriteKind::GoldenMaiWhole || k == SpriteKind::GoldenMaiPetal || k == SpriteKind::PeachBlossomWhole ||
-           k == SpriteKind::PeachBlossomPetal || k == SpriteKind::SakuraPetal || k == SpriteKind::AutumnLeaf ||
-           k == SpriteKind::RosePetal;
+    switch (k) {
+    case SpriteKind::GoldenMaiWhole: case SpriteKind::GoldenMaiPetal: case SpriteKind::PeachBlossomWhole:
+    case SpriteKind::PeachBlossomPetal: case SpriteKind::SakuraPetal: case SpriteKind::AutumnLeaf: case SpriteKind::RosePetal:
+    case SpriteKind::LuckyEnvelope: case SpriteKind::LotusPetal: case SpriteKind::BambooLeaf: case SpriteKind::Clover:
+    case SpriteKind::GoldCoin: case SpriteKind::GoldStar: case SpriteKind::WhiteFeather: case SpriteKind::TulipPetal:
+    case SpriteKind::MarigoldPetal: case SpriteKind::Candy: case SpriteKind::PaperLetter: case SpriteKind::WhiteChocolate:
+    case SpriteKind::GraduationCap: case SpriteKind::PixelCoin:
+        return true;
+    default:
+        return false;
+    }
 }
 
 // Height of the snow on a bank at a local x, in px (0 off the bank).
@@ -640,14 +650,18 @@ void EffectsSimulation::spawnLayerParticles(const EffectLayerConfig& layer, doub
     case EffectId::E30_Halloween: baseRate = 18.0; break;
     case EffectId::E31_ValentinesDay: baseRate = 24.0; break;
     case EffectId::E32_Birthday: baseRate = 16.0; break;
-    default: return;
+    default: spawnThemeParticles(layer, h, snap, perf, burstBudget); return;
+    }
+    if (layer.effectId == EffectId::E07_Rain && pr.style == std::uint8_t(RainStyle::LiquidGlass)) {
+        spawnThemeParticles(layer, h, snap, perf, burstBudget);  // beads on the glass instead of falling streaks
+        return;
     }
 
     int enabledMonitors = 0;
     for (const auto& m : snap.monitors) if (m.enabled) ++enabledMonitors;
     if (enabledMonitors == 0) return;
 
-    double& acc = spawnAccum_[layer.effectId];
+    double& acc = spawnAccum_[int(layer.effectId) * 256 + int(pr.style)];
     acc += baseRate * pr.density * qScale * double(enabledMonitors) * h;
     int toSpawn = int(std::floor(acc));
     acc -= double(toSpawn);
@@ -838,7 +852,7 @@ void EffectsSimulation::spawnLayerParticles(const EffectLayerConfig& layer, doub
 
         case EffectId::E14_Stardust:
         case EffectId::E27_MidAutumn: {
-            const bool shooting = (layer.effectId == EffectId::E14_Stardust) && (rand01() < 0.04) && !reduceMotion_;
+            const bool shooting = (layer.effectId == EffectId::E14_Stardust) && (rand01() < pr.shootingRatio) && !reduceMotion_;
             p->sprite = shooting ? SpriteKind::ShootingStar : SpriteKind::StarPoint;
             p->x = randRange(mon.bounds.x, mon.bounds.right());
             p->y = randRange(mon.bounds.y, mon.bounds.y + mon.bounds.h * (shooting ? 0.45 : 0.95));
@@ -892,6 +906,21 @@ void EffectsSimulation::spawnLayerParticles(const EffectLayerConfig& layer, doub
 
         case EffectId::E20_DigitalRain: {
             p->sprite = SpriteKind::DigitalGlyph;
+            if (pr.style == std::uint8_t(DigitalRainStyle::Terminal)) {
+                // Lines of made-up code sliding sideways along fixed rows, amber or green like an old terminal.
+                const double rowH = std::max(16.0, 20.0 * d * pr.size);
+                const int rows = std::max(1, int(mon.bounds.h / rowH));
+                p->x = mon.bounds.x - randRange(4.0, 40.0) * d;
+                p->y = mon.bounds.y + (int(rand01() * rows) + 0.5) * rowH;
+                p->vx = randRange(90.0, 170.0) * d * pr.speed;
+                p->vy = 0.0;
+                p->sizePx = rowH * 0.8;
+                p->variant = std::uint8_t(rand01() * 36.0);
+                p->lifetime = mon.bounds.w / std::max(1.0, p->vx) + 0.5;
+                p->colorRgb = pr.tintRgb ? pr.tintRgb : (rand01() < 0.7 ? 0x4ADE80 : 0xFBBF24);
+                p->canCollide = false; p->canAccumulate = false;
+                break;
+            }
             const double colW = std::max(14.0, 18.0 * d * pr.size);
             const int cols = std::max(1, int(mon.bounds.w / colW));
             p->x = mon.bounds.x + (int(rand01() * cols) + 0.5) * colW;
@@ -1759,8 +1788,11 @@ void EffectsSimulation::updateEntities(double h, const SceneSnapshot& snap, cons
     ensureCount(EntityKind::Pumpkin, layerActive(EffectId::E30_Halloween, &lp) ? std::min(5, std::max(1, int(std::round(1 + 4 * lp->params.density)))) : 0, lp ? lp->params.size : 1.0);
     ensureCount(EntityKind::SeaCreature, layerActive(EffectId::E18_Underwater, &lp) ? std::min(5, std::max(1, int(std::round(1 + 4 * lp->params.density)))) : 0, lp ? lp->params.size : 1.0);
 
+    updateThemeEntities(h, snap, cursor);
+
     // Step entity FSMs (E21-E25, E26, E27, E30, E18).
     for (auto& e : entities_) {
+        if (int(e.kind) >= int(EntityKind::Flyer)) continue;  // event-theme entities: updateThemeEntities
         e.animPhase += h * (reduceMotion_ ? 0.3 : 2.8);
         e.stateTimer -= h;
 
@@ -1998,6 +2030,8 @@ void EffectsSimulation::updateAmbientAndMotion(double h, const SceneSnapshot& sn
     }
     ambient_.stormGlow = std::max(0.0, ambient_.stormGlow - 0.65 * h);
 
+    updateThemeAmbient(h, snap);
+
     // E41 Workspace Transition veil decay.
     ambient_.workspaceVeil = std::max(0.0, ambient_.workspaceVeil - 3.2 * h);
 
@@ -2127,8 +2161,11 @@ void EffectsSimulation::stepFixed(double h, const SceneSnapshot& snap, const Eph
             }
         }
 
+        if (p.role != RoleNone && stepThemedParticle(p, h, snap, perf)) continue;
+
         // Material-specific aerodynamic parameters (PHY-02): terminal velocity v_term = grav / drag.
         double grav = 160.0 * pr.gravity * pr.speed * d;
+        double themeFlutter = 0.0;
         double drag = 1.6;
         double turbAmp = 45.0 * d;
         double maxSpeed = 480.0 * d;
@@ -2153,7 +2190,7 @@ void EffectsSimulation::stepFixed(double h, const SceneSnapshot& snap, const Eph
         case SpriteKind::DigitalGlyph:
         case SpriteKind::ShootingStar: grav = 0.0; drag = 0.0; turbAmp = 0.0; maxSpeed = 900.0 * d; break;
         case SpriteKind::Heart: grav = -95.0 * pr.speed * d; drag = 1.7; turbAmp = 42.0 * d; maxSpeed = 160.0 * d; break;
-        default: break;
+        default: themedMaterial(p, pr, d, grav, drag, turbAmp, maxSpeed, themeFlutter); break;
         }
         // Thrown off a moving window: snow falls as a lump (a strong pull, little air drag) and a petal keeps most of
         // its throw, so what the window flung carries on as it was moving and then drops, instead of stopping dead.
@@ -2183,6 +2220,7 @@ void EffectsSimulation::stepFixed(double h, const SceneSnapshot& snap, const Eph
                 flutterX = std::sin(simTime_ * 2.0 + p.phase) * 95.0 * d;
         }
 
+        if (!reduceMotion_ && !flung) flutterX += themeFlutter;
         const double turb = reduceMotion_ ? 0.0 : coherentNoise(p.x, p.y, simTime_, p.seed) * turbAmp;
         double ax = windForceX + flutterX + turb;
         // A tumbling flat body falls slower face-down than edge-on (same mean rate), and glides sideways while tilted.
@@ -2233,6 +2271,26 @@ void EffectsSimulation::stepFixed(double h, const SceneSnapshot& snap, const Eph
                 const double forceMag = std::clamp(strength * 420.0 * falloff * d, -500.0 * d, 500.0 * d);
                 ax += (dx / dist) * forceMag;
                 ay += (dy / dist) * forceMag;
+            }
+        }
+
+        // E53 Black Hole: everything nearby spirals in and is gone at the centre.
+        if (ambient_.backdrop[int(BackdropStyle::BlackHole)] > 0.05 && p.monitorIndex >= 0 && p.monitorIndex < int(snap.monitors.size())) {
+            const Rect& mb = snap.monitors[p.monitorIndex].bounds;
+            const double cx = mb.x + mb.w * 0.70, cy = mb.y + mb.h * 0.30;
+            const double R = std::min(mb.w, mb.h) * 0.42;
+            const double dx = cx - p.x, dy = cy - p.y;
+            const double dist = std::sqrt(dx * dx + dy * dy + 1.0);
+            if (dist < 16.0 * d) {
+                p.active = false;
+                --activeParticleCount_;
+                continue;
+            }
+            if (dist < R) {
+                const double f = (1.0 - dist / R) * ambient_.backdrop[int(BackdropStyle::BlackHole)] * 900.0 * d;
+                ax += (dx / dist) * f - (dy / dist) * f * 0.8;  // inward plus a swirl
+                ay += (dy / dist) * f + (dx / dist) * f * 0.8;
+                p.omega += 3.0 * h;
             }
         }
 
@@ -2499,8 +2557,8 @@ RenderPacket EffectsSimulation::buildRenderPacket(const SceneSnapshot& snap) con
     pkt.entities = entities_;
     if (rem > 0.0) {
         for (auto& e : pkt.entities) {
-            if (e.kind == EntityKind::Butterfly || e.kind == EntityKind::SeaCreature) {
-                if (e.state != EntityState::Perch) { e.x += e.vx * rem; e.y += e.vy * rem; }
+            if (e.kind == EntityKind::Butterfly || e.kind == EntityKind::SeaCreature || e.kind == EntityKind::Flyer) {
+                if (e.state != EntityState::Perch && e.state != EntityState::Hidden) { e.x += e.vx * rem; e.y += e.vy * rem; }
             } else if (e.state == EntityState::Fall) {
                 e.y += e.vy * rem;
             }
@@ -2513,6 +2571,7 @@ RenderPacket EffectsSimulation::buildRenderPacket(const SceneSnapshot& snap) con
     }
     pkt.cursorTrail = cursorTrail_;
     pkt.ambient = ambient_;
+    pkt.banner = banner_;
     return pkt;
 }
 
