@@ -80,6 +80,9 @@ struct Particle {
     // Resting on the mouse pointer: offset from its hotspot, time left, and a pause before it can land there again.
     bool perched = false;
     double perchDx = 0.0, perchDy = 0.0, perchHold = 0.0, perchCooldown = 0.0;
+    // Seconds left as a thrown clump: shaken off a moving window it keeps that window's momentum and falls like a
+    // lump (stronger pull, little drag) until it lands or the time runs out, then drifts like a flake again.
+    double fling = 0.0;
 };
 
 struct SnowBankState {
@@ -95,6 +98,11 @@ struct SnowBankState {
     bool visible = true;
     std::vector<float> mass;       // bounded <= kHardMaxSnowBinsPerSegment
     std::vector<float> roughSeed;  // deterministic per-bin irregular crest factor [0.82, 1.18]
+    // The layer as a whole slides along its ledge when the window's push beats friction: bin 0 sits slideX px right
+    // of the window's left edge ([0, binWidth) between steps), moving at slideV relative to the window.
+    double slideX = 0.0, slideV = 0.0;
+    Rect lastBounds;  // the window last step: a resize keeps on screen what still has support
+    bool hasLast = false;
 };
 
 struct DiscreteDeposit {
@@ -116,6 +124,9 @@ struct DiscreteDeposit {
     double adhesion = 0.6;
     std::uint32_t colorRgb = 0xFFD329;
     bool visible = true;
+    double slideV = 0.0;               // sliding along the ledge, relative to the window
+    double lastWx = 0.0, lastWy = 0.0, lastW = 0.0;  // the window last step (resize, and where to drop it on close)
+    bool hasLast = false;
 };
 
 struct WaterDropletState {
@@ -315,6 +326,22 @@ std::vector<Rect> visibleRegionRects(const Rect& area, const std::vector<Rect>& 
 // Refreshes each frame stays on a monitor so the display itself keeps the beat (Present's sync interval), or 0 when
 // no whole number fits: the rate would go over the cap by more than 5 %, need more than DXGI's 4, or sit between two
 // (144 Hz at 60 FPS). A monitor slower than the cap shows every refresh.
+// Loose material on a ledge that moves with its window, in the window's frame: inertia pushes it by -windowAx. It
+// stays put while that push is within static friction (muS * normal), then slides with kinetic friction until it
+// rests on the ledge again. `normal` is the load pressing it down (its stickiness, less the window's downward
+// acceleration). Returns the new velocity relative to the ledge.
+inline double slideOnLedge(double relV, double windowAx, double normal, double muS, double muK, double h) {
+    const double push = -windowAx;
+    const double grip = muS * std::max(0.0, normal);
+    if (relV == 0.0) {
+        if (std::abs(push) <= grip) return 0.0;
+        return (push - std::copysign(muK * std::max(0.0, normal), push)) * h;
+    }
+    const double v = relV + (push - std::copysign(muK * std::max(0.0, normal), relV)) * h;
+    if ((v > 0.0) != (relV > 0.0) && std::abs(push) <= grip) return 0.0;  // friction brought it to rest
+    return v;
+}
+
 inline int pacedSyncInterval(double refreshHz, int fpsCap) {
     if (refreshHz <= 1.0 || fpsCap <= 0) return 0;
     const double ratio = refreshHz / fpsCap;
@@ -400,6 +427,10 @@ private:
     double randRange(double lo, double hi);
     bool layerActive(EffectId id, const EffectLayerConfig** out = nullptr) const;
     Particle* allocParticle(int globalCap);
+    // Turns `mass` of snow at a spot of a bank into a few falling clumps moving at (vx, vy); returns the mass taken.
+    float shedSnowMass(const SnowBankState& b, double x0, double x1, double yTop, float mass, double vx, double vy,
+                       int globalCap, int& budget);
+    void shedDiscrete(const DiscreteDeposit& d, double x, double y, double vx, double vy, bool fling, int globalCap);
 
     void syncSceneChanges(const SceneSnapshot& snap);
     void stepFixed(double h, const SceneSnapshot& snap, const EphemeralCursorInput& cursor, const PerformancePolicy& perf);
@@ -454,6 +485,7 @@ private:
     double lastBurstTime_ = -10.0;
     std::uint64_t droppedSpawns_ = 0;
     std::uint64_t shedDeposits_ = 0;
+    int allocHint_ = 0;  // where the last free particle slot was found
 };
 
 }  // namespace mc::effects

@@ -11,6 +11,7 @@
 
 #include "core/windows_build.h"
 #include "diagnostics/log.h"
+#include "effects/effects_renderer.h"
 #include "rendering/effect_preview_draw.h"
 #include "rendering/frame_pacer.h"
 
@@ -553,6 +554,7 @@ bool ControlCenterWindow::ensureD2D() {
 }
 
 void ControlCenterWindow::discardD2D() {
+    preview_.reset();
     brush_.Reset();
     fmtBrand_.Reset();
     fmtTitle_.Reset();
@@ -992,22 +994,28 @@ void ControlCenterWindow::rebuildScene() {
             // Preview banner card
             {
                 const double cardTop = y;
-                const double artW = px(176.0), artH = px(102.0);
+                // A live demo across the card (the real simulation on a mock desktop), the name and text below it.
+                const double artW = colW - pad * 2;
+                const double artH = std::clamp(std::round(artW * 0.42), px(190.0), px(300.0));
                 const double bx = colX + pad, by = y + px(14.0);
+                const double btnW = px(150.0);
+                const double textY = by + artH + px(12.0);
                 PreviewBanner b;
                 b.artRect = {bx, by, artW, artH};
-                b.titleRect = {bx + artW + px(16.0), by + px(2.0), std::max(0.0, colW - pad * 2 - artW - px(16.0)), px(24.0)};
-                b.descRect = {bx + artW + px(16.0), by + px(30.0), b.titleRect.w, px(44.0)};
+                b.titleRect = {bx, textY, std::max(0.0, artW - btnW - px(12.0)), px(24.0)};
+                b.descRect = {bx, textY + px(28.0), artW, px(40.0)};
                 b.effectId = fxSelected_;
+                b.params = p;
                 b.active = on;
                 b.title = toWide(desc.code) + L" — " + effectName(desc, vi);
                 b.desc = effectDescription(desc, vi);
                 banners_.push_back(std::move(b));
 
-                addButton(ID_FX_PARAM_ENABLE, {bx + artW + px(16.0), by + artH - px(28.0), px(138.0), px(28.0)},
+                addButton(ID_FX_PARAM_ENABLE, {bx + artW - btnW, textY - px(2.0), btnW, px(28.0)},
                           on ? T(L"Active (Click to Off)", L"Đang bật (bấm để tắt)") : T(L"Enable Effect", L"Bật hiệu ứng"), on);
-                cards_.push_back({{colX, cardTop, colW, artH + px(28.0)}, L"", L"", false});
-                y = cardTop + artH + px(28.0) + gap;
+                const double cardBottom = textY + px(28.0) + px(40.0) + px(10.0);
+                cards_.push_back({{colX, cardTop, colW, cardBottom - cardTop}, L"", L"", false});
+                y = cardBottom + gap;
             }
 
             // Sliders card
@@ -1225,7 +1233,7 @@ void ControlCenterWindow::render() {
     const double navY = navIndicatorY_.value(now);
     const bool hoverAnimActive = (hoverCtrl_ >= 0 && hoverCtrl_ < int(controls_.size()) &&
                                   controls_[std::size_t(hoverCtrl_)].kind == ControlKind::EffectCard && !reducedMotion());
-    const bool stillAnim = !navIndicatorY_.settled(now) || hoverAnimActive;
+    bool stillAnim = !navIndicatorY_.settled(now) || hoverAnimActive;
     const bool vi = host_.config && host_.config().language == "vi";
 
     const double s = dpiScale();
@@ -1315,7 +1323,8 @@ void ControlCenterWindow::render() {
     // Preview banners (Parameters tab)
     for (const auto& b : banners_) {
         if (b.artRect.bottom() < shell_.viewport.y - 20.0 || b.artRect.y > shell_.viewport.bottom() + 20.0) continue;
-        ui::drawEffectPreviewArtwork(rt_.Get(), brush_.Get(), b.artRect, px(8.0), b.effectId, b.active);
+        if (drawEffectPreview(b, now)) stillAnim = true;  // the live demo keeps frames coming while it shows
+        else ui::drawEffectPreviewArtwork(rt_.Get(), brush_.Get(), b.artRect, px(8.0), b.effectId, b.active);
         brush_->SetColor(toColor(theme_.textPrimary));
         rt_->DrawTextW(b.title.c_str(), UINT32(b.title.size()), fmtHeading_.Get(), toRect(b.titleRect), brush_.Get());
         brush_->SetColor(toColor(theme_.textSecondary));
@@ -1384,8 +1393,20 @@ void ControlCenterWindow::render() {
             rt_->DrawTextW(c.title.c_str(), UINT32(c.title.size()), fmtHeading_.Get(),
                            toRect({textX, titleY, textW, px(20.0)}), brush_.Get());
             brush_->SetColor(toColor(theme_.textMuted));
-            rt_->DrawTextW(c.subtitle.c_str(), UINT32(c.subtitle.size()), fmtSubWrap_.Get(),
-                           toRect({textX, titleY + px(21.0), textW, px(30.0)}), brush_.Get());
+            {
+                // Two lines at most, ending in an ellipsis: the full text is on the Parameters tab.
+                Microsoft::WRL::ComPtr<IDWriteTextLayout> lay;
+                const float descH = float(px(31.0));
+                if (SUCCEEDED(dwrite_->CreateTextLayout(c.subtitle.c_str(), UINT32(c.subtitle.size()), fmtSubWrap_.Get(),
+                                                        float(textW), descH, &lay))) {
+                    DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_WORD, 0, 0};
+                    Microsoft::WRL::ComPtr<IDWriteInlineObject> ellip;
+                    if (SUCCEEDED(dwrite_->CreateEllipsisTrimmingSign(lay.Get(), &ellip))) lay->SetTrimming(&trim, ellip.Get());
+                    rt_->PushAxisAlignedClip(toRect({textX, titleY + px(21.0), textW, double(descH)}), D2D1_ANTIALIAS_MODE_ALIASED);
+                    rt_->DrawTextLayout(D2D1::Point2F(float(textX), float(titleY + px(21.0))), lay.Get(), brush_.Get());
+                    rt_->PopAxisAlignedClip();
+                }
+            }
 
             // Bottom status hint + Tune button
             const double footY = c.auxHitRect.y;
@@ -1486,6 +1507,7 @@ void ControlCenterWindow::render() {
 
     const HRESULT hr = rt_->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET) {
+        preview_.reset();
         rt_.Reset();
         brush_.Reset();
         InvalidateRect(hwnd_, nullptr, FALSE);
@@ -2137,6 +2159,212 @@ LRESULT ControlCenterWindow::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     return DefWindowProcW(hwnd_, msg, wp, lp);
+}
+
+// ---------- Live effect demo (Parameters tab) ----------
+
+struct ControlCenterWindow::EffectPreview {
+    effects::EffectsSimulation sim{0x9E37A11u};
+    effects::PerformancePolicy perf;
+    effects::EffectAssets assets;
+    Microsoft::WRL::ComPtr<ID2D1BitmapRenderTarget> target;
+    Microsoft::WRL::ComPtr<ID2D1DeviceContext> dc;
+    UINT w = 0, h = 0;
+    bool hasEffect = false;
+    effects::EffectId id = effects::EffectId::E01_WinterSnow;
+    effects::EffectParams params;
+    effects::SceneSnapshot snap;
+    double start = 0.0, last = 0.0, cycleT = 0.0;
+    double offsetX = 0.0, vx = 0.0, ax = 0.0;
+    bool wasMinimized = false;
+};
+
+namespace {
+
+double smooth01(double t) {
+    t = std::clamp(t, 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+// The mock window slides over and back once every 9 s: slowly out, briskly back, so what lies on it rides along
+// and then slides; window-motion effects get a move, a refocus and (for the dissolve) a minimize to show.
+double demoWindowOffset(double t, double amp) {
+    if (t >= 5.0 && t < 6.4) return amp * smooth01((t - 5.0) / 1.4);
+    if (t >= 6.4 && t < 6.9) return amp * (1.0 - smooth01((t - 6.4) / 0.5));
+    return 0.0;
+}
+
+bool isCursorEffect(effects::EffectId id) {
+    return id == effects::EffectId::E42_CursorTrail || id == effects::EffectId::E43_ClickRipple ||
+           id == effects::EffectId::E44_ParticleAttraction || id == effects::EffectId::E45_CursorSpotlight ||
+           id == effects::EffectId::E19_MagicDust;
+}
+
+}  // namespace
+
+bool ControlCenterWindow::drawEffectPreview(const PreviewBanner& b, double now) {
+    using namespace effects;
+    if (!rt_ || IsIconic(hwnd_)) return false;
+    const UINT W = UINT(std::max(1.0, std::round(b.artRect.w)));
+    const UINT H = UINT(std::max(1.0, std::round(b.artRect.h)));
+    if (!preview_) preview_ = std::make_shared<EffectPreview>();
+    auto& pv = *preview_;
+    if (!pv.target || pv.w != W || pv.h != H) {
+        pv.target.Reset();
+        pv.dc.Reset();
+        if (FAILED(rt_->CreateCompatibleRenderTarget(D2D1::SizeF(float(W), float(H)), D2D1::SizeU(W, H),
+                                                     D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+                                                     D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &pv.target)) ||
+            FAILED(pv.target.As(&pv.dc))) {
+            preview_.reset();
+            return false;
+        }
+        if (!pv.assets.ready()) {
+            Microsoft::WRL::ComPtr<ID2D1Device> dev;
+            pv.dc->GetDevice(&dev);
+            if (!dev || !pv.assets.init(dev.Get(), d2dFactory_.Get())) {
+                preview_.reset();
+                return false;
+            }
+        }
+        pv.w = W;
+        pv.h = H;
+        pv.hasEffect = false;  // a new size is a new scene
+    }
+
+    const float sceneDpi = float(dpiScale() * 0.8);
+    const double winW = W * 0.56, winY = H * 0.44;
+    const bool restart = !pv.hasEffect || pv.id != b.effectId;
+    if (restart || !(pv.params == b.params)) {
+        pv.sim.setEffectiveLayers({EffectLayerConfig{b.effectId, true, b.params}}, reducedMotion(), true);
+        pv.params = b.params;
+    }
+    if (restart) {
+        pv.sim.clearRuntimeDeposits();
+        pv.id = b.effectId;
+        pv.hasEffect = true;
+        pv.perf.configure(QualityLevel::High, 60, false);
+        pv.snap = {};
+        pv.snap.revision = 1;
+        pv.snap.desktopValid = true;
+        pv.snap.desktopToken = 1;
+        pv.snap.monitors = {{"PREVIEW", {0, 0, double(W), double(H)}, {0, 0, double(W), double(H)}, sceneDpi, 60, true, true}};
+        WindowGeom win;
+        win.id = {0x56454C4Fu, 1};
+        win.bounds = {W * 0.2, winY, winW, H * 0.62};
+        win.dpiScale = sceneDpi;
+        win.focused = true;
+        pv.snap.windows = {win};
+        pv.offsetX = pv.vx = pv.ax = 0.0;
+        pv.wasMinimized = false;
+        pv.start = pv.last = now;
+        pv.cycleT = 0.0;
+        // Start from a scene that has been running a while, so what settles on the window is already there (slow
+        // snow takes seconds to get down): 10 s, four of its 60 Hz steps per call (the most it takes at once).
+        for (int i = 0; i < 150; ++i) pv.sim.update(4.0 / 60.0, pv.snap, {}, pv.perf);
+    }
+
+    // Script one 9 s cycle of window motion.
+    const double dt = std::clamp(now - pv.last, 0.0, 0.05);
+    pv.last = now;
+    const double prevT = pv.cycleT;
+    pv.cycleT = std::fmod(now - pv.start, 9.0);
+    const bool wrapped = pv.cycleT < prevT;
+    auto& win = pv.snap.windows[0];
+    const double off = reducedMotion() ? 0.0 : demoWindowOffset(pv.cycleT, W * 0.16);
+    const double vx = dt > 0.0 ? (off - pv.offsetX) / dt : 0.0;
+    win.ax = dt > 0.0 ? std::clamp((vx - pv.vx) / std::max(dt, 1.0 / 60.0), -15000.0, 15000.0) : 0.0;
+    win.ax = pv.ax + (win.ax - pv.ax) * std::min(1.0, dt / 0.06);
+    pv.ax = win.ax;
+    pv.vx = vx;
+    win.vx = vx;
+    win.vy = win.ay = 0.0;
+    const bool moved = std::abs(off - pv.offsetX) > 1e-6;
+    pv.offsetX = off;
+    win.bounds.x = W * 0.2 + off;
+    const bool focused = !(pv.cycleT > 7.6 && pv.cycleT < 8.0);
+    const bool minimized = b.effectId == EffectId::E36_ParticleDissolve && pv.cycleT > 7.2 && pv.cycleT < 8.4;
+    if (moved || focused != win.focused || minimized != win.minimized) ++pv.snap.revision;
+    win.focused = focused;
+    win.minimized = minimized;
+    if (b.effectId == EffectId::E41_WorkspaceTransition && wrapped) {
+        ++pv.snap.desktopToken;
+        ++pv.snap.revision;
+    }
+    if ((b.effectId == EffectId::E29_NewYear || b.effectId == EffectId::E32_Birthday) && (wrapped || prevT < 1.0) && pv.cycleT >= 1.0)
+        pv.sim.triggerCelebrationBurst(b.effectId, &pv.snap);
+
+    // The pointer: the real one over the demo, or for pointer effects a drawn path with a click now and then.
+    EphemeralCursorInput cur;
+    POINT pt{};
+    if (GetCursorPos(&pt) && ScreenToClient(hwnd_, &pt) && b.artRect.contains(double(pt.x), double(pt.y))) {
+        cur = {double(pt.x) - b.artRect.x, double(pt.y) - b.artRect.y, true, false, false};
+    } else if (isCursorEffect(b.effectId)) {
+        const double t = now - pv.start;
+        cur = {W * (0.5 + 0.34 * std::sin(t * 1.3)), H * (0.42 + 0.26 * std::sin(t * 2.1 + 0.7)), true, false, false};
+        cur.clickedLeft = b.effectId == EffectId::E43_ClickRipple && std::fmod(t, 1.2) < dt;
+    }
+    pv.sim.update(dt, pv.snap, cur, pv.perf);
+    RenderPacket pkt = pv.sim.buildRenderPacket(pv.snap);
+    pkt.layering = WindowLayering::OverWindows;
+
+    // Mock desktop: a dusk wallpaper and one window, then the effect on top, as on the real desktop.
+    auto* dc = pv.dc.Get();
+    pv.target->BeginDraw();
+    pv.target->SetTransform(D2D1::Matrix3x2F::Identity());
+    {
+        Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> stops;
+        const D2D1_GRADIENT_STOP gs[] = {{0.0f, D2D1::ColorF(0x1B2440)}, {0.6f, D2D1::ColorF(0x34466B)}, {1.0f, D2D1::ColorF(0x58607E)}};
+        Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> sky;
+        if (SUCCEEDED(dc->CreateGradientStopCollection(gs, 3, &stops)) &&
+            SUCCEEDED(dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, 0), D2D1::Point2F(0, float(H))),
+                                                    stops.Get(), &sky)))
+            dc->FillRectangle(D2D1::RectF(0, 0, float(W), float(H)), sky.Get());
+        else
+            dc->Clear(D2D1::ColorF(0x2A3656));
+    }
+    if (!win.minimized) {
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> br;
+        dc->CreateSolidColorBrush(D2D1::ColorF(0x2B303B), &br);
+        const float r = float(8.0 * sceneDpi);
+        const auto& wb = win.bounds;
+        const D2D1_RECT_F body = D2D1::RectF(float(wb.x), float(wb.y), float(wb.right()), float(wb.bottom()));
+        dc->FillRoundedRectangle(D2D1::RoundedRect(body, r, r), br.Get());
+        br->SetColor(D2D1::ColorF(0x3A404D));
+        const float bar = float(26.0 * sceneDpi);
+        dc->FillRectangle(D2D1::RectF(body.left, body.top + bar, body.right, body.top + bar + 1.0f), br.Get());
+        const D2D1_COLOR_F dots[] = {D2D1::ColorF(0xFF5F57), D2D1::ColorF(0xFEBC2E), D2D1::ColorF(0x28C840)};
+        for (int i = 0; i < 3; ++i) {
+            br->SetColor(dots[i]);
+            const float cx = body.left + float((14.0 + 18.0 * i) * sceneDpi), cy = body.top + bar * 0.5f;
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), float(5.0 * sceneDpi), float(5.0 * sceneDpi)), br.Get());
+        }
+        br->SetColor(D2D1::ColorF(0x4A5160));
+        for (int i = 0; i < 4; ++i) {
+            const float ly = body.top + bar + float((16.0 + 14.0 * i) * sceneDpi);
+            const float lw = float(wb.w) * (i % 2 ? 0.55f : 0.78f);
+            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(body.left + float(14 * sceneDpi), ly,
+                                                                   body.left + float(14 * sceneDpi) + lw - float(28 * sceneDpi),
+                                                                   ly + float(6 * sceneDpi)), 3.f, 3.f), br.Get());
+        }
+    }
+    drawPacketToContext(dc, d2dFactory_.Get(), dwrite_.Get(), pv.assets, pkt, pv.sim.collision(), {0, 0, double(W), double(H)},
+                        0, sceneDpi, 1.0f);
+    dc->SetTransform(D2D1::Matrix3x2F::Identity());
+    if (pv.target->EndDraw() == D2DERR_RECREATE_TARGET) {
+        preview_.reset();
+        return false;
+    }
+
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> bmp;
+    Microsoft::WRL::ComPtr<ID2D1BitmapBrush> brush;
+    if (SUCCEEDED(pv.target->GetBitmap(&bmp)) && SUCCEEDED(rt_->CreateBitmapBrush(bmp.Get(), &brush))) {
+        brush->SetTransform(D2D1::Matrix3x2F::Translation(float(b.artRect.x), float(b.artRect.y)));
+        const float r = float(std::round(10.0 * dpiScale()));
+        rt_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(float(b.artRect.x), float(b.artRect.y), float(b.artRect.right()),
+                                                                float(b.artRect.bottom())), r, r), brush.Get());
+    }
+    return true;
 }
 
 }  // namespace mc

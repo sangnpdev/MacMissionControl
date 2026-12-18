@@ -396,6 +396,7 @@ void EffectsManager::workerLoop() {
     double lastTick = nowMonotonicSec();
     double nextFrameDeadline = lastTick;
     double lastSceneCapture = -10.0;
+    double lastWindowMotion = -10.0;
     double lastPowerCheck = -10.0;
     bool cachedBattery = false;
     bool overlaysShown = false;
@@ -448,10 +449,15 @@ void EffectsManager::workerLoop() {
         if (cfg.quietMode) sup |= SuppressQuietMode;
         if (faulted) sup |= SuppressDeviceFault;
 
-        if (sup == SuppressNone && (now - lastSceneCapture >= (1.0 / 30.0))) {
+        // While a window moves, read the scene every frame: what lies on it must stay glued to it, and the snow
+        // reacts to its push. At rest 30 Hz is enough to notice a window starting to move.
+        const double captureEvery = (now - lastWindowMotion < 0.4) ? 0.0 : (1.0 / 30.0);
+        if (sup == SuppressNone && (now - lastSceneCapture >= captureEvery)) {
             tracker.setSelfWindows(renderer.overlayHandles());
             snap = tracker.capture(now);
             lastSceneCapture = now;
+            for (const auto& w : snap.windows)
+                if (w.vx != 0.0 || w.vy != 0.0 || w.ax != 0.0 || w.ay != 0.0) { lastWindowMotion = now; break; }
             maxCaptureMs = std::max(maxCaptureMs, (nowMonotonicSec() - now) * 1000.0);
         }
         if (cfg.pauseOnFullscreen && snap.fullscreenActive) sup |= SuppressFullscreen;

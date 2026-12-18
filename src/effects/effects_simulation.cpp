@@ -229,8 +229,10 @@ Particle* EffectsSimulation::allocParticle(int globalCap) {
         ++droppedSpawns_;
         return nullptr;
     }
-    for (int i = 0; i < cap; ++i) {
+    for (int k = 0; k < cap; ++k) {
+        const int i = (allocHint_ + k) % cap;
         if (!particles_[i].active) {
+            allocHint_ = (i + 1) % cap;
             particles_[i] = Particle{};
             particles_[i].active = true;
             particles_[i].seed = rng_;
@@ -957,6 +959,67 @@ void EffectsSimulation::spawnLayerParticles(const EffectLayerConfig& layer, doub
     }
 }
 
+float EffectsSimulation::shedSnowMass(const SnowBankState& b, double x0, double x1, double yTop, float mass, double vx,
+                                      double vy, int globalCap, int& budget) {
+    if (mass <= 0.05f || budget <= 0) return 0.0f;
+    const double d = b.dpiScale;
+    const double ledge = yTop + double(mass);
+    const int count = std::clamp(int(std::lround(double(mass) / (0.45 * 5.5 * d))), 1, 3);
+    const float part = mass / float(count);
+    float taken = 0.0f;
+    for (int n = 0; n < count && budget > 0; ++n) {
+        Particle* p = allocParticle(globalCap);
+        if (!p) break;
+        --budget;
+        taken += part;
+        p->owner = EffectId::E01_WinterSnow;
+        p->sprite = SpriteKind::Snowflake;
+        p->monitorIndex = b.monitorIndex;
+        p->x = p->prevX = randRange(x0, x1);
+        p->y = p->prevY = std::min(yTop + randRange(0.0, 1.0) * double(mass), ledge - 1.5 * d);
+        p->vx = vx + randRange(-18.0, 18.0) * d;  // a little spread, so the band loosens as it goes
+        p->vy = vy + randRange(-14.0, 14.0) * d;
+        p->sizePx = std::clamp(double(part) / 0.45, 3.5 * d, 11.0 * d);  // lands back as the snow it was
+        p->opacity = 0.95;
+        p->lifetime = randRange(6.0, 10.0);
+        p->fling = 2.5;
+        p->canCollide = true;
+        p->canAccumulate = true;
+        p->groundLand = true;
+        p->colorRgb = 0xF8FAFC;
+    }
+    if (taken > 0.0f) ++shedDeposits_;
+    return taken;
+}
+
+void EffectsSimulation::shedDiscrete(const DiscreteDeposit& d, double x, double y, double vx, double vy, bool fling,
+                                     int globalCap) {
+    ++shedDeposits_;
+    Particle* p = allocParticle(globalCap);
+    if (!p) return;
+    p->owner = d.owner;
+    p->sprite = d.sprite;
+    p->variant = d.variant;
+    p->monitorIndex = d.monitorIndex;
+    p->x = p->prevX = x;
+    p->y = p->prevY = y;
+    p->vx = vx;
+    p->vy = vy;
+    p->angle = d.angle;
+    p->omega = randRange(-4.5, 4.5);
+    p->tumble = randRange(-kPi, kPi);
+    p->tumbleRate = randRange(2.5, 6.0) * (rand01() < 0.5 ? -1.0 : 1.0) * (reduceMotion_ ? 0.35 : 1.0);
+    p->groundLand = true;
+    p->sizePx = d.sizePx;
+    p->opacity = d.opacity;
+    p->lifetime = randRange(5.0, 11.0);
+    p->adhesion = d.adhesion;
+    p->fling = fling ? 0.7 : 0.0;
+    p->canCollide = true;
+    p->canAccumulate = true;
+    p->colorRgb = d.colorRgb;
+}
+
 void EffectsSimulation::updateSurfaces(double h, const SceneSnapshot& snap, const PerformancePolicy& perf,
                                        const EphemeralCursorInput& cursor) {
     const EffectLayerConfig* snowLayer = nullptr;
@@ -970,66 +1033,102 @@ void EffectsSimulation::updateSurfaces(double h, const SceneSnapshot& snap, cons
     const int globalCap = perf.globalParticleCap();
     WindowGeom groundGeom;
 
-    // 1. Update SnowBanks (follow slow moves, shed on fast moves, melt, delete on close/reuse).
+    // 1. Update SnowBanks. The layer rides its window and reacts to the window's push like loose snow: it holds on a
+    // steady drag, slides along the ledge when the window starts or stops sharply (what runs off an end falls), and
+    // when the window drops faster than the snow can follow, or brakes hard on the way up, the whole band leaves it
+    // keeping its momentum and lands again on whatever ledge it meets, the same window included. A resize keeps what
+    // still has support where it is on screen; a closed window drops its snow from where it was.
+    int shedBudget = 420;  // clumps per step, all banks together
     for (auto it = snowBanks_.begin(); it != snowBanks_.end();) {
         auto& b = *it;
         const WindowGeom* w = resolveSurface(snap, b.surface, groundGeom);
         if (!w || w->isExcluded) {
+            if (!w && b.visible && b.hasLast && !isGroundSurface(b.surface) && !reduceMotion_) {
+                for (std::size_t i = 0; i < b.mass.size(); ++i) {
+                    const double bx = b.originX + double(i) * b.binWidthPx;
+                    shedSnowMass(b, bx, bx + b.binWidthPx, b.originY - b.mass[i], b.mass[i], 0.0, 0.0, globalCap, shedBudget);
+                }
+            }
             it = snowBanks_.erase(it);
             continue;
         }
+        const bool wasVisible = b.visible;
         b.visible = !w->minimized && (!w->maximized || w->isTaskbar || w->bounds.y > 2.0);
         b.zOrder = w->zOrder;
         b.dpiScale = w->dpiScale;
-        b.originX = w->bounds.x;
+        const double d = b.dpiScale;
+        const bool movable = !isGroundSurface(b.surface) && !w->isTaskbar;
+
+        const bool resizing = b.hasLast && std::abs(w->bounds.w - b.lastBounds.w) > 0.5;
+        if (movable && resizing && !w->teleported)
+            b.slideX -= w->bounds.x - b.lastBounds.x;  // a moved left edge: the rest stays where it is on screen
+
+        float totalMass = 0.0f;
+        for (float m : b.mass) totalMass += m;
+        if (movable && b.visible && wasVisible && b.hasLast && !w->teleported && !reduceMotion_ && totalMass > 0.0f) {
+            const double grip = (1800.0 + 1600.0 * snowAdhesion) * d;  // how firmly the layer is pressed on
+            if (w->ay > grip * 0.9) {
+                // The window falls away (or brakes going up) faster than the snow can follow: the band takes off.
+                const double vx = (w->vx + b.slideV) * 0.92, vy = w->vy * 0.92;
+                for (std::size_t i = 0; i < b.mass.size(); ++i) {
+                    if (b.mass[i] <= 0.05f) continue;
+                    const double bx = b.originX + double(i) * b.binWidthPx;
+                    b.mass[i] -= shedSnowMass(b, bx, bx + b.binWidthPx, b.originY - b.mass[i], b.mass[i], vx, vy, globalCap, shedBudget);
+                }
+                b.slideV = 0.0;
+            } else if (!resizing) {
+                b.slideV = std::clamp(slideOnLedge(b.slideV, w->ax, grip - std::max(0.0, w->ay), 1.1, 0.8, h), -1100.0 * d, 1100.0 * d);
+                b.slideX += b.slideV * h;
+            }
+        } else if (!movable || w->teleported || !b.visible) {
+            b.slideV = 0.0;
+        }
+
+        // Whole bins the layer slid by: what passes an end of the ledge falls off it, moving as the layer did.
+        const int binCount = int(b.mass.size());
+        const int shift = int(std::floor(b.slideX / b.binWidthPx));
+        if (shift != 0 && binCount > 0) {
+            std::vector<float> moved(std::size_t(binCount), 0.0f);
+            for (int i = 0; i < binCount; ++i) {
+                if (b.mass[i] <= 0.0f) continue;
+                const int j = i + shift;
+                if (j >= 0 && j < binCount) {
+                    moved[j] = b.mass[i];
+                } else {
+                    const double bx = w->bounds.x + double(j) * b.binWidthPx;
+                    shedSnowMass(b, bx, bx + b.binWidthPx, w->bounds.y - b.mass[i], b.mass[i], resizing ? 0.0 : w->vx + b.slideV,
+                                 std::min(w->vy, 0.0) + 20.0 * d, globalCap, shedBudget);
+                }
+            }
+            b.mass.swap(moved);
+            b.slideX -= double(shift) * b.binWidthPx;
+        }
+        b.originX = w->bounds.x + b.slideX;
         b.originY = w->bounds.y;
 
-        // Resize policy (SUR-05): preserve physical local offsets where valid, evict out-of-range bins.
+        // Resize policy (SUR-05): bins past the new width lose their support.
         const int targetBins = std::clamp(int(std::ceil(w->bounds.w / b.binWidthPx)), 4, kHardMaxSnowBinsPerSegment);
         if (targetBins != int(b.mass.size())) {
             const std::size_t oldSz = b.mass.size();
+            for (std::size_t i = std::size_t(targetBins); i < oldSz; ++i) {
+                if (b.mass[i] <= 0.05f || !movable || !b.visible) continue;
+                const double bx = b.originX + double(i) * b.binWidthPx;
+                shedSnowMass(b, bx, bx + b.binWidthPx, b.originY - b.mass[i], b.mass[i], 0.0, 20.0 * d, globalCap, shedBudget);
+            }
             b.mass.resize(std::size_t(targetBins), 0.0f);
             b.roughSeed.resize(std::size_t(targetBins), 1.0f);
             for (std::size_t i = oldSz; i < b.roughSeed.size(); ++i)
                 b.roughSeed[i] = float(1.0 + std::sin(double(i) * 0.43) * 0.14);
         }
+        b.lastBounds = w->bounds;
+        b.hasLast = true;
 
-        // Fast-move shedding (PHY-03, SUR-05): velocity/acceleration above adhesion threshold sheds snow into falling particles.
-        const double speed = w->teleported ? 0.0 : std::hypot(w->vx, w->vy);
-        const double accel = w->teleported ? 0.0 : std::hypot(w->ax, w->ay);
-        const double shedThresh = (260.0 + 380.0 * snowAdhesion) * b.dpiScale;
-        const bool fastMove = b.visible && !w->teleported && (speed > shedThresh || accel > shedThresh * 3.5);
-
-        float totalMass = 0.0f;
-        int shedThisStep = 0;
+        totalMass = 0.0f;
         for (std::size_t i = 0; i < b.mass.size(); ++i) {
             if (b.mass[i] <= 0.0f) continue;
             // Gradual melt (no negative mass, SUR-02). The ground keeps its layer much longer than a window ledge.
             const double meltScale = (b.visible ? 1.0 : 2.5) * (isGroundSurface(b.surface) ? 0.3 : 1.0);
             b.mass[i] = std::max(0.0f, b.mass[i] - float(snowMelt * meltScale * b.dpiScale * h));
-            if (fastMove && b.mass[i] > 1.0f && shedThisStep < 14 && rand01() < 0.28) {
-                const float lost = b.mass[i] * 0.42f;
-                b.mass[i] -= lost;
-                ++shedDeposits_;
-                ++shedThisStep;
-                if (Particle* p = allocParticle(globalCap)) {
-                    p->owner = EffectId::E01_WinterSnow;
-                    p->sprite = SpriteKind::Snowflake;
-                    p->monitorIndex = b.monitorIndex;
-                    p->x = b.originX + (double(i) + 0.5) * b.binWidthPx;
-                    p->y = b.originY - double(b.mass[i]) * 0.4;
-                    p->prevX = p->x; p->prevY = p->y;
-                    p->vx = std::clamp(w->vx * 0.35, -240.0, 240.0) + randRange(-40.0, 40.0);
-                    p->vy = std::clamp(w->vy * 0.25, -120.0, 120.0) + randRange(35.0, 95.0) * b.dpiScale;
-                    p->sizePx = randRange(4.5, 9.0) * b.dpiScale;
-                    p->opacity = 0.9;
-                    p->lifetime = randRange(4.0, 9.0);
-                    p->canCollide = true;
-                    p->canAccumulate = true;
-                    p->groundLand = true;
-                    p->colorRgb = 0xF8FAFC;
-                }
-            }
             totalMass += b.mass[i];
         }
 
@@ -1070,14 +1169,18 @@ void EffectsSimulation::updateSurfaces(double h, const SceneSnapshot& snap, cons
         else ++it;
     }
 
-    // 2. Update Discrete Botanical & Leaf Deposits (E02, E03, E04, E06, E26, E30, E31).
+    // 2. Discrete Botanical & Leaf Deposits (E02, E03, E04, E06, E26, E30, E31): the same as the snow, piece by
+    // piece, each gripping a little differently so a shaken window loses them over a moment, not all at once.
     for (auto it = discreteDeposits_.begin(); it != discreteDeposits_.end();) {
         auto& d = *it;
         const WindowGeom* w = resolveSurface(snap, d.surface, groundGeom);
-        if (!w || w->isExcluded || d.localX < 0.0 || d.localX > w->bounds.w) {
+        if (!w || w->isExcluded) {
+            if (!w && d.visible && d.hasLast && !isGroundSurface(d.surface) && !reduceMotion_)
+                shedDiscrete(d, d.lastWx + d.localX, d.lastWy + d.localY, 0.0, 0.0, false, globalCap);
             it = discreteDeposits_.erase(it);
             continue;
         }
+        const bool wasVisible = d.visible;
         d.visible = !w->minimized;
         d.zOrder = w->zOrder;
         d.dpiScale = w->dpiScale;
@@ -1086,47 +1189,48 @@ void EffectsSimulation::updateSurfaces(double h, const SceneSnapshot& snap, cons
             it = discreteDeposits_.erase(it);
             continue;
         }
-        // Shedding on fast window motion (returns deposit to free falling pool so lower ledges catch it).
-        const double speed = w->teleported ? 0.0 : std::hypot(w->vx, w->vy);
-        const double shedThresh = (190.0 + 360.0 * d.adhesion) * d.dpiScale;
+        const double dd = d.dpiScale;
+        const bool movable = !isGroundSurface(d.surface) && !w->isTaskbar;
+        const bool resizing = d.hasLast && std::abs(w->bounds.w - d.lastW) > 0.5;
+        if (movable && resizing && !w->teleported) d.localX -= w->bounds.x - d.lastWx;  // stays put on screen
+        d.lastWx = w->bounds.x;
+        d.lastWy = w->bounds.y;
+        d.lastW = w->bounds.w;
+        d.hasLast = true;
+
         // A brisk pointer sweep through a pile scatters it, leaf by leaf, in the sweep's direction.
         const EffectLayerConfig* ownerLayer = nullptr;
         layerActive(d.owner, &ownerLayer);
         const double px = w->bounds.x + d.localX, py = w->bounds.y + d.localY;
         const bool swept = cursor.valid && !reduceMotion_ && ownerLayer && ownerLayer->params.cursorInteraction &&
-                           cursorSpeed > 380.0 * d.dpiScale &&
-                           std::hypot(cursor.x - px, cursor.y - py) < std::max(14.0 * d.dpiScale, d.sizePx * 1.2) &&
+                           cursorSpeed > 380.0 * dd &&
+                           std::hypot(cursor.x - px, cursor.y - py) < std::max(14.0 * dd, d.sizePx * 1.2) &&
                            !collision_.isOccludedForZ(px, py, d.zOrder, snap);
-        if (swept || (d.visible && !w->teleported && speed > shedThresh && rand01() < 0.35)) {
-            ++shedDeposits_;
-            if (Particle* p = allocParticle(globalCap)) {
-                p->owner = d.owner;
-                p->sprite = d.sprite;
-                p->variant = d.variant;
-                p->monitorIndex = d.monitorIndex;
-                p->x = w->bounds.x + d.localX;
-                p->y = w->bounds.y + d.localY + 4.0 * d.dpiScale;  // step slightly below ledge so it falls past
-                if (swept) {
-                    p->y = w->bounds.y + d.localY - 3.0 * d.dpiScale;
-                    p->vx = std::clamp(cursorVx_ * 0.45, -520.0, 520.0) + randRange(-40.0, 40.0) * d.dpiScale;
-                    p->vy = std::min(0.0, cursorVy_ * 0.2) - randRange(80.0, 200.0) * d.dpiScale;
-                } else {
-                    p->vx = std::clamp(w->vx * 0.35, -240.0, 240.0) + randRange(-55.0, 55.0);
-                    p->vy = std::clamp(w->vy * 0.25, -90.0, 120.0) + randRange(35.0, 85.0) * d.dpiScale;
-                }
-                p->prevX = p->x; p->prevY = p->y;
-                p->omega = randRange(-4.5, 4.5);
-                p->tumble = randRange(-kPi, kPi);
-                p->tumbleRate = randRange(2.5, 6.0) * (rand01() < 0.5 ? -1.0 : 1.0) * (reduceMotion_ ? 0.35 : 1.0);
-                p->groundLand = true;
-                p->sizePx = d.sizePx;
-                p->opacity = d.opacity;
-                p->lifetime = randRange(5.0, 11.0);
-                p->adhesion = d.adhesion;
-                p->canCollide = true;
-                p->canAccumulate = true;
-                p->colorRgb = d.colorRgb;
+        if (swept) {
+            shedDiscrete(d, px, py - 3.0 * dd, std::clamp(cursorVx_ * 0.45, -520.0, 520.0) + randRange(-40.0, 40.0) * dd,
+                         std::min(0.0, cursorVy_ * 0.2) - randRange(80.0, 200.0) * dd, false, globalCap);
+            it = discreteDeposits_.erase(it);
+            continue;
+        }
+        if (movable && d.visible && wasVisible && !w->teleported && !reduceMotion_) {
+            const double jitter = 0.85 + 0.3 * (0.5 + 0.5 * std::sin(d.angle * 7.3 + d.sizePx));
+            const double grip = (1300.0 + 1700.0 * d.adhesion) * dd * jitter;
+            if (w->ay > grip * 0.9) {  // the window drops away from it (or brakes going up): off it goes
+                shedDiscrete(d, px, py, (w->vx + d.slideV) * 0.92, w->vy * 0.92, true, globalCap);
+                it = discreteDeposits_.erase(it);
+                continue;
             }
+            if (!resizing) {
+                d.slideV = std::clamp(slideOnLedge(d.slideV, w->ax, grip - std::max(0.0, w->ay), 0.9, 0.6, h), -1100.0 * dd, 1100.0 * dd);
+                d.localX += d.slideV * h;
+            }
+        } else {
+            d.slideV = 0.0;
+        }
+        if (d.localX < 0.0 || d.localX > w->bounds.w) {  // slid off an end, or the ledge under it is gone
+            if (movable && d.visible)
+                shedDiscrete(d, w->bounds.x + d.localX, w->bounds.y + d.localY + 2.0 * dd,
+                             resizing ? 0.0 : w->vx + d.slideV, std::min(w->vy, 0.0) + 15.0 * dd, !resizing, globalCap);
             it = discreteDeposits_.erase(it);
             continue;
         }
@@ -2025,6 +2129,17 @@ void EffectsSimulation::stepFixed(double h, const SceneSnapshot& snap, const Eph
         case SpriteKind::Heart: grav = -95.0 * pr.speed * d; drag = 1.7; turbAmp = 42.0 * d; maxSpeed = 160.0 * d; break;
         default: break;
         }
+        // Thrown off a moving window: snow falls as a lump (a strong pull, little air drag) and a petal keeps most of
+        // its throw, so what the window flung carries on as it was moving and then drops, instead of stopping dead.
+        const bool flung = p.fling > 0.0;
+        if (flung) {
+            p.fling = std::max(0.0, p.fling - h);
+            const bool lump = p.sprite == SpriteKind::Snowflake;
+            grav = std::max(grav, (lump ? 4400.0 : 1300.0) * pr.gravity * d);
+            drag = lump ? 0.35 : 0.9;
+            turbAmp *= 0.25;
+            maxSpeed = std::max(maxSpeed, 2000.0 * d);
+        }
 
         const double windTargetVx = pr.windDirection * 180.0 * pr.windStrength * d;
         const double windForceX = (p.sprite == SpriteKind::DigitalGlyph || p.sprite == SpriteKind::ShootingStar)
@@ -2032,7 +2147,7 @@ void EffectsSimulation::stepFixed(double h, const SceneSnapshot& snap, const Eph
 
         // Distinct flutter oscillation for Sakura vs Golden Mai vs Peach Blossom.
         double flutterX = 0.0;
-        if (!reduceMotion_) {
+        if (!reduceMotion_ && !flung) {
             if (p.sprite == SpriteKind::SakuraPetal) flutterX = std::sin(simTime_ * 3.8 + p.phase) * 110.0 * d;
             else if (p.sprite == SpriteKind::GoldenMaiPetal || p.sprite == SpriteKind::GoldenMaiWhole)
                 flutterX = std::sin(simTime_ * 2.4 + p.phase) * 65.0 * d;
@@ -2314,6 +2429,18 @@ RenderPacket EffectsSimulation::buildRenderPacket(const SceneSnapshot& snap) con
     }
     pkt.snowBanks = snowBanks_;
     pkt.discreteDeposits = discreteDeposits_;
+    // What lies on a window is drawn where the window is this frame (the scene is read every frame while windows
+    // move), not where it was at the last 60 Hz step: otherwise it trails a dragged window in steps.
+    {
+        WindowGeom groundGeom;
+        for (auto& b : pkt.snowBanks) {
+            const WindowGeom* w = resolveSurface(snap, b.surface, groundGeom);
+            if (!w || isGroundSurface(b.surface)) continue;
+            b.originX = w->bounds.x + b.slideX + b.slideV * rem;
+            b.originY = w->bounds.y;
+        }
+        for (auto& dep : pkt.discreteDeposits) dep.localX += dep.slideV * rem;
+    }
     pkt.waterDroplets = waterDroplets_;
     if (rem > 0.0) {
         for (auto& dr : pkt.waterDroplets) dr.localY += dr.vy * rem;
@@ -2322,6 +2449,20 @@ RenderPacket EffectsSimulation::buildRenderPacket(const SceneSnapshot& snap) con
     if (rem > 0.0) {
         for (auto& b : pkt.snowballs)
             if (b.falling) { b.x += b.vx * rem; b.y += b.vy * rem; }
+    }
+    {
+        WindowGeom groundGeom;
+        for (auto& ball : pkt.snowballs) {  // resting balls and snowmen ride along the same way
+            if (ball.falling || isGroundSurface(ball.surface)) continue;
+            const WindowGeom* w = resolveSurface(snap, ball.surface, groundGeom);
+            if (!w) continue;
+            for (const auto& b : snowBanks_) {
+                if (b.surface != ball.surface || !b.hasLast) continue;
+                ball.x += w->bounds.x - b.lastBounds.x;
+                ball.y += w->bounds.y - b.lastBounds.y;
+                break;
+            }
+        }
     }
     pkt.groundWater = groundWater_;
     pkt.waterRipples = waterRipples_;

@@ -1611,7 +1611,7 @@ TEST(effects_snow_growth_melt_shedding_and_hwnd_reuse) {
     snap.windows[0].vx = 1400.0;
     snap.windows[0].ax = 6000.0;
     const auto shedBefore = sim.shedDeposits();
-    for (int f = 0; f < 30; ++f) sim.update(1.0 / 60.0, snap, {}, perf);
+    for (int f = 0; f < 15; ++f) sim.update(1.0 / 60.0, snap, {}, perf);  // a sharp start: the layer slides, some falls off
     CHECK(sim.shedDeposits() > shedBefore);
 
     // 3. Melt with spawning disabled (density = 0) reduces snowbank mass cleanly.
@@ -1754,6 +1754,131 @@ TEST(effects_petals_tumble_in_3d_and_lie_flat_on_the_ground) {
     for (int f = 0; f < 120; ++f) calm.update(1.0 / 60.0, snap, {}, perf);
     for (const auto& p : calm.particlePool())
         if (p.active && p.sprite == SpriteKind::SakuraPetal) CHECK(std::abs(p.tumbleRate) <= 7.4 * 0.35 + 1e-9);
+}
+
+TEST(effects_ledge_snow_rides_slides_and_takes_off_with_the_window) {
+    using namespace mc::effects;
+    // Friction on a ledge: holds under static friction, slides past it, and comes to rest again.
+    CHECK(slideOnLedge(0.0, 1000.0, 2000.0, 1.0, 0.8, 1.0 / 60.0) == 0.0);
+    const double v0 = slideOnLedge(0.0, 5000.0, 2000.0, 1.0, 0.8, 1.0 / 60.0);
+    CHECK(v0 < 0.0);  // the window speeds up to the right: the load lags behind, to the left
+    double v = v0;
+    for (int i = 0; i < 120 && v != 0.0; ++i) v = slideOnLedge(v, 0.0, 2000.0, 1.0, 0.8, 1.0 / 60.0);
+    CHECK(v == 0.0);
+    CHECK(slideOnLedge(0.0, 9000.0, 0.0, 1.0, 0.8, 1.0 / 60.0) < 0.0);  // nothing presses it: no grip at all
+
+    SceneSnapshot snap;
+    snap.revision = 1;
+    snap.desktopValid = true;
+    snap.desktopToken = 1;
+    snap.monitors = {{"M0", {0, 0, 1280, 720}, {0, 0, 1280, 720}, 1.0f, 60, true, true}};
+    WindowGeom w;
+    w.id = {900, 1}; w.bounds = {200, 160, 800, 300}; w.zOrder = 0;
+    snap.windows = {w};
+    PerformancePolicy perf;
+    perf.configure(QualityLevel::High, 60, false);
+    EffectsSimulation sim(41);
+    EffectLayerConfig snow{EffectId::E01_WinterSnow, true, descriptorOf(EffectId::E01_WinterSnow).defaults};
+    snow.params.density = 1.0;
+    snow.params.speed = 1.6;
+    snow.params.meltRate = 0.0;
+    snow.params.cursorInteraction = false;
+    sim.setEffectiveLayers({snow}, false, false);
+    for (int f = 0; f < 900; ++f) sim.update(1.0 / 60.0, snap, {}, perf);
+    snow.params.density = 0.0;  // no new snow: watch only what is on the window
+    sim.setEffectiveLayers({snow}, false, false);
+    for (int f = 0; f < 600; ++f) sim.update(1.0 / 60.0, snap, {}, perf);  // let the air clear
+
+    const auto bankOf = [&]() -> const SnowBankState* {
+        for (const auto& b : sim.snowBanks()) if (b.surface == w.id) return &b;
+        return nullptr;
+    };
+    const auto massBetween = [&](double x0, double x1) {
+        double m = 0.0;
+        if (const auto* b = bankOf())
+            for (std::size_t i = 0; i < b->mass.size(); ++i) {
+                const double x = b->originX + (double(i) + 0.5) * b->binWidthPx;
+                if (x >= x0 && x < x1) m += b->mass[i];
+            }
+        return m;
+    };
+    const double m0 = massBetween(0, 2000);
+    CHECK(m0 > 50.0);
+    int rev = 2;
+
+    // 1. A steady drag: the layer rides along, nothing falls.
+    snap.windows[0].vx = 120.0;
+    for (int f = 0; f < 60; ++f) {
+        snap.revision = rev++;
+        snap.windows[0].bounds.x += 2.0;
+        sim.update(1.0 / 60.0, snap, {}, perf);
+    }
+    snap.windows[0].vx = 0.0;
+    CHECK(massBetween(0, 2000) > m0 * 0.97);
+    if (const auto* b = bankOf()) {
+        CHECK(b->slideX >= 0.0 && b->slideX < b->binWidthPx);
+        CHECK(std::abs(b->originX - (snap.windows[0].bounds.x + b->slideX)) < 1e-6);
+    }
+
+    // 2. A sharp start to the right: the layer lags, and what passes the left end falls off.
+    const auto shed0 = sim.shedDeposits();
+    snap.windows[0].ax = 9000.0;
+    for (int f = 0; f < 8; ++f) {
+        snap.revision = rev++;
+        snap.windows[0].vx += 150.0;
+        snap.windows[0].bounds.x += snap.windows[0].vx / 60.0;
+        sim.update(1.0 / 60.0, snap, {}, perf);
+    }
+    snap.windows[0].ax = 0.0;
+    snap.windows[0].vx = 0.0;
+    for (int f = 0; f < 30; ++f) sim.update(1.0 / 60.0, snap, {}, perf);
+    CHECK(sim.shedDeposits() > shed0);
+    const double m1 = massBetween(0, 2000);
+    CHECK(m1 < m0 * 0.97 && m1 > 0.0);
+
+    // 3. Pulling the left edge in keeps the rest where it is on screen; only the cut part falls.
+    const double left = snap.windows[0].bounds.x, right = snap.windows[0].bounds.right();
+    const double keptBefore = massBetween(left + 200.0, right - 20.0);
+    snap.revision = rev++;
+    snap.windows[0].bounds.x += 160.0;
+    snap.windows[0].bounds.w -= 160.0;
+    sim.update(1.0 / 60.0, snap, {}, perf);
+    const double keptAfter = massBetween(left + 200.0, right - 20.0);
+    CHECK(std::abs(keptAfter - keptBefore) <= keptBefore * 0.06 + 1.0);
+    CHECK(massBetween(left - 50.0, left + 150.0) < 1.0);
+
+    // 4. The window drops faster than snow can follow: the band takes off, and lands on it again once it stops.
+    for (int f = 0; f < 240; ++f) sim.update(1.0 / 60.0, snap, {}, perf);
+    const double beforeDrop = massBetween(0, 2000);
+    CHECK(beforeDrop > 10.0);
+    snap.windows[0].ay = 9000.0;
+    snap.windows[0].vy = 300.0;
+    for (int f = 0; f < 4; ++f) {
+        snap.revision = rev++;
+        snap.windows[0].bounds.y += 8.0;
+        sim.update(1.0 / 60.0, snap, {}, perf);
+    }
+    CHECK(massBetween(0, 2000) < beforeDrop * 0.2);
+    int flying = 0;
+    for (const auto& p : sim.particlePool())
+        if (p.active && p.fling > 0.0) { ++flying; CHECK(std::isfinite(p.x) && std::isfinite(p.y)); }
+    CHECK(flying > 10);
+    snap.windows[0].ay = 0.0;
+    snap.windows[0].vy = 0.0;
+    snap.revision = rev++;
+    for (int f = 0; f < 180; ++f) sim.update(1.0 / 60.0, snap, {}, perf);
+    CHECK(massBetween(0, 2000) > beforeDrop * 0.3);  // caught again by the window it left
+
+    // 5. Closing the window drops its snow from where it lay.
+    int activeBefore = 0;
+    for (const auto& p : sim.particlePool()) activeBefore += p.active ? 1 : 0;
+    snap.revision = rev++;
+    snap.windows.clear();
+    sim.update(1.0 / 60.0, snap, {}, perf);
+    int activeAfter = 0;
+    for (const auto& p : sim.particlePool()) activeAfter += p.active ? 1 : 0;
+    CHECK(bankOf() == nullptr);
+    CHECK(activeAfter > activeBefore);
 }
 
 TEST(effects_snowballs_roll_merge_stack_and_fall) {

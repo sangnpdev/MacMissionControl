@@ -247,7 +247,14 @@ SceneSnapshot EffectsWindowTracker::capture(double monotonicNowSec) {
 
         bool teleported = false;
         const double dt = c.now - tr.lastTime;
-        if (dt > 0.004 && dt < 0.35 && !minimized && !tr.lastBounds.empty()) {
+        // While a window is dragged the scene is read every frame, often faster than the window itself moves. A
+        // repeated position says nothing new yet: keep the last real sample so the speed is not halved and doubled.
+        const bool samePos = bounds.x == tr.lastBounds.x && bounds.y == tr.lastBounds.y && bounds.w == tr.lastBounds.w &&
+                             bounds.h == tr.lastBounds.h;
+        const bool holdSample = samePos && dt < 0.034 && (tr.vx != 0.0 || tr.vy != 0.0) && !minimized;
+        if (holdSample) {
+            // keep lastBounds / lastTime
+        } else if (dt > 0.004 && dt < 0.35 && !minimized && !tr.lastBounds.empty()) {
             const double dx = bounds.x - tr.lastBounds.x;
             const double dy = bounds.y - tr.lastBounds.y;
             const bool bigResize = std::abs(bounds.w - tr.lastBounds.w) > 120.0 || std::abs(bounds.h - tr.lastBounds.h) > 120.0;
@@ -261,16 +268,24 @@ SceneSnapshot EffectsWindowTracker::capture(double monotonicNowSec) {
                 const double alpha = std::min(1.0, dt / 0.045);
                 const double newVx = tr.vx + (instVx - tr.vx) * alpha;
                 const double newVy = tr.vy + (instVy - tr.vy) * alpha;
-                tr.ax = std::clamp((newVx - tr.vx) / dt, -15000.0, 15000.0);
-                tr.ay = std::clamp((newVy - tr.vy) / dt, -15000.0, 15000.0);
-                tr.vx = newVx;
-                tr.vy = newVy;
+                // Acceleration is smoothed again (~60 ms): what loose snow feels is the push, not one frame's jitter.
+                const double rawAx = std::clamp((newVx - tr.vx) / dt, -15000.0, 15000.0);
+                const double rawAy = std::clamp((newVy - tr.vy) / dt, -15000.0, 15000.0);
+                const double beta = std::min(1.0, dt / 0.06);
+                tr.ax += (rawAx - tr.ax) * beta;
+                tr.ay += (rawAy - tr.ay) * beta;
+                if (std::abs(tr.ax) < 1.0) tr.ax = 0.0;
+                if (std::abs(tr.ay) < 1.0) tr.ay = 0.0;
+                tr.vx = std::abs(newVx) < 0.5 ? 0.0 : newVx;  // settle exactly, so a still window reads as still
+                tr.vy = std::abs(newVy) < 0.5 ? 0.0 : newVy;
             }
         } else if (dt >= 0.35) {
             tr.vx *= 0.2; tr.vy *= 0.2; tr.ax = tr.ay = 0.0;
         }
-        tr.lastBounds = bounds;
-        tr.lastTime = c.now;
+        if (!holdSample) {
+            tr.lastBounds = bounds;
+            tr.lastTime = c.now;
+        }
         tr.lastSeenRev = c.snap->revision;
         tr.onCurrentDesktop = true;
 

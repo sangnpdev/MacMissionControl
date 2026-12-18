@@ -7,6 +7,7 @@
 #include <wrl/client.h>
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -99,10 +100,17 @@ private:
         Rect titleRect;
         Rect descRect;
         effects::EffectId effectId = effects::EffectId::E01_WinterSnow;
+        effects::EffectParams params;  // what the live demo runs with: the sliders below change it as they move
         bool active = false;
         std::wstring title;
         std::wstring desc;
     };
+
+    // Live demo of the selected effect on the Parameters tab: the real simulation and renderer on a small mock
+    // desktop with one window. Runs only while that banner is on screen.
+    struct EffectPreview;
+    std::shared_ptr<EffectPreview> preview_;
+    bool drawEffectPreview(const PreviewBanner& b, double now);
 
     static LRESULT CALLBACK wndProc(HWND, UINT, WPARAM, LPARAM);
     LRESULT onMessage(UINT msg, WPARAM wp, LPARAM lp);
