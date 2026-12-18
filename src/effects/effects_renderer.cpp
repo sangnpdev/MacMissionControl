@@ -4,9 +4,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <iterator>
 #include <vector>
 
 #include "diagnostics/log.h"
+#include "rendering/frame_pacer.h"
 
 namespace mc::effects {
 
@@ -16,6 +19,13 @@ namespace {
 
 constexpr float kPiF = 3.14159265358979323846f;
 constexpr wchar_t kSyntheticGlyphs[] = L"0123456789ABCDEF*+=:;#%<>|/\\[]{}~^";
+
+double qpcMs() {
+    static const double inv = [] { LARGE_INTEGER f{}; QueryPerformanceFrequency(&f); return 1000.0 / double(f.QuadPart); }();
+    LARGE_INTEGER c{};
+    QueryPerformanceCounter(&c);
+    return double(c.QuadPart) * inv;
+}
 
 D2D1_COLOR_F colorOf(std::uint32_t hex, float a) {
     return D2D1::ColorF(float((hex >> 16) & 0xFF) / 255.f, float((hex >> 8) & 0xFF) / 255.f, float(hex & 0xFF) / 255.f, std::clamp(a, 0.f, 1.f));
@@ -705,7 +715,21 @@ bool EffectsRenderer::syncMonitors(const std::vector<MonitorGeom>& monitors) {
     }
     compDevice_->Commit();
     if (visible_) setVisible(true);
+    setFrameRateCap(fpsCap_);
     return !targets_.empty() || wantIdx.empty();
+}
+
+void EffectsRenderer::setFrameRateCap(int fps) {
+    fpsCap_ = std::max(1, fps);
+    // Until a monitor's rate is measured (~0.5 s), and on one with no whole number of refreshes per frame, frames
+    // are presented at once (sync interval 0) at the loop's rate, as before. The fastest paced monitors lead the loop.
+    double leadRate = 0;
+    for (auto& t : targets_) {
+        t.syncInterval = t.waitable ? UINT(pacedSyncInterval(t.measuredHz, fpsCap_)) : 0;
+        if (t.syncInterval) leadRate = std::max(leadRate, t.measuredHz / t.syncInterval);
+    }
+    for (auto& t : targets_) t.leads = t.syncInterval && t.measuredHz / t.syncInterval > leadRate * 0.98;
+    pacesItself_ = leadRate > 0;
 }
 
 void EffectsRenderer::setVisible(bool visible) {
@@ -740,10 +764,20 @@ bool EffectsRenderer::renderFrame(const RenderPacket& pkt, const CollisionScene&
         simulatedLoss_ = false;
         return false;
     }
+    double wait = 0, draw = 0, present = 0, commit = 0, t0 = qpcMs();
+    const auto lap = [&](double& into) { const double t = qpcMs(); into += t - t0; t0 = t; };
     for (auto& t : targets_) {
         if (!t.swapChain || !t.targetBitmap) continue;
         // Honor SetMaximumFrameLatency(1) waitable object so DWM composition stays tear-free and jitter-free.
-        if (t.waitable) WaitForSingleObjectEx(t.waitable, 16, FALSE);
+        // When pacing itself the leading monitors' wait is the frame clock (the timeout is for displays that are off);
+        // a slower monitor that has not taken its last frame yet keeps it, rather than slowing the others down.
+        if (t.waitable && pacesItself_ && !t.leads) {
+            if (WaitForSingleObjectEx(t.waitable, 0, FALSE) == WAIT_TIMEOUT) continue;
+        } else if (t.waitable) {
+            WaitForSingleObjectEx(t.waitable, pacesItself_ ? 100 : 16, FALSE);
+        }
+        lap(wait);
+        samplePacing(t);
         dc_->SetTarget(t.targetBitmap.Get());
         dc_->SetDpi(96.f, 96.f);
         dc_->BeginDraw();
@@ -754,14 +788,67 @@ bool EffectsRenderer::renderFrame(const RenderPacket& pkt, const CollisionScene&
 
         const HRESULT endHr = dc_->EndDraw();
         dc_->SetTarget(nullptr);
+        lap(draw);
         if (endHr == D2DERR_RECREATE_TARGET) return false;
 
-        const HRESULT presHr = t.swapChain->Present(0, 0);
+        const HRESULT presHr = t.swapChain->Present(t.syncInterval, 0);
+        lap(present);
         if (presHr == DXGI_ERROR_DEVICE_REMOVED || presHr == DXGI_ERROR_DEVICE_RESET) return false;
+        samplePacing(t);
     }
     if (FAILED(compDevice_->Commit())) return false;
+    lap(commit);
+    lastWaitMs_ = wait;
+    maxWaitMs_ = std::max(maxWaitMs_, wait);
+    maxDrawMs_ = std::max(maxDrawMs_, draw);
+    maxPresentMs_ = std::max(maxPresentMs_, present);
+    maxCommitMs_ = std::max(maxCommitMs_, commit);
     if (FAILED(d3d_->GetDeviceRemovedReason())) return false;
     return true;
+}
+
+void EffectsRenderer::samplePacing(MonitorTarget& t) {
+    DXGI_FRAME_STATISTICS st{};
+    if (FAILED(t.swapChain->GetFrameStatistics(&st)) || !st.SyncQPCTime.QuadPart) return;
+    // The refresh period that Present's sync interval counts in, measured: a laptop panel reported 120 Hz to
+    // EnumDisplaySettings while DWM counted its refreshes at 240 Hz. Re-measured every ~120 refreshes.
+    if (!t.rateQpc || st.SyncRefreshCount < t.rateRefresh) {
+        t.rateQpc = st.SyncQPCTime.QuadPart;
+        t.rateRefresh = st.SyncRefreshCount;
+    } else if (st.SyncRefreshCount - t.rateRefresh >= 120) {
+        LARGE_INTEGER f{};
+        QueryPerformanceFrequency(&f);
+        const double hz = double(st.SyncRefreshCount - t.rateRefresh) * double(f.QuadPart) / double(st.SyncQPCTime.QuadPart - t.rateQpc);
+        t.rateQpc = st.SyncQPCTime.QuadPart;
+        t.rateRefresh = st.SyncRefreshCount;
+        if (std::abs(hz - t.measuredHz) > 1.0) {
+            t.measuredHz = hz;
+            setFrameRateCap(fpsCap_);
+        }
+    }
+    // --bench-chrome. Sampled twice per frame: once is not enough when the loop runs in step with the display, as every
+    // sample can then fall right on the moment the statistics change, and only frames one present apart are counted.
+    if (frame_pacer::measuring() && st.PresentCount != t.statPresent) {
+        if (t.statPresent && st.PresentCount - t.statPresent == 1)
+            ++t.perFrame[std::min<UINT>(st.PresentRefreshCount - t.statRefresh, 6)];
+        t.statPresent = st.PresentCount;
+        t.statRefresh = st.PresentRefreshCount;
+    }
+}
+
+std::string EffectsRenderer::takePacing() {
+    std::string out;
+    char buf[128];
+    for (auto& t : targets_) {
+        const unsigned* f = t.perFrame;
+        snprintf(buf, sizeof buf, "%sm%d@%.1fHz/%u%s 1:%u 2:%u 3:%u 4:%u 5:%u 6+:%u", out.empty() ? "" : " | ", t.monitorIndex, t.measuredHz, t.syncInterval, t.leads ? "L" : "", f[1], f[2], f[3], f[4], f[5], f[6]);
+        out += buf;
+        std::fill(std::begin(t.perFrame), std::end(t.perFrame), 0u);
+    }
+    snprintf(buf, sizeof buf, "; longest wait %.2f draw %.2f present %.2f commit %.2f ms", maxWaitMs_, maxDrawMs_, maxPresentMs_, maxCommitMs_);
+    out += buf;
+    maxWaitMs_ = maxDrawMs_ = maxPresentMs_ = maxCommitMs_ = 0;
+    return out;
 }
 
 std::vector<HWND> EffectsRenderer::overlayHandles() const {

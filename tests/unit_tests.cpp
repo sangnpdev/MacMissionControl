@@ -1607,6 +1607,21 @@ TEST(effects_snow_growth_melt_shedding_and_hwnd_reuse) {
     for (const auto& b : sim.snowBanks()) CHECK(!(b.surface.handle == 101 && b.surface.generation == 1));
 }
 
+TEST(effects_paced_sync_interval) {
+    using mc::effects::pacedSyncInterval;
+    CHECK(pacedSyncInterval(240.0, 60) == 4);
+    CHECK(pacedSyncInterval(239.76, 60) == 4);
+    CHECK(pacedSyncInterval(120.0, 60) == 2);
+    CHECK(pacedSyncInterval(59.94, 60) == 1);
+    CHECK(pacedSyncInterval(60.0, 120) == 1);   // slower than the cap: every refresh
+    CHECK(pacedSyncInterval(240.0, 120) == 2);
+    CHECK(pacedSyncInterval(144.0, 60) == 0);   // 2.4: no whole number, the timer paces
+    CHECK(pacedSyncInterval(165.0, 60) == 0);
+    CHECK(pacedSyncInterval(75.0, 60) == 0);    // would be 75 FPS, over the cap
+    CHECK(pacedSyncInterval(240.0, 30) == 0);   // 8 is more than DXGI allows
+    CHECK(pacedSyncInterval(0.0, 60) == 0);     // not measured yet
+}
+
 TEST(effects_distinct_botanical_profiles_and_all_45_effects_bounded) {
     using namespace mc::effects;
     SceneSnapshot snap;

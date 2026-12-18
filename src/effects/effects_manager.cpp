@@ -7,6 +7,8 @@
 
 #include "app/edge_poc.h"  // mc::systemAnimationsOn()
 #include "diagnostics/log.h"
+#include "diagnostics/present_stats.h"
+#include "rendering/frame_pacer.h"
 
 namespace mc::effects {
 
@@ -356,6 +358,10 @@ std::vector<EffectLayerConfig> EffectsManager::composeEffectiveLayers(const Effe
 void EffectsManager::workerLoop() {
     log::write("effects worker thread started");
     const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    PresentStats presentStats;  // --bench-chrome only
+    double statsSince = -1.0, maxCostMs = 0.0, sumCostMs = 0.0, maxCaptureMs = 0.0, maxSimMs = 0.0, maxGapMs = 0.0;
+    int costFrames = 0;
+    double fpsEma = 0.0;
 
     // Message-only window for optional non-blocking RAWINPUT click ripple signal (E43).
     WNDCLASSEXW wc{sizeof wc};
@@ -446,6 +452,7 @@ void EffectsManager::workerLoop() {
             tracker.setSelfWindows(renderer.overlayHandles());
             snap = tracker.capture(now);
             lastSceneCapture = now;
+            maxCaptureMs = std::max(maxCaptureMs, (nowMonotonicSec() - now) * 1000.0);
         }
         if (cfg.pauseOnFullscreen && snap.fullscreenActive) sup |= SuppressFullscreen;
         bool anyMonitorEnabled = false;
@@ -484,6 +491,8 @@ void EffectsManager::workerLoop() {
                 metrics_.measuredFps = 0.0;
                 metrics_.activeSummary = eval.statusReason;
             }
+            fpsEma = 0.0;
+            statsSince = -1.0;
             // Suspended: sleep cleanly on wakeEvent_ (or 250 ms for fullscreen/battery recheck), zero GPU rendering!
             const DWORD waitMs = (sup & (SuppressFullscreen | SuppressBatterySaver)) ? 250 : 1000;
             MsgWaitForMultipleObjectsEx(1, &wakeEvent_, waitMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
@@ -527,8 +536,10 @@ void EffectsManager::workerLoop() {
             cur.clickedRight = pendingRightClick_.exchange(false);
         }
 
-        const double dt = std::clamp(now - lastTick, 0.0, EffectsSimulation::kMaxElapsedInput);
+        const double frameGap = now - lastTick;
+        const double dt = std::clamp(frameGap, 0.0, EffectsSimulation::kMaxElapsedInput);
         lastTick = now;
+        if (frameGap > 1e-4) fpsEma = fpsEma > 0.0 ? fpsEma * 0.9 + 0.1 / frameGap : 1.0 / frameGap;
 
         const double tSim0 = nowMonotonicSec();
         sim.update(dt, snap, cur, perf);
@@ -539,6 +550,7 @@ void EffectsManager::workerLoop() {
             renderer.setVisible(true);
             overlaysShown = true;
         }
+        renderer.setFrameRateCap(std::max(30, perf.effectiveFpsCap()));
         const bool ok = renderer.renderFrame(pkt, sim.collision());
         const double tRen1 = nowMonotonicSec();
 
@@ -569,7 +581,7 @@ void EffectsManager::workerLoop() {
         recoveryAttempts = 0;
 
         const double simMs = (tSim1 - tSim0) * 1000.0;
-        const double renMs = (tRen1 - tSim1) * 1000.0;
+        const double renMs = (tRen1 - tSim1) * 1000.0 - renderer.lastWaitMs();  // waiting for the display is not work
         perf.recordFrameCostMs(simMs + renMs);
 
         {
@@ -587,18 +599,46 @@ void EffectsManager::workerLoop() {
             metrics_.shedDeposits = sim.shedDeposits();
             metrics_.lastSimMs = simMs;
             metrics_.lastRenderMs = renMs;
-            metrics_.measuredFps = dt > 1e-4 ? std::min(double(perf.effectiveFpsCap()), 1.0 / dt) : double(perf.effectiveFpsCap());
+            metrics_.measuredFps = fpsEma;  // the real loop rate, not capped to the target
             metrics_.activeSummary = eval.statusReason;
             metrics_.lastError.clear();
         }
 
-        // Non-busy phase-locked wait for next frame interval using high-res waitable timer + wakeEvent_.
+        if (frame_pacer::measuring()) {  // which frames DWM really showed, every 5 s
+            if (statsSince < 0.0) { presentStats.begin(); statsSince = now; maxCostMs = sumCostMs = maxCaptureMs = maxSimMs = maxGapMs = 0.0; costFrames = 0; }
+            presentStats.poll();
+            maxCostMs = std::max(maxCostMs, simMs + renMs);
+            maxSimMs = std::max(maxSimMs, simMs);
+            maxGapMs = std::max(maxGapMs, frameGap * 1000.0);
+            sumCostMs += simMs + renMs;
+            ++costFrames;
+            if (now - statsSince >= 5.0) {
+                const auto r = presentStats.result();
+                const unsigned* f = r.perFrame;
+                log::write("effects frames: %u presented of %u refreshes, longest gap %.2f ms, loop %.1f fps, "
+                           "refreshes per frame 1:%u 2:%u 3:%u 4:%u 5:%u 6+:%u, mean frame work %.2f ms, longest frame work %.2f ms; own frames %s; longest capture %.2f sim %.2f loop gap %.2f ms",
+                           r.presented, r.refreshes, r.maxGapMs, fpsEma, f[1], f[2], f[3], f[4], f[5], f[6], sumCostMs / std::max(1, costFrames), maxCostMs,
+                           renderer.takePacing().c_str(), maxCaptureMs, maxSimMs, maxGapMs);
+                presentStats.begin();
+                statsSince = now;
+                maxCostMs = sumCostMs = maxCaptureMs = maxSimMs = maxGapMs = 0.0;
+                costFrames = 0;
+            }
+        }
+
         const double targetPeriodSec = 1.0 / double(std::max(30, perf.effectiveFpsCap()));
         const double afterFrame = nowMonotonicSec();
-        nextFrameDeadline += targetPeriodSec;
-        if (nextFrameDeadline < afterFrame - targetPeriodSec || nextFrameDeadline > afterFrame + 2.0 * targetPeriodSec) {
-            nextFrameDeadline = afterFrame + targetPeriodSec;
+        if (renderer.pacesItself()) {
+            // Each swap chain waits for its own display (Present with a sync interval), so the timer only keeps the loop
+            // from spinning if a swap chain stops blocking. A timer drifts against the display: frames landed 3 and 5 refreshes apart.
+            nextFrameDeadline = now + 0.5 * targetPeriodSec;
+        } else {
+            nextFrameDeadline += targetPeriodSec;
+            if (nextFrameDeadline < afterFrame - targetPeriodSec || nextFrameDeadline > afterFrame + 2.0 * targetPeriodSec) {
+                nextFrameDeadline = afterFrame + targetPeriodSec;
+            }
         }
+        // Non-busy phase-locked wait for next frame interval using high-res waitable timer + wakeEvent_.
         const double sleepSec = nextFrameDeadline - afterFrame;
         if (sleepSec > 0.0005 && timer) {
             LARGE_INTEGER due{};

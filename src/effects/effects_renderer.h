@@ -44,6 +44,13 @@ public:
     // Returns false if GPU device loss was detected (caller runs bounded recovery).
     bool renderFrame(const RenderPacket& pkt, const CollisionScene& collision);
 
+    // Shows each frame for a whole number of refreshes of its own monitor where one fits `fps` (pacedSyncInterval).
+    // pacesItself(): the fastest such monitors then block renderFrame until they take the next frame.
+    void setFrameRateCap(int fps);
+    bool pacesItself() const { return pacesItself_; }
+    // Time the last renderFrame spent waiting for the displays.
+    double lastWaitMs() const { return lastWaitMs_; }
+
     // Returns currently owned overlay HWNDs so EffectsWindowTracker self-excludes them.
     std::vector<HWND> overlayHandles() const;
 
@@ -53,6 +60,10 @@ public:
     // Releases temporary GPU driver scratch memory on suspend/idle.
     void trim();
 
+    // --bench-chrome: per monitor, how many refreshes passed between two of our frames on screen, from each swap
+    // chain's own statistics (other windows do not count). "m0@240.0Hz/4L 1:a 2:b ... 6+:f" per monitor (measured rate,
+    // sync interval, L = leads the loop); clears the counts.
+    std::string takePacing();
     // Tests only: simulates DXGI device loss to verify G13 / T15 recovery.
     void simulateDeviceLoss() { simulatedLoss_ = true; }
 
@@ -62,22 +73,34 @@ private:
         Rect bounds;
         float dpiScale = 1.0f;
         int monitorIndex = 0;
+        double measuredHz = 0;  // from the swap chain's statistics; 0 until measured
+        LONGLONG rateQpc = 0;
+        UINT rateRefresh = 0;
+        UINT syncInterval = 0;
+        bool leads = false;  // its display paces the loop
         HWND hwnd = nullptr;
         Microsoft::WRL::ComPtr<IDXGISwapChain1> swapChain;
         HANDLE waitable = nullptr;
         Microsoft::WRL::ComPtr<ID2D1Bitmap1> targetBitmap;
         Microsoft::WRL::ComPtr<IDCompositionTarget> compTarget;
         Microsoft::WRL::ComPtr<IDCompositionVisual2> visual;
+        UINT statPresent = 0, statRefresh = 0;  // last frame seen on screen (--bench-chrome)
+        unsigned perFrame[7] = {};
     };
 
     static LRESULT CALLBACK overlayWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp);
     bool createMonitorTarget(const MonitorGeom& mon, int monIdx, MonitorTarget& out);
     void destroyTargets();
+    void samplePacing(MonitorTarget& t);
 
     HINSTANCE inst_ = nullptr;
     bool ready_ = false;
     bool visible_ = false;
     bool simulatedLoss_ = false;
+    int fpsCap_ = 60;
+    bool pacesItself_ = false;
+    double lastWaitMs_ = 0;
+    double maxWaitMs_ = 0, maxDrawMs_ = 0, maxPresentMs_ = 0, maxCommitMs_ = 0;  // --bench-chrome
 
     Microsoft::WRL::ComPtr<ID3D11Device> d3d_;
     Microsoft::WRL::ComPtr<IDXGIFactory2> dxgiFactory_;

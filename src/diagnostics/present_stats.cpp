@@ -1,6 +1,7 @@
 #include "diagnostics/present_stats.h"
 
 #include <algorithm>
+#include <iterator>
 
 namespace mc {
 
@@ -51,7 +52,7 @@ void PresentStats::poll() {
             const auto& c = ts.completedStats;
             auto t = std::find_if(targets_.begin(), targets_.end(), [&](const Target& k) { return k.id == ids[i]; });
             if (t == targets_.end()) {
-                targets_.push_back({ids[i], c.presentCount, c.presentCount, c.refreshCount, c.refreshCount, c.time});
+                targets_.push_back({ids[i], c.presentCount, c.presentCount, c.refreshCount, c.refreshCount, c.time, 0, 0, c.refreshCount});
                 continue;
             }
             if (c.time <= t->lastTime) continue;
@@ -61,6 +62,8 @@ void PresentStats::poll() {
                     t->maxGapMs = perFrame;
                     t->maxGapAtMs = double(LONGLONG(c.time) - begin_) / api().ticksPerMs;
                 }
+                if (c.presentCount - t->lastPresent == 1) ++t->perFrame[std::min<UINT>(c.refreshCount - t->presentRefresh, 6)];
+                t->presentRefresh = c.refreshCount;
                 t->lastPresent = c.presentCount;
                 t->lastTime = c.time;
             }
@@ -72,7 +75,10 @@ void PresentStats::poll() {
 PresentStats::Result PresentStats::result() const {
     Result best;
     for (const auto& t : targets_)
-        if (t.lastPresent - t.firstPresent >= best.presented) best = {t.lastPresent - t.firstPresent, t.lastRefresh - t.firstRefresh, t.maxGapMs, t.maxGapAtMs};
+        if (t.lastPresent - t.firstPresent >= best.presented) {
+            best = {t.lastPresent - t.firstPresent, t.lastRefresh - t.firstRefresh, t.maxGapMs, t.maxGapAtMs};
+            std::copy(std::begin(t.perFrame), std::end(t.perFrame), best.perFrame);
+        }
     return best;
 }
 

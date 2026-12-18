@@ -1,6 +1,7 @@
 #pragma once
 // Shared deterministic fixed-step simulation engine for all Velora Effects (E01-E45).
 // Pure C++20 (no <windows.h>): drives both production desktop overlay rendering and Effect Studio preview.
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <unordered_map>
@@ -241,6 +242,17 @@ struct RenderPacket {
     std::vector<CursorTrailNode> cursorTrail;
     AmbientOverlayState ambient;
 };
+
+// Refreshes each frame stays on a monitor so the display itself keeps the beat (Present's sync interval), or 0 when
+// no whole number fits: the rate would go over the cap by more than 5 %, need more than DXGI's 4, or sit between two
+// (144 Hz at 60 FPS). A monitor slower than the cap shows every refresh.
+inline int pacedSyncInterval(double refreshHz, int fpsCap) {
+    if (refreshHz <= 1.0 || fpsCap <= 0) return 0;
+    const double ratio = refreshHz / fpsCap;
+    if (ratio < 1.05) return 1;
+    const long n = std::lround(ratio);
+    return (n <= 4 && std::abs(ratio - double(n)) < 0.05) ? int(n) : 0;
+}
 
 // Adaptive quality manager with hysteresis (PERF-02).
 class PerformancePolicy {
