@@ -194,4 +194,10 @@ bool isNewerVersion(std::string_view current, std::string_view candidate) {
     return false;
 }
 
+std::size_t nextCycleIndex(std::size_t count, std::size_t current, bool reverse) {
+    if (count == 0) return 0;
+    const std::size_t idx = current % count;
+    return reverse ? (idx + count - 1) % count : (idx + 1) % count;
+}
+
 }  // namespace mc::ui

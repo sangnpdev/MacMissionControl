@@ -27,6 +27,8 @@ Rect outerRect(const Rect& visible, const FrameInsets& in);
 Rect fitWithin(const Rect& desired, double w, double h, const Rect& work);
 // `r` cut to `bounds` (the part of an outer rect that lies on the monitor itself).
 Rect clampInside(const Rect& r, const Rect& bounds);
+// Projects a window's visible rect from `fromWork` onto `toWork` proportionally while keeping it inside `toWork`.
+Rect projectToMonitor(const Rect& visible, const Rect& fromWork, const Rect& toWork);
 bool sameRect(const Rect& a, const Rect& b, double tolerance);
 
 }  // namespace mc

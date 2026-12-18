@@ -57,6 +57,7 @@ add_executable(MissionControl WIN32
   src/app/tray_flyout.cpp
   src/app/hot_corners.cpp
   src/app/focus_dimmer.cpp
+  src/app/window_pin.cpp
   src/app/update_checker.cpp
   src/app/edge_poc.cpp
   src/app/control_center_window.cpp

@@ -3,6 +3,9 @@
 #include <dwmapi.h>
 #include <shellscalingapi.h>
 
+#include <algorithm>
+#include <vector>
+
 #include "diagnostics/log.h"
 
 namespace mc {
@@ -73,6 +76,54 @@ bool WindowTiler::apply(HWND w, TileLayout layout) {
     tries_ = 0;
     log::write("tile: %p %s -> %d,%d %dx%d", static_cast<void*>(w), tileLayoutName(layout), int(visible_.x), int(visible_.y), int(visible_.w),
                int(visible_.h));
+    return true;
+}
+
+bool WindowTiler::moveToNextMonitor(HWND w) {
+    if (!canTile(w)) return false;
+    struct Mon { HMONITOR h; Rect mon; Rect work; };
+    std::vector<Mon> mons;
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR hm, HDC, LPRECT, LPARAM lp) -> BOOL {
+        MONITORINFO mi{sizeof mi};
+        if (GetMonitorInfoW(hm, &mi)) {
+            auto* out = reinterpret_cast<std::vector<Mon>*>(lp);
+            out->push_back({hm, toRect(mi.rcMonitor), toRect(mi.rcWork)});
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&mons));
+    if (mons.size() < 2) return false;
+    std::sort(mons.begin(), mons.end(), [](const Mon& a, const Mon& b) {
+        return a.mon.x != b.mon.x ? a.mon.x < b.mon.x : a.mon.y < b.mon.y;
+    });
+
+    const HMONITOR curMon = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
+    std::size_t idx = 0;
+    for (std::size_t i = 0; i < mons.size(); ++i)
+        if (mons[i].h == curMon) { idx = i; break; }
+    const Mon& from = mons[idx];
+    const Mon& to = mons[(idx + 1) % mons.size()];
+
+    w_ = nullptr;
+    const bool wasZoomed = IsZoomed(w) != 0;
+    if (wasZoomed) {
+        DWORD_PTR res = 0;
+        if (!SendMessageTimeoutW(w, WM_SYSCOMMAND, SC_RESTORE, 0, SMTO_ABORTIFHUNG, 250, &res)) return false;
+    }
+    RECT ef{};
+    if (!frameBounds(w, ef)) return false;
+    work_ = to.work;
+    visible_ = wasZoomed ? layoutRect(TileLayout::Center, to.work) : projectToMonitor(toRect(ef), from.work, to.work);
+    if (!place(w, visible_, true)) return false;
+    if (wasZoomed) {
+        PostMessageW(w, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
+        log::write("tile: move %p to next monitor (maximized)", static_cast<void*>(w));
+        return false;  // no verify timer needed for maximized restore
+    }
+    w_ = w;
+    layout_ = TileLayout::Center;
+    tries_ = 0;
+    log::write("tile: move %p to next monitor -> %d,%d %dx%d", static_cast<void*>(w),
+               int(visible_.x), int(visible_.y), int(visible_.w), int(visible_.h));
     return true;
 }
 

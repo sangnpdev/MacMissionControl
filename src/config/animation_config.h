@@ -68,8 +68,10 @@ struct AnimationConfig {
     std::string appExposeHotkey = "Ctrl+Shift+Alt+Down";
     // UI language ("ui.language"): "en" or "vi".
     std::string language = "en";
-    // Keyboard window tiling ("integration.tilingHotkeys"): Ctrl+Alt+Win+Arrows tile the active window. Off by default.
+    // Keyboard window tiling ("integration.tilingHotkeys"): Ctrl+Alt+Win+Arrows/C/T/M tile, pin, or move windows. Off by default.
     bool tilingHotkeys = false;
+    // Same-app window cycling ("integration.sameAppCycleHotkey"): Alt+` (and Alt+Shift+`) cycles windows of the current app. Off by default.
+    bool sameAppCycleHotkey = false;
     // Hot corners ("hotCorners.*"): "off", "overview", "appExpose", or "showDesktop". All off by default (zero idle windows).
     std::string hotCornerTopLeft = "off";
     std::string hotCornerTopRight = "off";

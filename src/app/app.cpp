@@ -34,7 +34,8 @@ std::wstring widen(const std::string& utf8) {
     return w;
 }
 constexpr int kHotkeyId = 1, kHotkeyBridgeWin = 2, kHotkeyBridge = 3, kHotkeyAppExpose = 4;
-constexpr int kHotkeyTileLeft = 10, kHotkeyTileRight = 11, kHotkeyTileUp = 12, kHotkeyTileDown = 13, kHotkeyTileCenter = 14;
+constexpr int kHotkeyTileLeft = 10, kHotkeyTileRight = 11, kHotkeyTileUp = 12, kHotkeyTileDown = 13, kHotkeyTileCenter = 14,
+              kHotkeyTilePin = 15, kHotkeyTileNextMon = 16, kHotkeySameAppNext = 17, kHotkeySameAppPrev = 18;
 
 // Lower-case full path of the process that owns `h` ("" when it cannot be read, e.g. an elevated process).
 std::wstring exePathOfWindow(HWND h) {
@@ -137,6 +138,7 @@ int App::run(HINSTANCE inst, const Options& opt) {
     trayFlyout_.close();
     controlCenter_.close();
     updater_.cancelAndJoin();
+    windowPin_.clearAll();
     focusDimmer_.stop();
     hotCorners_.stop();
     effects_.shutdown();
@@ -429,15 +431,47 @@ void App::registerPrimaryHotkeys() {
 
 void App::registerTilingHotkeys() {
     if (!overlay_ || opt_.benchCycles > 0) return;
-    for (int id : {kHotkeyTileLeft, kHotkeyTileRight, kHotkeyTileUp, kHotkeyTileDown, kHotkeyTileCenter})
+    for (int id : {kHotkeyTileLeft, kHotkeyTileRight, kHotkeyTileUp, kHotkeyTileDown, kHotkeyTileCenter,
+                   kHotkeyTilePin, kHotkeyTileNextMon, kHotkeySameAppNext, kHotkeySameAppPrev})
         UnregisterHotKey(overlay_, id);
-    if (!cfg_.tilingHotkeys) return;
-    const UINT mods = MOD_CONTROL | MOD_ALT | MOD_WIN | MOD_NOREPEAT;
-    RegisterHotKey(overlay_, kHotkeyTileLeft, mods, VK_LEFT);
-    RegisterHotKey(overlay_, kHotkeyTileRight, mods, VK_RIGHT);
-    RegisterHotKey(overlay_, kHotkeyTileUp, mods, VK_UP);
-    RegisterHotKey(overlay_, kHotkeyTileDown, mods, VK_DOWN);
-    RegisterHotKey(overlay_, kHotkeyTileCenter, mods, 'C');
+    if (cfg_.tilingHotkeys) {
+        const UINT mods = MOD_CONTROL | MOD_ALT | MOD_WIN | MOD_NOREPEAT;
+        RegisterHotKey(overlay_, kHotkeyTileLeft, mods, VK_LEFT);
+        RegisterHotKey(overlay_, kHotkeyTileRight, mods, VK_RIGHT);
+        RegisterHotKey(overlay_, kHotkeyTileUp, mods, VK_UP);
+        RegisterHotKey(overlay_, kHotkeyTileDown, mods, VK_DOWN);
+        RegisterHotKey(overlay_, kHotkeyTileCenter, mods, 'C');
+        RegisterHotKey(overlay_, kHotkeyTilePin, mods, 'T');
+        RegisterHotKey(overlay_, kHotkeyTileNextMon, mods, 'M');
+    }
+    if (cfg_.sameAppCycleHotkey) {
+        RegisterHotKey(overlay_, kHotkeySameAppNext, MOD_ALT | MOD_NOREPEAT, VK_OEM_3);
+        RegisterHotKey(overlay_, kHotkeySameAppPrev, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_OEM_3);
+    }
+}
+
+void App::cycleSameAppWindow(bool reverse) {
+    if (state_ != State::Idle) return;
+    const HWND fg = GetForegroundWindow();
+    if (!fg || fg == overlay_) return;
+    const std::wstring exe = exePathOfWindow(fg);
+    if (exe.empty()) return;
+
+    std::vector<WindowInfo> wins = wm_.enumerate(rules_);
+    std::vector<HWND> same;
+    for (const auto& w : wins) {
+        if (exePathOfWindow(w.hwnd) == exe) same.push_back(w.hwnd);
+    }
+    if (same.size() < 2) return;
+    // Stable HWND order: avoids the ever-shifting MRU order of Windows Alt+Tab.
+    std::sort(same.begin(), same.end(), [](HWND a, HWND b) {
+        return reinterpret_cast<uintptr_t>(a) < reinterpret_cast<uintptr_t>(b);
+    });
+    std::size_t cur = 0;
+    for (std::size_t i = 0; i < same.size(); ++i)
+        if (same[i] == fg) { cur = i; break; }
+    const HWND next = same[ui::nextCycleIndex(same.size(), cur, reverse)];
+    if (next && next != fg) WindowManager::activate(next);
 }
 
 void App::toggleShowDesktop() {
@@ -489,7 +523,7 @@ void App::updateSearchFilter() {
 void App::applyConfigChanges(const AnimationConfig& next) {
     const bool hookChanged = (next.takeoverWinTab != cfg_.takeoverWinTab) || (next.winKeyAlone != cfg_.winKeyAlone);
     const bool hkChanged = (next.hotkey != cfg_.hotkey) || (next.appExposeHotkey != cfg_.appExposeHotkey);
-    const bool tileHkChanged = (next.tilingHotkeys != cfg_.tilingHotkeys);
+    const bool tileHkChanged = (next.tilingHotkeys != cfg_.tilingHotkeys) || (next.sameAppCycleHotkey != cfg_.sameAppCycleHotkey);
     const bool hcChanged = (next.hotCornerTopLeft != cfg_.hotCornerTopLeft) || (next.hotCornerTopRight != cfg_.hotCornerTopRight) ||
                            (next.hotCornerBottomLeft != cfg_.hotCornerBottomLeft) || (next.hotCornerBottomRight != cfg_.hotCornerBottomRight);
     const bool dimChanged = (next.focusDimmerEnabled != cfg_.focusDimmerEnabled) || (next.focusDimmerOpacity != cfg_.focusDimmerOpacity);
@@ -1071,6 +1105,7 @@ void App::open(bool keepSlots) {
     }
     exitVeil_ = nullptr;
     if (!veilable_) veil = 0;
+    windowPin_.setSuppressed(true);
     if (veil <= 0) focusDimmer_.setSuppressed(true, std::max(0.18, cfg_.dimInDuration));
     effects_.setOverviewSuppressed(true, ++overviewGen_);
     SetWindowPos(overlay_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
@@ -1246,6 +1281,19 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         } else if (wp == kHotkeyAppExpose) {
             if (state_ == State::Open || state_ == State::Opening) close(previous_, "app expose");
             else openAppExpose();
+        } else if (wp == kHotkeyTilePin) {
+            if (state_ == State::Idle) {
+                HWND fg = GetForegroundWindow();
+                if (fg && fg != overlay_) windowPin_.toggle(GetModuleHandleW(nullptr), fg);
+            }
+        } else if (wp == kHotkeyTileNextMon) {
+            if (state_ == State::Idle) {
+                HWND fg = GetForegroundWindow();
+                if (fg && fg != overlay_ && kbTiler_.moveToNextMonitor(fg))
+                    SetTimer(overlay_, kTimerTileVerify, 150, nullptr);
+            }
+        } else if (wp == kHotkeySameAppNext || wp == kHotkeySameAppPrev) {
+            cycleSameAppWindow(wp == kHotkeySameAppPrev);
         } else if (wp == kHotkeyTileLeft || wp == kHotkeyTileRight || wp == kHotkeyTileUp || wp == kHotkeyTileDown || wp == kHotkeyTileCenter) {
             if (state_ == State::Idle) {
                 HWND fg = GetForegroundWindow();
@@ -1399,6 +1447,13 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case kMsgMoveDone:
         if (moving_ && lp == moveToken_) moveDone(static_cast<MoveResult>(wp));
         return 0;
+    case WM_MBUTTONUP: {
+        if ((state_ != State::Open && state_ != State::Opening) || drag_ || quickLook_) return 0;
+        const double x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        const int i = cardAt(x, y);
+        if (i >= 0) trafficAction(i, int(TrafficButton::Close));
+        return 0;
+    }
     case WM_LBUTTONUP: {
         const bool dragged = drag_ != nullptr;
         if (dragged) dragTo(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));  // the tile under the mouse now
@@ -1476,6 +1531,7 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         // Release overview suppression only after Mission Control is fully hidden & idle (MC-02).
         effects_.setOverviewSuppressed(false, overviewGen_);
         if (!veiled) focusDimmer_.setSuppressed(false, std::max(0.20, cfg_.dimOutDuration));
+        windowPin_.setSuppressed(false);
         if (opt_.benchCycles > 0) {
             collectBenchSamples();
             const bool timeUp = opt_.benchSeconds > 0 && GetTickCount64() - benchStart_ >= ULONGLONG(opt_.benchSeconds) * 1000;
@@ -1546,6 +1602,7 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         WTSUnRegisterSessionNotification(overlay_);
         trayFlyout_.close();
         controlCenter_.close();
+        windowPin_.clearAll();
         focusDimmer_.stop();
         hotCorners_.stop();
         effects_.shutdown();
@@ -1553,7 +1610,8 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
         tray_.remove();
         comp_.stop();  // thumbnails must be unregistered while their destination window still exists
         for (int id : {kHotkeyId, kHotkeyBridgeWin, kHotkeyBridge, kHotkeyAppExpose,
-                       kHotkeyTileLeft, kHotkeyTileRight, kHotkeyTileUp, kHotkeyTileDown, kHotkeyTileCenter}) UnregisterHotKey(overlay_, id);
+                       kHotkeyTileLeft, kHotkeyTileRight, kHotkeyTileUp, kHotkeyTileDown, kHotkeyTileCenter,
+                       kHotkeyTilePin, kHotkeyTileNextMon, kHotkeySameAppNext, kHotkeySameAppPrev}) UnregisterHotKey(overlay_, id);
         PostQuitMessage(0);
         return 0;
     }

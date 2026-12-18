@@ -15,6 +15,8 @@ public:
     // Starts the move. The window moves asynchronously (SWP_ASYNCWINDOWPOS: a hung app never blocks us), so the result
     // is checked by verify() about 150 ms later. False when the window cannot be tiled.
     bool apply(HWND w, TileLayout layout);
+    // Moves `w` proportionally onto the next monitor (preserves maximized state; scales for mixed-DPI via verify()).
+    bool moveToNextMonitor(HWND w);
     // Checks the pending tile once: re-applies it if a DPI change on a mixed-DPI move altered the size, then lets a
     // window that keeps its own min / max size stay inside the work area. True while another call is needed.
     bool verify();

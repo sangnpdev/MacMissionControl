@@ -60,6 +60,18 @@ Rect clampInside(const Rect& r, const Rect& b) {
     return {x0, y0, std::max(0.0, x1 - x0), std::max(0.0, y1 - y0)};
 }
 
+Rect projectToMonitor(const Rect& visible, const Rect& fromWork, const Rect& toWork) {
+    if (fromWork.w <= 0.0 || fromWork.h <= 0.0 || toWork.w <= 0.0 || toWork.h <= 0.0) return toWork;
+    const double rx = (visible.x - fromWork.x) / fromWork.w;
+    const double ry = (visible.y - fromWork.y) / fromWork.h;
+    const double rw = std::clamp(visible.w / fromWork.w, 0.15, 1.0);
+    const double rh = std::clamp(visible.h / fromWork.h, 0.15, 1.0);
+    const double w = std::min(toWork.w, std::round(toWork.w * rw));
+    const double h = std::min(toWork.h, std::round(toWork.h * rh));
+    const Rect desired{std::round(toWork.x + toWork.w * rx), std::round(toWork.y + toWork.h * ry), w, h};
+    return fitWithin(desired, w, h, toWork);
+}
+
 bool sameRect(const Rect& a, const Rect& b, double tol) {
     return std::abs(a.x - b.x) <= tol && std::abs(a.y - b.y) <= tol && std::abs(a.w - b.w) <= tol && std::abs(a.h - b.h) <= tol;
 }

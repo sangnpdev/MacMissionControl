@@ -22,6 +22,7 @@
 #include "app/hot_corners.h"
 #include "app/tray_flyout.h"
 #include "app/update_checker.h"
+#include "app/window_pin.h"
 #include "app/window_tiler.h"
 #include "effects/effects_manager.h"
 #include "ui/layout.h"
@@ -123,6 +124,7 @@ private:
     void registerTilingHotkeys();
     void applyHotCorners();
     void toggleShowDesktop();
+    void cycleSameAppWindow(bool reverse);
     void updateSearchFilter();
     EdgePoc::Rules overlayRules() const;  // config + the user's own settings (apps.json)
     void loadUserApps();
@@ -206,6 +208,7 @@ private:
     TrayFlyout trayFlyout_;
     HotCorners hotCorners_;
     FocusDimmer focusDimmer_;
+    WindowPin windowPin_;
     UpdateChecker updater_;
     WindowTiler kbTiler_;
     HWND lastTileHwnd_ = nullptr;

@@ -104,4 +104,7 @@ bool matchesWindowSearch(std::wstring_view title, std::wstring_view query);
 // Returns true iff `candidate` is strictly newer than `current`.
 bool isNewerVersion(std::string_view current, std::string_view candidate);
 
+// Next index in a circular window list (e.g. macOS-style Alt+` same-app cycling).
+std::size_t nextCycleIndex(std::size_t count, std::size_t current, bool reverse);
+
 }  // namespace mc::ui

@@ -2260,6 +2260,7 @@ TEST(animation_config_serialize_roundtrip) {
     a.appExposeHotkey = "Ctrl+Shift+Alt+Up";
     a.language = "vi";
     a.tilingHotkeys = true;
+    a.sameAppCycleHotkey = true;
     a.hotCornerTopLeft = "overview";
     a.hotCornerTopRight = "appExpose";
     a.hotCornerBottomLeft = "showDesktop";
@@ -2285,6 +2286,7 @@ TEST(animation_config_serialize_roundtrip) {
     CHECK(b.appExposeHotkey == a.appExposeHotkey);
     CHECK(b.language == "vi");
     CHECK(b.tilingHotkeys == true);
+    CHECK(b.sameAppCycleHotkey == true);
     CHECK(b.hotCornerTopLeft == "overview");
     CHECK(b.hotCornerTopRight == "appExpose");
     CHECK(b.hotCornerBottomLeft == "showDesktop");
@@ -2321,6 +2323,19 @@ TEST(animation_config_serialize_roundtrip) {
     CHECK(ui::matchesWindowSearch(L"Visual Studio Code - app.cpp", L"CODE app"));
     CHECK(!ui::matchesWindowSearch(L"Visual Studio Code - app.cpp", L"chrome"));
     CHECK(isValidHotCornerAction("overview") && isValidHotCornerAction("showDesktop") && !isValidHotCornerAction("invalid"));
+
+    // Same-app circular cycling & multi-monitor window projection
+    CHECK(ui::nextCycleIndex(0, 0, false) == 0);
+    CHECK(ui::nextCycleIndex(3, 0, false) == 1);
+    CHECK(ui::nextCycleIndex(3, 2, false) == 0);
+    CHECK(ui::nextCycleIndex(3, 0, true) == 2);
+    const Rect fromMon{0.0, 0.0, 1920.0, 1040.0};
+    const Rect toMon{1920.0, 0.0, 2560.0, 1400.0};
+    const Rect projected = projectToMonitor({100.0, 100.0, 960.0, 520.0}, fromMon, toMon);
+    CHECK(projected.x >= toMon.x && projected.right() <= toMon.right());
+    CHECK(projected.y >= toMon.y && projected.bottom() <= toMon.bottom());
+    CHECK_NEAR(projected.w, 1280.0, 2.0);
+    CHECK_NEAR(projected.h, 700.0, 2.0);
 }
 
 int main() {

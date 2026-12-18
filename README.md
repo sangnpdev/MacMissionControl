@@ -34,7 +34,8 @@ Settings stay in `%LOCALAPPDATA%\MissionControl\`, so existing configs keep work
 - **Smooth previews.** On build 26200, previews are composition visuals and are kept between opens (ADR-011, ADR-013).
 - **Gestures.** Scroll or swipe to scrub the overview closed; three-finger swipes map to the hotkeys.
 - **Quick Look and App Exposé.** `Space` enlarges a window; one chord shows only the foreground app's windows.
-- **Traffic lights & Window Tiling (opt-in).** macOS-style buttons on app windows with a 9-layout hover tiling menu (ADR-008, ADR-009), plus optional `Ctrl+Alt+Win+Arrows / C` keyboard tiling (halves, smart-cycle quarters, and Center window).
+- **Traffic lights & Window Tiling (opt-in).** macOS-style buttons on app windows with a 9-layout hover tiling menu (ADR-008, ADR-009), plus optional `Ctrl+Alt+Win+Arrows / C / T / M` shortcuts (tile halves & quarters, Center window, Pin Always-on-Top with subtle accent border, and Move to Next Monitor).
+- **Same-App Window Cycling & Middle-Click Close.** Optional `Alt+\`` / `Alt+Shift+\`` (macOS `Cmd+\`` style) cycles only windows of the active app in stable order; middle-click any card in Mission Control to close it cleanly.
 - **Velora Effects (opt-in).** 45 GPU desktop effects in click-through overlays, browsable with animated vector preview cards, zero idle cost when off.
 - **Native Control Center & Quick Tray Flyout.** One Direct2D + Windows 11 Mica UI (English & Vietnamese) with interactive hotkey recording, 1-click JSON setup Export/Import, and manual GitHub update checking — releases all UI/GPU memory as soon as you close it.
 - **Leaves your system alone.** No Windows setting, policy or shortcut is changed. Quit the app and everything is back.
@@ -65,7 +66,9 @@ back or stay off (ADR-010, ADR-011).
 | Switch desktop and stay | Scroll sideways, `Ctrl+←` / `Ctrl+→`, or `1`–`9` |
 | New desktop | `Ctrl+N` or the `+` tile |
 | App Exposé | `Ctrl+Shift+Alt+Down` (customizable in Control Center) |
-| Keyboard Window Tiling *(opt-in)* | `Ctrl+Alt+Win+← / → / ↑ / ↓ / C` (`←`/`→` cycle half → top/bottom quarters, `C` centers) |
+| Cycle windows of same app *(opt-in)* | `Alt+\`` / `Alt+Shift+\`` (macOS `Cmd+\`` style, stable order) |
+| Close card in overview | Middle-click any window card (or click its red dot / close button) |
+| Window Shortcuts *(opt-in)* | `Ctrl+Alt+Win+←/→/↑/↓` (tile), `C` (Center), `T` (Pin Always-on-Top), `M` (Next Monitor) |
 
 The app lives in the notification area. Left-click the icon to toggle Mission Control. Right-click opens a native **Quick Tray Flyout** (Acrylic/Mica) with instant switches for **Traffic Lights**, **Velora Effects**, **Focus Dimmer**, **Control Center**, and **Quit**.
 

@@ -46,6 +46,7 @@ enum CtrlId {
     ID_MC_WINKEY_ALONE,
     ID_MC_CARD_TRAFFIC,
     ID_MC_MOVE_DESKTOPS,
+    ID_MC_SAME_APP_CYCLE,
     ID_MC_BLUR_ENABLED,
     ID_MC_FEEL_SNAPPY,
     ID_MC_FEEL_BALANCED,
@@ -717,7 +718,9 @@ void ControlCenterWindow::rebuildScene() {
                 {L"Space", T(L"Quick Look enlarged preview of hovered window", L"Phóng to xem nhanh cửa sổ đang trỏ chuột")},
                 {T(L"Drag card -> Top strip", L"Kéo thẻ -> Dải Desktop"), T(L"Move window to another virtual desktop", L"Chuyển cửa sổ sang màn hình ảo khác")},
                 {toWide(cfg.appExposeHotkey), T(L"App Expose (windows of current app only)", L"App Expose (chỉ hiện cửa sổ của ứng dụng hiện tại)")},
-                {L"Ctrl + Alt + Win + Arrows / C", T(L"Tile active window (Left/Right cycle corners, C = Center)", L"Chia nhanh cửa sổ (Trái/Phải xoay vòng 4 góc, C = Căn giữa)")}
+                {L"Alt + `  /  Alt + Shift + `", T(L"Cycle windows of the same app (macOS Cmd+`)", L"Lật nhanh các cửa sổ cùng một ứng dụng (kiểu macOS Cmd+`)")},
+                {T(L"Middle-click card", L"Nhấn chuột giữa vào thẻ"), T(L"Close window directly from Mission Control", L"Đóng nhanh cửa sổ ngay trong Mission Control")},
+                {L"Ctrl + Alt + Win + Arrows/C/T/M", T(L"Tile / Center / Pin Always-on-Top / Next Monitor", L"Chia khung / Căn giữa / Ghim nổi trên cùng / Chuyển màn hình")}
             };
             for (const auto& [k, lbl] : shortcuts) {
                 const double rh = px(30.0);
@@ -744,6 +747,9 @@ void ControlCenterWindow::rebuildScene() {
             addToggleRow(ID_MC_MOVE_DESKTOPS, colX + pad, colW - pad * 2, cy,
                          T(L"Drag windows between virtual desktops", L"Kéo thả cửa sổ giữa các Virtual Desktop"),
                          T(L"Allow dropping cards onto desktop tiles in the top strip", L"Cho phép thả thẻ cửa sổ lên dải màn hình ảo phía trên"), cfg.moveBetweenDesktops);
+            addToggleRow(ID_MC_SAME_APP_CYCLE, colX + pad, colW - pad * 2, cy,
+                         T(L"Same-App Window Cycling (Alt + `)", L"Lật cửa sổ cùng ứng dụng (Alt + `)"),
+                         T(L"macOS Cmd+` style: cycle only windows of the active app in stable order", L"Giống Cmd+` trên macOS: chỉ lật qua lại các cửa sổ của ứng dụng hiện tại"), cfg.sameAppCycleHotkey);
             cy += px(6.0);
             const double bw = std::floor((colW - pad * 2 - px(10.0)) * 0.5);
             const double bh = px(34.0);
@@ -820,8 +826,8 @@ void ControlCenterWindow::rebuildScene() {
                          T(L"Enable Traffic Lights on application windows", L"Bật nút đèn giao thông trên cửa sổ ứng dụng"),
                          T(L"macOS close/minimize/zoom buttons with 9-layout hover tiling menu", L"Bộ 3 nút macOS kèm menu chia 9 bố cục khi di chuột vào nút xanh"), trafficOn);
             addToggleRow(ID_TL_TILING_HOTKEYS, colX + pad, colW - pad * 2, cy,
-                         T(L"Keyboard Window Tiling (Ctrl + Alt + Win + Arrows / C)", L"Phím tắt chia cửa sổ (Ctrl + Alt + Win + Mũi tên / C)"),
-                         T(L"Left/Right cycle halves & quarters, Up = Full, Down = Bottom, C = Center", L"Trái/Phải xoay vòng nửa & 4 góc, Lên = Toàn màn, Xuống = Nửa dưới, C = Căn giữa"), cfg.tilingHotkeys);
+                         T(L"Window Shortcuts (Ctrl + Alt + Win + Arrows / C / T / M)", L"Phím tắt cửa sổ (Ctrl + Alt + Win + Mũi tên / C / T / M)"),
+                         T(L"Arrows = Tile, C = Center, T = Pin Always-on-Top, M = Move to Next Monitor", L"Mũi tên = Chia khung, C = Căn giữa, T = Ghim nổi, M = Đẩy sang màn hình kế"), cfg.tilingHotkeys);
             addSegments(colX + pad, colW - pad * 2, cy, {
                 {ID_TL_MODE_ALL, T(L"All Compatible", L"Tất cả tương thích"), user.mode == CoverMode::AllCompatible},
                 {ID_TL_MODE_VERIFIED, T(L"Verified Only", L"Chỉ đã xác minh"), user.mode == CoverMode::VerifiedOnly},
@@ -1701,6 +1707,7 @@ void ControlCenterWindow::onClickControl(const Control& c, bool auxClicked) {
     case ID_MC_WINKEY_ALONE:
     case ID_MC_CARD_TRAFFIC:
     case ID_MC_MOVE_DESKTOPS:
+    case ID_MC_SAME_APP_CYCLE:
     case ID_MC_BLUR_ENABLED:
     case ID_MC_FEEL_SNAPPY:
     case ID_MC_FEEL_BALANCED:
@@ -1720,6 +1727,7 @@ void ControlCenterWindow::onClickControl(const Control& c, bool auxClicked) {
             else if (c.id == ID_MC_WINKEY_ALONE) cfg.winKeyAlone = !cfg.winKeyAlone;
             else if (c.id == ID_MC_CARD_TRAFFIC) cfg.trafficLights = !cfg.trafficLights;
             else if (c.id == ID_MC_MOVE_DESKTOPS) cfg.moveBetweenDesktops = !cfg.moveBetweenDesktops;
+            else if (c.id == ID_MC_SAME_APP_CYCLE) cfg.sameAppCycleHotkey = !cfg.sameAppCycleHotkey;
             else if (c.id == ID_MC_BLUR_ENABLED) cfg.blurEnabled = !cfg.blurEnabled;
             else if (c.id == ID_MC_HC_TL) cfg.hotCornerTopLeft = nextHotCornerAction(cfg.hotCornerTopLeft);
             else if (c.id == ID_MC_HC_TR) cfg.hotCornerTopRight = nextHotCornerAction(cfg.hotCornerTopRight);
