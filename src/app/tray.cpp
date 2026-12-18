@@ -21,7 +21,7 @@ bool Tray::add(HWND owner, HINSTANCE inst) {
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
     nid.uCallbackMessage = kMsg;
     nid.hIcon = icon_;
-    wcscpy_s(nid.szTip, L"VeloraLumina (Win+Tab)");
+    wcscpy_s(nid.szTip, L"VeloraLumina");
     if (!Shell_NotifyIconW(NIM_ADD, &nid)) {
         log::write("tray: Shell_NotifyIcon(NIM_ADD) failed");  // e.g. Explorer not running yet; retried on TaskbarCreated
         return false;
