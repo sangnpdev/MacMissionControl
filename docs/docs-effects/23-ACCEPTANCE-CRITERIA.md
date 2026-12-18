@@ -91,3 +91,11 @@ E01/E02/E03/E04/E06 must each demonstrate accumulation, slow/fast movement, occl
 
 PASS requires executed evidence. A blocked mandatory gate prevents claiming release-ready for affected scope. A user may approve deferral or narrowed scope, recorded explicitly; no agent may silently waive it.
 
+
+## Event themes (Phase 16)
+
+The TH-AC-01…10 rows are in [26-EVENT-THEMES.md](26-EVENT-THEMES.md#acceptance), with their evidence. Status on 2026-12-19:
+
+- TH-AC-01…09 PASS (`scripts\build.ps1`, unit tests).
+- TH-AC-10 PASS for memory: 130 MB peak, see [results](../benchmarks/event-themes.md).
+- On-screen pacing for themes NOT TESTED: the session was locked during the run.

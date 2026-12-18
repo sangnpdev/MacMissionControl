@@ -53,6 +53,7 @@
 | [23-ACCEPTANCE-CRITERIA.md](23-ACCEPTANCE-CRITERIA.md) | Release gates and coverage register |
 | [24-IMPLEMENTATION-ROADMAP.md](24-IMPLEMENTATION-ROADMAP.md) | Phases and priority |
 | [25-AGENTS-INTEGRATION.md](25-AGENTS-INTEGRATION.md) | Agent workflow and AGENTS.md integration |
+| [26-EVENT-THEMES.md](26-EVENT-THEMES.md) | Event themes, E46–E57, personal dates, Decorate mode |
 
 ## Installation of this documentation
 

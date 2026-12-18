@@ -20,6 +20,7 @@
 | 13 Living Desktop | E23 (P2), E21/E22/E24/E25 (P3) | bounded entities/animation and local anchors |
 | 14 Effect Studio | preview, editor, validated layers, import/export | STD/UX/SEC evidence |
 | 15 Final Quality | full release matrix, stress, security, benchmarks, compatibility and documentation | all released gates pass, deferred scope explicit |
+| 16 Event Themes | 71 themes as data, lunar calendar, E46–E57, personal dates, banner, Decorate mode ([26](26-EVENT-THEMES.md), ADR-016/017) | TH-AC-01…10; unit tests pass; RAM < 200 MB measured |
 
 Phase 03 includes lifecycle/overview suppression from first enabled runtime; phase 06 is first candidate user-facing release if all gates pass. Basic effect settings and accessibility are incremental, not postponed to Studio. Split phases into reviewable increments. After P0 in phase 07, E13/E14 can be prioritized before E05 if maintainer chooses; avoid delaying P0 due to unrelated P1/P2 polish. Full P3 studio and entities are optional long-term delivery, not prerequisites to snow/mai.
 
@@ -29,6 +30,7 @@ Phase 03 includes lifecycle/overview suppression from first enabled runtime; pha
 - P1: E05 E07 E08 E16 E17 E26 E34 E42 E43 E44 E45.
 - P2: E09 E10 E11 E12 E15 E18 E19 E20 E23 E27 E28 E29 E30 E31 E32 E33 E35 E36 E37, Dynamic Effects.
 - P3: E21 E22 E24 E25, Effect Studio; E38 E39 E40 E41 POC only.
+- Phase 16 (user request 2026-12-19): E46–E57 and the event themes, Decorate mode.
 
 ## Execution gates
 

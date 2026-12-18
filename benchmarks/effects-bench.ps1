@@ -4,10 +4,14 @@
 #   2. VeloraLumina.exe active (Effects ON: E01 Winter Snow + E02 Golden Mai @ 60 FPS, and @ 120 FPS) — paired delta vs OFF.
 #   3. E04 Sakura (3D tumble, petals settling on the ground) and E07 Rain (water at the bottom with ripples) @ 60 FPS.
 #   4. Clean disable (back to OFF) — verifies resource release.
+#   5. Event themes (26-EVENT-THEMES.md) picked by hand: Tet eve fireworks, Christmas with 12 Decorate stickers,
+#      Mid-Autumn lanterns and moon, Quantum links, Black hole. Skip them with -NoThemes.
+# Restores any prior decor.json as well.
 # Restores any prior %LOCALAPPDATA%\MissionControl\effects.json afterwards.
 param(
     [int]$SampleSeconds = 15,
-    [string]$Build = "$PSScriptRoot\..\build\Release"
+    [string]$Build = "$PSScriptRoot\..\build\Release",
+    [switch]$NoThemes
 )
 $ErrorActionPreference = 'Stop'
 $Build = (Resolve-Path $Build).Path
@@ -20,6 +24,10 @@ New-Item -ItemType Directory -Force $cfgDir | Out-Null
 
 $hadCfg = Test-Path $cfgPath
 if ($hadCfg) { Copy-Item $cfgPath $backupPath -Force }
+$decorPath = Join-Path $cfgDir 'decor.json'
+$decorBackup = Join-Path $cfgDir 'decor.json.benchbak'
+$hadDecor = Test-Path $decorPath
+if ($hadDecor) { Copy-Item $decorPath $decorBackup -Force }
 
 function Get-GpuMem([int]$procId) {
     $paths = "\GPU Process Memory(pid_${procId}_*)\Dedicated Usage", "\GPU Process Memory(pid_${procId}_*)\Shared Usage"
@@ -123,11 +131,27 @@ try {
     $rainJson = '{"schemaVersion":1,"masterEnabled":true,"fpsLimit":60,"quality":"balanced","pauseOnFullscreen":false,"pauseOnBatterySaver":false,"layers":[{"effectId":"E07","enabled":true,"params":{"density":0.6}}]}'
     $results += Measure-Scenario 'E04 Sakura (60 FPS)' $sakuraJson
     $results += Measure-Scenario 'E07 Rain (60 FPS)' $rainJson
+    if (-not $NoThemes) {
+        $theme = { param($id) '{"schemaVersion":2,"masterEnabled":true,"automationEnabled":false,"manualThemeId":"' + $id + '","fpsLimit":60,"quality":"balanced","pauseOnFullscreen":false,"pauseOnBatterySaver":false,"layers":[]}' }
+        $results += Measure-Scenario 'Theme vn-tet-eve: fireworks + peach blossom (60 FPS)' (& $theme 'vn-tet-eve')
+        $items = (1..12 | ForEach-Object { '{"id":' + $_ + ',"sprite":' + (79 + ($_ % 7)) + ',"x":' + (0.08 * $_) + ',"y":0.6,"size":110,"angle":' + (30 * $_) + '}' }) -join ','
+        Set-Content -Path $decorPath -Value ('{"schemaVersion":1,"scenes":[{"theme":"int-christmas","items":[' + $items + ']}]}') -Encoding utf8
+        $results += Measure-Scenario 'Theme int-christmas + 12 stickers (60 FPS)' (& $theme 'int-christmas')
+        Remove-Item $decorPath -Force -ErrorAction SilentlyContinue
+        $results += Measure-Scenario 'Theme vn-mid-autumn: lanterns + moon (60 FPS)' (& $theme 'vn-mid-autumn')
+        $results += Measure-Scenario 'Theme tech-quantum (60 FPS)' (& $theme 'tech-quantum')
+        $results += Measure-Scenario 'Theme sky-black-hole (60 FPS)' (& $theme 'sky-black-hole')
+    }
     $results | Format-List
 } finally {
     if ($hadCfg) {
         Move-Item $backupPath $cfgPath -Force
     } else {
         Remove-Item $cfgPath -Force -ErrorAction SilentlyContinue
+    }
+    if ($hadDecor) {
+        Move-Item $decorBackup $decorPath -Force
+    } else {
+        Remove-Item $decorPath -Force -ErrorAction SilentlyContinue
     }
 }
