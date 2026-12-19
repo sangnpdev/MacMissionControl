@@ -37,9 +37,15 @@ private:
     void fadeTo(double targetOpacity, double durationSec);
     void applyAlpha(double a);
     void tick();
+    void watchReorder();
+    void stopReorder();
+    void keepBehindTarget();
 
     HWND hwnd_ = nullptr;
+    HWND target_ = nullptr;  // the window the dimmer sits right behind (null while hidden)
     HWINEVENTHOOK hook_ = nullptr;
+    HWINEVENTHOOK reorderHook_ = nullptr;  // only for a short time after a foreground change
+    bool reorderPending_ = false;
     LARGE_INTEGER freq_{};
     double opacity_ = 0.28;
     double targetAlpha_ = 0.0;

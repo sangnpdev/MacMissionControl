@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cwchar>
 
+#include <dwmapi.h>
+
 #include "rendering/frame_pacer.h"
 
 namespace mc {
@@ -12,6 +14,14 @@ namespace {
 
 constexpr wchar_t kDimmerClass[] = L"VeloraFocusDimmer";
 constexpr double kDefaultFadeSec = 0.22;
+constexpr UINT kMsgReorder = WM_APP + 61;
+constexpr UINT_PTR kTimerReorder = 1;
+constexpr UINT kReorderWatchMs = 2500;
+
+bool isCloaked(HWND w) {
+    DWORD cloaked = 0;
+    return SUCCEEDED(DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof cloaked)) && cloaked != 0;
+}
 FocusDimmer* g_dimmer = nullptr;
 
 }  // namespace
@@ -60,13 +70,32 @@ bool FocusDimmer::shouldSkipTarget(HWND fg) {
 }
 
 void CALLBACK FocusDimmer::winEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObj, LONG idChild, DWORD, DWORD) {
+    if (!g_dimmer || !g_dimmer->hwnd_) return;
+    if (event == EVENT_OBJECT_REORDER) {  // system-wide and frequent: coalesce into one check
+        if (!g_dimmer->reorderPending_) {
+            g_dimmer->reorderPending_ = true;
+            PostMessageW(g_dimmer->hwnd_, kMsgReorder, 0, 0);
+        }
+        return;
+    }
     if (event != EVENT_SYSTEM_FOREGROUND || idObj != OBJID_WINDOW || idChild != CHILDID_SELF) return;
-    if (g_dimmer) g_dimmer->placeBehind(hwnd, kDefaultFadeSec);
+    g_dimmer->placeBehind(hwnd, kDefaultFadeSec);
 }
 
 LRESULT CALLBACK FocusDimmer::wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
     if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+    if (g_dimmer && g_dimmer->hwnd_ == h) {
+        if (msg == kMsgReorder) {
+            g_dimmer->reorderPending_ = false;
+            g_dimmer->keepBehindTarget();
+            return 0;
+        }
+        if (msg == WM_TIMER && wp == kTimerReorder) {
+            g_dimmer->stopReorder();
+            return 0;
+        }
+    }
     if (msg == frame_pacer::kMsgFrame && g_dimmer && g_dimmer->hwnd_ == h) {
         g_dimmer->tick();
         return 0;
@@ -196,9 +225,13 @@ void FocusDimmer::reposition() {
 void FocusDimmer::placeBehind(HWND fg, double fadeDurationSec) {
     if (!hwnd_) return;
     if (suppressed_ || shouldSkipTarget(fg)) {
+        target_ = nullptr;
+        stopReorder();
         fadeTo(0.0, fadeDurationSec);
         return;
     }
+    target_ = fg;
+    watchReorder();
     const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
     const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
     const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
@@ -212,7 +245,43 @@ void FocusDimmer::placeBehind(HWND fg, double fadeDurationSec) {
     fadeTo(opacity_, fadeDurationSec);
 }
 
+// Apps raise windows a moment after activation with no foreground event of their own: Edge raises the window it
+// activated (0.3-1.2 s later, see EdgeOverlays::watchReorder), a dock raises every window of the clicked app.
+// Those windows end up above the dimmer and stay bright. Z-order changes only come as EVENT_OBJECT_REORDER,
+// system-wide and constant (about 20 per second while idle), so it is listened to for a short time after a
+// foreground change only, never while idle.
+void FocusDimmer::watchReorder() {
+    if (!hwnd_) return;
+    if (!reorderHook_)
+        reorderHook_ = SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, nullptr, &FocusDimmer::winEventProc, 0, 0,
+                                       WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    SetTimer(hwnd_, kTimerReorder, kReorderWatchMs, nullptr);  // restarts the countdown when armed again
+}
+
+void FocusDimmer::stopReorder() {
+    if (reorderHook_) {
+        UnhookWinEvent(reorderHook_);
+        reorderHook_ = nullptr;
+    }
+    if (hwnd_) KillTimer(hwnd_, kTimerReorder);
+    reorderPending_ = false;
+}
+
+// Re-places the dimmer right behind the target when a visible window got between them. No fade: the alpha is
+// already right, only the order was wrong.
+void FocusDimmer::keepBehindTarget() {
+    if (!hwnd_ || !visible_ || suppressed_ || !target_) return;
+    if (!IsWindow(target_) || GetForegroundWindow() != target_) return;  // the foreground event handles a change
+    for (HWND w = GetWindow(hwnd_, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV)) {
+        if (w == target_) return;  // nothing visible in between
+        if (IsWindowVisible(w) && !isCloaked(w)) break;
+    }
+    SetWindowPos(hwnd_, target_, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
 void FocusDimmer::stop() {
+    stopReorder();
+    target_ = nullptr;
     if (hook_) {
         UnhookWinEvent(hook_);
         hook_ = nullptr;
