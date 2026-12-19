@@ -79,7 +79,10 @@ void CALLBACK FocusDimmer::winEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, L
         return;
     }
     if (event != EVENT_SYSTEM_FOREGROUND || idObj != OBJID_WINDOW || idChild != CHILDID_SELF) return;
-    g_dimmer->placeBehind(hwnd, kDefaultFadeSec);
+    // The real foreground, not the event's window: shell popups (volume OSD) raise this event without taking the
+    // foreground, and the window the user then clicks is still foreground, so no event would bring the dimmer back.
+    const HWND fg = GetForegroundWindow();
+    g_dimmer->placeBehind(fg ? fg : hwnd, kDefaultFadeSec);
 }
 
 LRESULT CALLBACK FocusDimmer::wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
