@@ -1783,8 +1783,19 @@ void EffectsSimulation::updateEntities(double h, const SceneSnapshot& snap, cons
     ensureCount(EntityKind::Butterfly, layerActive(EffectId::E24_Butterflies, &lp) ? std::min(10, std::max(1, int(std::round(2 + 6 * lp->params.density)))) : 0, lp ? lp->params.size : 1.0);
     ensureCount(EntityKind::Penguin, layerActive(EffectId::E25_MiniatureWorld, &lp) ? std::min(4, std::max(1, int(std::round(1 + 2 * lp->params.density)))) : 0, lp ? lp->params.size : 1.0);
     ensureCount(EntityKind::Snowman, layerActive(EffectId::E25_MiniatureWorld, &lp) ? std::min(3, std::max(1, int(std::round(1 + 2 * lp->params.density)))) : 0, lp ? lp->params.size : 1.0);
-    ensureCount(EntityKind::TetLantern, layerActive(EffectId::E26_VietnameseTet, &lp) ? std::min(6, std::max(2, int(std::round(2 + 4 * lp->params.density)))) : 0, lp ? lp->params.size : 1.0);
-    ensureCount(EntityKind::StarLantern, layerActive(EffectId::E27_MidAutumn, &lp) ? std::min(5, std::max(2, int(std::round(2 + 3 * lp->params.density)))) : 0, lp ? lp->params.size : 1.0);
+    // Hanging lanterns line the top of every enabled monitor, the same row on each.
+    std::vector<int> lanternMons;
+    for (int m = 0; m < int(snap.monitors.size()); ++m)
+        if (snap.monitors[m].enabled && !snap.monitors[m].bounds.empty()) lanternMons.push_back(m);
+    const int lanternMonCount = std::max(1, int(lanternMons.size()));
+    ensureCount(EntityKind::TetLantern, layerActive(EffectId::E26_VietnameseTet, &lp) ? lanternMonCount * std::min(6, std::max(2, int(std::round(2 + 4 * lp->params.density)))) : 0, lp ? lp->params.size : 1.0);
+    ensureCount(EntityKind::StarLantern, layerActive(EffectId::E27_MidAutumn, &lp) ? lanternMonCount * std::min(5, std::max(2, int(std::round(2 + 3 * lp->params.density)))) : 0, lp ? lp->params.size : 1.0);
+    int lanternTotal[2] = {0, 0};
+    for (const auto& e : entities_) {
+        if (e.kind == EntityKind::TetLantern) ++lanternTotal[0];
+        else if (e.kind == EntityKind::StarLantern) ++lanternTotal[1];
+    }
+    int lanternRank[2] = {0, 0};
     ensureCount(EntityKind::Pumpkin, layerActive(EffectId::E30_Halloween, &lp) ? std::min(5, std::max(1, int(std::round(1 + 4 * lp->params.density)))) : 0, lp ? lp->params.size : 1.0);
     ensureCount(EntityKind::SeaCreature, layerActive(EffectId::E18_Underwater, &lp) ? std::min(5, std::max(1, int(std::round(1 + 4 * lp->params.density)))) : 0, lp ? lp->params.size : 1.0);
 
@@ -1852,15 +1863,19 @@ void EffectsSimulation::updateEntities(double h, const SceneSnapshot& snap, cons
         }
 
         if (e.kind == EntityKind::TetLantern || e.kind == EntityKind::StarLantern) {
-            if (e.monitorIndex < 0 || e.monitorIndex >= int(snap.monitors.size()) || !snap.monitors[e.monitorIndex].enabled) {
-                e.visible = false;
-                continue;
-            }
+            const int k = e.kind == EntityKind::TetLantern ? 0 : 1;
+            const int rank = lanternRank[k]++;
+            if (lanternMons.empty()) { e.visible = false; continue; }
+            // The n-th lantern goes to monitor n % M, at slot n / M of that monitor's row.
+            const int nm = int(lanternMons.size());
+            e.monitorIndex = lanternMons[std::size_t(rank % nm)];
+            const int slotIdx = rank / nm;
+            const int perMon = (lanternTotal[k] + nm - 1) / nm;
             e.visible = true;
             const auto& mon = snap.monitors[e.monitorIndex];
-            const double slot = double((e.id % 6) + 1) / 7.0;
+            const double slot = double(slotIdx + 1) / double(perMon + 1);
             e.x = mon.workArea.x + mon.workArea.w * slot;
-            e.y = mon.workArea.y + (26.0 + (e.id % 2) * 14.0) * mon.dpiScale;
+            e.y = mon.workArea.y + (26.0 + (slotIdx % 2) * 14.0) * mon.dpiScale;
             e.dpiScale = mon.dpiScale;
             continue;
         }

@@ -2151,6 +2151,34 @@ TEST(effects_paced_sync_interval) {
     CHECK(pacedSyncInterval(0.0, 60) == 0);     // not measured yet
 }
 
+TEST(effects_hanging_lanterns_on_every_monitor) {
+    using namespace mc::effects;
+    SceneSnapshot snap;
+    snap.revision = 1;
+    snap.desktopValid = true;
+    snap.desktopToken = 1;
+    snap.monitors = {{"M0", {0, 0, 1920, 1080}, {0, 0, 1920, 1040}, 1.0f, 60, true, true},
+                     {"M1", {1920, 0, 2560, 1440}, {1920, 0, 2560, 1400}, 1.25f, 60, false, true}};
+    PerformancePolicy perf;
+    perf.configure(QualityLevel::High, 60, false);
+    for (EffectId id : {EffectId::E27_MidAutumn, EffectId::E26_VietnameseTet}) {
+        EffectsSimulation sim(5);
+        EffectLayerConfig layer{id, true, descriptorOf(id).defaults};
+        sim.setEffectiveLayers({layer}, false, false);
+        for (int f = 0; f < 10; ++f) sim.update(1.0 / 60.0, snap, {}, perf);
+        int on[2] = {0, 0};
+        for (const auto& e : sim.buildRenderPacket(snap).entities) {
+            if (e.kind != EntityKind::StarLantern && e.kind != EntityKind::TetLantern) continue;
+            if (!e.visible || e.monitorIndex < 0 || e.monitorIndex > 1) continue;
+            ++on[e.monitorIndex];
+            const Rect& wa = snap.monitors[e.monitorIndex].workArea;
+            CHECK(e.x > wa.x && e.x < wa.right());
+        }
+        CHECK(on[0] >= 2);
+        CHECK(on[0] == on[1]);
+    }
+}
+
 TEST(effects_distinct_botanical_profiles_and_all_45_effects_bounded) {
     using namespace mc::effects;
     SceneSnapshot snap;
