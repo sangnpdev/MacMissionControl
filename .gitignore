@@ -24,3 +24,8 @@ node_modules/
 # Copy of build/Release/VeloraLumina.exe for running from the repo root
 /VeloraLumina.exe
 /.serena/
+
+# Local art drafts and sprite preview builds, not part of the app
+/KoiArt-*.html
+/KoiArt-*.md
+/build-art*/
