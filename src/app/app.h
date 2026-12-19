@@ -36,6 +36,7 @@ namespace mc {
 struct Options {
     bool show = false;          // open once at startup
     int benchCycles = 0;        // >0: benchmark mode
+    int benchDelayMs = 0;       // >0: the first bench open waits this long after startup (cold open, settled)
     std::wstring benchCsv;
     std::wstring benchClass;    // restrict overview to this window class
     bool noTrim = false;        // diagnostics: keep the working set when idle
@@ -104,6 +105,7 @@ private:
     void hookWindowEvents();    // only while the overview is open
     void unhookWindowEvents();
     void refreshWindows();      // re-enumerate; relayout if the set of windows changed
+    void warmUp();              // once the compositor is ready: what the first open would pay, done while nothing shows
     void onDesktopChanged();
     void requestDesktop(int index);
     void removeDesktop(int index);  // switches to it first when it is not current (the shell removes only the current one)

@@ -80,6 +80,11 @@ function Get-FrameStats([string]$csv) {
     # What DWM really showed, from its own statistics (last row of each transition). Our loop rate says nothing about that.
     $shown = @($f | Where-Object { $_.kind -in 'enter', 'exit' -and [int]$_.refreshes -gt 0 })
     $refreshes = ($shown | Measure-Object refreshes -Sum).Sum
+    $openShown = @($shown | Where-Object kind -eq 'enter'); $closeShown = @($shown | Where-Object kind -eq 'exit')
+    $openRefreshes = ($openShown | Measure-Object refreshes -Sum).Sum; $closeRefreshes = ($closeShown | Measure-Object refreshes -Sum).Sum
+    # Pace error: how far each animation time step is from a whole number of refreshes. The screen shows frames on that
+    # grid, so a step off the grid moves a card by the wrong distance for the time it is seen (judder).
+    $pace = [double[]]($iv | ForEach-Object { [math]::Abs($_ - [math]::Max(1, [math]::Round($_ / $refresh)) * $refresh) })
     $arranging = @($f | Where-Object { $_.kind -in 'relayout', 'interaction' -and [int]$_.refreshes -gt 0 })  # --bench-rearrange
     $arrangingRefreshes = ($arranging | Measure-Object refreshes -Sum).Sum
     [pscustomobject]@{
@@ -87,6 +92,10 @@ function Get-FrameStats([string]$csv) {
         rearrange_gap_max_ms = if ($arranging.Count) { [math]::Round(($arranging | ForEach-Object { [double]$_.present_gap_max_ms } | Measure-Object -Maximum).Maximum, 2) } else { '' }
         presented_pct = if ($refreshes) { [math]::Round(100 * ($shown | Measure-Object presented -Sum).Sum / $refreshes, 1) } else { '' }
         present_gap_max_ms = if ($shown.Count) { [math]::Round(($shown | ForEach-Object { [double]$_.present_gap_max_ms } | Measure-Object -Maximum).Maximum, 2) } else { '' }
+        presented_open_pct = if ($openRefreshes) { [math]::Round(100 * ($openShown | Measure-Object presented -Sum).Sum / $openRefreshes, 1) } else { '' }
+        presented_close_pct = if ($closeRefreshes) { [math]::Round(100 * ($closeShown | Measure-Object presented -Sum).Sum / $closeRefreshes, 1) } else { '' }
+        pace_err_p50_ms = [math]::Round((Get-Pct $pace 0.50), 3)
+        pace_err_p99_ms = [math]::Round((Get-Pct $pace 0.99), 3)
         frames = $f.Count; refresh_ms = $refresh
         interval_mean_ms = [math]::Round($mean, 3)
         interval_p95_ms = [math]::Round((Get-Pct $iv 0.95), 3)
@@ -115,6 +124,8 @@ function Add-Summary($label, $windows, $rows, $frames) {
         handles_end = $rows[-1].handles
         rearrange_presented_pct = $frames.rearrange_presented_pct; rearrange_gap_max_ms = $frames.rearrange_gap_max_ms
         presented_pct = $frames.presented_pct; present_gap_max_ms = $frames.present_gap_max_ms
+        presented_open_pct = $frames.presented_open_pct; presented_close_pct = $frames.presented_close_pct
+        pace_err_p50_ms = $frames.pace_err_p50_ms; pace_err_p99_ms = $frames.pace_err_p99_ms
         frames = $frames.frames; refresh_ms = $frames.refresh_ms; fps_mean = $frames.fps_mean
         interval_mean_ms = $frames.interval_mean_ms; interval_p95_ms = $frames.interval_p95_ms
         interval_p99_ms = $frames.interval_p99_ms; interval_max_ms = $frames.interval_max_ms
@@ -171,4 +182,4 @@ if ($SoakCycles -gt 0) {
 }
 
 $summary | Export-Csv -NoTypeInformation "$OutDir\summary.csv"
-$summary | Format-Table scenario, ws_peak_mb, private_peak_mb, cpu_avg_pct, gpu_dedicated_peak_mb, gpu_shared_peak_mb, fps_mean, presented_pct, present_gap_max_ms, interval_p99_ms, long_frames, work_max_ms -AutoSize
+$summary | Format-Table scenario, ws_peak_mb, private_peak_mb, cpu_avg_pct, gpu_dedicated_peak_mb, gpu_shared_peak_mb, fps_mean, presented_open_pct, presented_close_pct, present_gap_max_ms, pace_err_p99_ms, long_frames, work_max_ms -AutoSize

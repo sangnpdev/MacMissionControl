@@ -2,6 +2,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <array>
 #include <deque>
 #include <mutex>
 #include <optional>
@@ -58,6 +59,7 @@ public:
 
     // Builds the wallpaper backdrops and the desktop strip ahead of time so the first open does not decode images.
     void prepare(std::vector<BackdropSpec> backdrops, StripContent strip);
+    void warm(std::vector<CardTarget> cards);  // once after startup: previews and labels for the first open, invisible
     // reducedMotion: until the exit, cards fade in place instead of moving (Windows "Animation effects" off).
     // bareAreas: parts of the screen where every window has a card. The wallpaper hides the windows there, so none is seen in
     // its old place while its card flies.
@@ -95,7 +97,7 @@ public:
     void simulateDeviceLoss() { loseDevice_ = true; }  // tests only: the next frame acts as if the GPU device was removed
 
 private:
-    enum class Cmd { Prepare, Enter, Exit, Relayout, Strip, Focus, QuickLook, Filter, Drag, TrafficHot, CardClose, Scrub, CancelScrub, ClearVeil };
+    enum class Cmd { Prepare, Warm, Enter, Exit, Relayout, Strip, Focus, QuickLook, Filter, Drag, TrafficHot, CardClose, Scrub, CancelScrub, ClearVeil };
     struct Command {
         Cmd cmd;
         double postedAt = 0;
@@ -144,6 +146,7 @@ private:
     void retargetFocus(double now);
     void updateTraffic(const Card* card);  // geometry + raster for the focused card
     double nowSec() const;
+    double frameTime() const;
 
     HWND overlay_ = nullptr, notify_ = nullptr;
     int width_ = 0, height_ = 0;
@@ -158,6 +161,8 @@ private:
     // Compositor-thread state.
     SceneRenderer scene_;
     PresentStats presents_;  // bench only
+    std::array<double, 4> prep_{};  // last open, ms: scene, new previews, labels, DWM taking them in
+    int prepNew_ = 0;               // previews the last open had to make
     std::vector<Card> cards_;
     TransitionKind kind_ = TransitionKind::None;
     bool enterPending_ = false;  // an Enter is in flight; a Relayout must not swallow its EnterDone

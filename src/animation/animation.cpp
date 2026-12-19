@@ -193,6 +193,11 @@ double staggerDelay(std::size_t index, std::size_t count, double step, double ma
     return span * static_cast<double>(index) / static_cast<double>(count - 1);
 }
 
+double nextFrameTime(double now, double anchor, double period) {
+    if (!(period > 0.0)) return now;
+    return anchor + std::ceil((now - anchor) / period + 0.1) * period;
+}
+
 double rubberBand(double x, double lo, double hi, double range) {
     if (range <= 0.0) return std::clamp(x, lo, hi);
     constexpr double c = 0.55;  // initial resistance: 55% of the finger movement

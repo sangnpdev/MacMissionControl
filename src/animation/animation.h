@@ -108,6 +108,13 @@ private:
 // Delay for item `index` of `count`, `step` apart, compressed so the last one starts by `maxTotal`.
 double staggerDelay(std::size_t index, std::size_t count, double step, double maxTotal);
 
+// The first refresh more than a tenth of a refresh after `now`, on the grid `anchor + k * period` (k any integer). A frame
+// is evaluated for the moment it is seen, not for the moment our thread woke up. The frame loop wakes 0.002 to 0.016
+// refreshes after a refresh (measured); the tenth keeps a slightly early wake-up from repeating the frame before.
+// "One refresh after the nearest" was tried and failed: a frame drawn between refreshes (a command) took the next
+// refresh's time, the frame at that refresh repeated it, and twice as many frames were missed (measured).
+double nextFrameTime(double now, double anchor, double period);
+
 // Offset of a layer during a horizontal transition: depth 1 moves with the content, 0 stays still.
 inline double parallaxOffset(double progress, double distance, double depth) { return -progress * distance * depth; }
 

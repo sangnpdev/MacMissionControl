@@ -60,6 +60,11 @@ void CompositorThread::prepare(std::vector<BackdropSpec> backdrops, StripContent
     c.strip = std::move(strip);
     post(std::move(c));
 }
+void CompositorThread::warm(std::vector<CardTarget> cards) {
+    Command c{Cmd::Warm};
+    c.cards = std::move(cards);
+    post(std::move(c));
+}
 void CompositorThread::enter(std::vector<CardTarget> cards, std::vector<BackdropSpec> backdrops, StripContent strip, bool reducedMotion,
                              std::vector<Rect> bareAreas, HWND veilBelow, double veil) {
     Command c{Cmd::Enter};
@@ -151,6 +156,23 @@ double CompositorThread::nowSec() const {
     return double(c.QuadPart) / double(qpcFreq_.QuadPart);
 }
 
+// The refresh this frame will be shown at, on the compositor's own grid. Our wake-up after the compositor clock varies
+// from frame to frame; evaluated at wake-up, the animation stepped off the refresh grid by 0.8 to 4 ms at p99 (pace_err in
+// benchmarks/run-phase1.ps1), so a fast card moved too far or not far enough for the time it was seen. On the grid: 0.002 ms.
+double CompositorThread::frameTime() const {
+    const double now = nowSec();
+    DCOMPOSITION_FRAME_STATISTICS s{};
+    if (!scene_.frameStatistics(s) || s.timeFrequency.QuadPart <= 0 || !s.currentCompositionRate.Numerator || !s.currentCompositionRate.Denominator)
+        return now;
+    const double f = double(s.timeFrequency.QuadPart);
+    if (std::abs(double(s.currentTime.QuadPart) / f - now) > 0.05) return now;  // not our clock
+    const double period = double(s.currentCompositionRate.Denominator) / double(s.currentCompositionRate.Numerator);
+    const double last = double(s.lastFrameTime.QuadPart) / f;
+    // DWM reports its frame up to one refresh ahead at times (measured). Further off either way, it is not a grid to trust.
+    if (std::abs(now - last) > 2.0 * period) return now;
+    return anim::nextFrameTime(now, last, period);
+}
+
 void CompositorThread::run() {
     log::write("compositor thread started");
     const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);  // WIC
@@ -181,8 +203,9 @@ void CompositorThread::run() {
 
         std::deque<Command> cmds;
         { std::lock_guard l(mutex_); cmds.swap(queue_); }
-        for (auto& c : cmds) handle(c, nowSec());
-        if (kind_ != TransitionKind::None) applyFrame(nowSec());
+        // Never before the frame already shown: a retarget there would pull a card back by a hair.
+        for (auto& c : cmds) handle(c, std::max(nowSec(), lastFrame_));
+        if (kind_ != TransitionKind::None) applyFrame(frameTime());
     }
 
     dropCards();  // releases thumbnails on the owning thread
@@ -335,6 +358,28 @@ void CompositorThread::handle(Command& cmd, double now) {
         scene_.setStrip(cmd.strip);
         scene_.commit();
         return;  // no animation
+
+    case Cmd::Warm: {
+        // Previews and labels as the first open would make them, kept invisible like those of a closed overview. New
+        // previews cost the first open ~20 ms with 20 windows (made, then taken in by DWM); kept ones cost nothing.
+        if (kind_ != TransitionKind::None || !cards_.empty()) return;  // the overview is up and made its own
+        for (std::size_t i = cmd.cards.size(); i-- > 0;) {  // bottom-most first, as an open adds them
+            const CardTarget& t = cmd.cards[i];
+            if (std::any_of(kept_.begin(), kept_.end(), [&](const Thumbnail& k) { return k.reusableFor(t.hwnd, t.sourceInWindow); })) continue;
+            Card c;
+            c.target = t;
+            if (createThumb(c) && c.thumb.isVisual() && c.thumb.update(t.real, 0.0)) kept_.push_back(std::move(c.thumb));
+            c.thumb.reset();  // a plain DWM thumbnail is not kept (ADR-013)
+            makeLabel(c);
+            if (c.label.visual) {
+                scene_.parkLabel(c.label);
+                parked_.push_back({t.hwnd, std::exchange(c.label, {})});
+            }
+        }
+        scene_.commit();
+        scene_.trim();
+        return;
+    }
 
     case Cmd::ClearVeil:
         veil_ = 0;
@@ -511,6 +556,9 @@ void CompositorThread::handle(Command& cmd, double now) {
     case Cmd::Enter:
     case Cmd::Relayout: {
         const bool entering = cmd.cmd == Cmd::Enter;
+        const double prepBegin = nowSec();
+        int newPreviews = 0;
+        double previewMs = 0, labelMs = 0;
         regrab_ = true;
         if (entering) {
             reduced_ = cmd.flag;
@@ -529,6 +577,7 @@ void CompositorThread::handle(Command& cmd, double now) {
             bareAreas_ = reduced_ ? std::vector<Rect>{} : std::move(cmd.areas);  // reduced motion: cards fade into the real windows
             scene_.setBareAreas(bareAreas_);
         }
+        const double prepScene = nowSec();
         // Thumbnails first, bottom-most first so the top window is on top. The clock starts after this work: otherwise the
         // first frame shows the cards already on their way, a visible jump away from the real windows.
         std::vector<Card> fresh(cmd.cards.size());
@@ -541,10 +590,16 @@ void CompositorThread::handle(Command& cmd, double now) {
                 fresh[i].label = std::move(old->label);
                 old->label = {};
             } else {
+                const bool kept = std::any_of(kept_.begin(), kept_.end(), [&](const Thumbnail& k) { return k.reusableFor(cmd.cards[i].hwnd, cmd.cards[i].sourceInWindow); });
+                const double t0 = nowSec();
                 createThumb(fresh[i]);
+                if (!kept) previewMs += (nowSec() - t0) * 1000.0, ++newPreviews;
             }
+            const double t0 = nowSec();
             makeLabel(fresh[i]);  // never while something moves: text costs frames
+            labelMs += (nowSec() - t0) * 1000.0;
         }
+        const double prepCards = nowSec();
         for (auto& p : parked_) scene_.destroyLabel(p.label);
         parked_.clear();
         kept_.clear();  // windows that are gone, resized or on another desktop
@@ -559,6 +614,8 @@ void CompositorThread::handle(Command& cmd, double now) {
                 if (c.thumb && !c.target.minimized && !reduced_) c.thumb.update(c.target.real, cmd.veil > 0 && i >= firstDimmed ? kUnderVeil : 1.0);
             }
             if (scene_.commit()) scene_.waitForCommit();
+            prep_ = {(prepScene - prepBegin) * 1000.0, previewMs, labelMs, (nowSec() - prepCards) * 1000.0};  // logged after the first frame
+            prepNew_ = newPreviews;
         }
         now = nowSec();
         const int dir = entering ? 0 : cmd.slideDir;
@@ -668,6 +725,7 @@ double CompositorThread::measureExit(double now) const {
 }
 
 void CompositorThread::applyFrame(double now) {
+    const double began = nowSec();  // `now` is when the frame is seen, a little ahead of the wall clock
     const double t = now - start_;
     const double presence = std::clamp(presence_.value(now), 0.0, 1.0);
     bool done = presence_.settled(now) && focusAlpha_.settled(now) && closeAlpha_.settled(now) && closeHot_.settled(now) && deskQ_.settled(now) && stripRingX_.settled(now);
@@ -728,15 +786,17 @@ void CompositorThread::applyFrame(double now) {
         rebuildScene();
         done = false;  // the new visuals are empty until the next frame
     }
-    const double work = nowSec() - now;
-    if (lastFrame_ < 0 && kind_ == TransitionKind::Enter) log::write("open: first frame %.1f ms after the command", (now + work - posted_) * 1000.0);
+    const double work = nowSec() - began;
+    if (lastFrame_ < 0 && kind_ == TransitionKind::Enter)
+        log::write("open: first frame %.1f ms after the command (scene %.1f, %d new previews %.1f, labels %.1f, DWM took them in %.1f)",
+                   (began + work - posted_) * 1000.0, prep_[0], prepNew_, prep_[1], prep_[2], prep_[3]);
 
     if (recordSamples) {
         std::lock_guard l(mutex_);
         const bool first = lastFrame_ < 0;
         presents_.poll();
         samples_.push_back({int(kind_), int(cards_.size()), t * 1000.0, first ? 0.0 : (now - lastFrame_) * 1000.0, work * 1000.0,
-                            first ? (now + work - posted_) * 1000.0 : 0.0, done ? presents_.result() : PresentStats::Result{}});
+                            first ? (began + work - posted_) * 1000.0 : 0.0, done ? presents_.result() : PresentStats::Result{}});
     }
     lastFrame_ = now;
     exitProgress_ = measureExit(now);

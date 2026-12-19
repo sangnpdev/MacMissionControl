@@ -107,6 +107,7 @@ public:
     void placeStrip(double presence, double ringX);
     double stripTileX(int index) const;  // ring x for tile `index` (overlay coordinates)
     bool commit();                       // false = device lost; call init() again
+    bool frameStatistics(DCOMPOSITION_FRAME_STATISTICS& s) const { return device_ && SUCCEEDED(device_->GetFrameStatistics(&s)); }
     void waitForCommit();                // until DWM has taken over the last commit
     void trim();                         // after the overview closed: release driver scratch memory
 

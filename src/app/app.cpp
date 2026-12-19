@@ -113,7 +113,8 @@ int App::run(HINSTANCE inst, const Options& opt) {
     }
 
     benchStart_ = GetTickCount64();
-    if (opt_.benchCycles > 0 || opt_.show) open();
+    if (opt_.benchCycles > 0 && opt_.benchDelayMs > 0) SetTimer(overlay_, kTimerBenchOpen, UINT(opt_.benchDelayMs), nullptr);  // a cold first open, as a user's
+    else if (opt_.benchCycles > 0 || opt_.show) open();
 
     // Event-driven loop: window messages, plus the registry event that signals desktop changes.
     for (;;) {
@@ -1092,6 +1093,20 @@ void App::updateBackdrops(bool force) {
     if (state_ != State::Idle) comp_.setStrip(stripContent());  // a frame, so that the new backdrop gets its opacity
 }
 
+// The first open made every preview and label (measured with --bench-delay, 20 windows: ~12 ms, and DWM took ~10 ms
+// longer to take them in). Made once here instead, invisible: the first open got ~9 ms faster. Showing the overlay for the
+// first time also costs ~17 ms; showing it cloaked or off screen beforehand did not take that away (measured).
+void App::warmUp() {
+    if (state_ != State::Idle || !overlay_) return;
+    auto saved = std::move(lastSlots_);  // plan() records slots for a reopen; this is not an open
+    windows_ = wm_.enumerate(rules_);
+    stripContent();  // plan() leaves room for the strip
+    comp_.warm(plan());
+    lastSlots_ = std::move(saved);
+    windows_.clear();
+    slots_.clear();
+}
+
 void App::open(bool keepSlots) {
     if (state_ == State::Open || state_ == State::Opening) return;
     const auto t0 = std::chrono::steady_clock::now();
@@ -1111,8 +1126,11 @@ void App::open(bool keepSlots) {
     cardCloseOver_ = false;
     if (!keepSlots) lastSlots_.clear();  // a fresh open lays out from scratch
     stripHot_ = -1;
+    const auto tEnum = std::chrono::steady_clock::now();
     auto strip = stripContent();  // first: plan() leaves room for the strip
+    const auto tStrip = std::chrono::steady_clock::now();
     auto cards = plan();
+    const auto tPlan = std::chrono::steady_clock::now();
     focus_ = quickLook_ = nullptr;
     exitAfterSwitch_ = false;
     pressed_ = drag_ = nullptr;
@@ -1135,13 +1153,19 @@ void App::open(bool keepSlots) {
     windowPin_.setSuppressed(true);
     if (veil <= 0) focusDimmer_.setSuppressed(true, std::max(0.18, cfg_.dimInDuration));
     effects_.setOverviewSuppressed(true, ++overviewGen_);
+    const auto tSuppress = std::chrono::steady_clock::now();
     SetWindowPos(overlay_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     if (!SetForegroundWindow(overlay_)) log::write("open: overlay could not take foreground (keyboard input unavailable)");
+    const auto tShow = std::chrono::steady_clock::now();
     if (backdropCache_.empty()) backdropCache_ = backdrops();
     comp_.enter(std::move(cards), backdropCache_, std::move(strip), reduced, std::move(bare), veilBelow, veil);
+    const auto tEnter = std::chrono::steady_clock::now();
     state_ = State::Opening;
     hookWindowEvents();
-    log::write("open: UI thread %.1f ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    using ms = std::chrono::duration<double, std::milli>;
+    log::write("open: UI thread %.1f ms (windows %.1f, strip %.1f, layout %.1f, others %.1f, show %.1f, send %.1f, hooks %.1f)",
+               ms(std::chrono::steady_clock::now() - t0).count(), ms(tEnum - t0).count(), ms(tStrip - tEnum).count(), ms(tPlan - tStrip).count(),
+               ms(tSuppress - tPlan).count(), ms(tShow - tSuppress).count(), ms(tEnter - tShow).count(), ms(std::chrono::steady_clock::now() - tEnter).count());
 }
 
 void App::close(HWND selected, const char* reason, bool fromGesture) {
@@ -1527,6 +1551,7 @@ LRESULT App::onMessage(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case CompositorThread::kMsgReady:
         updateBackdrops(true);  // decode wallpapers now, not on the first open
+        warmUp();
         if (state_ == State::Idle) trimWorkingSet();
         return 0;
     case CompositorThread::kMsgEnterDone:

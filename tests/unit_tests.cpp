@@ -129,6 +129,20 @@ TEST(stagger_delay) {
     CHECK_NEAR(staggerDelay(15, 31, 0.02, 0.1), 0.05, 1e-12);
 }
 
+TEST(next_frame_time_is_the_next_refresh) {
+    const double p = 1.0 / 240.0, a = 10.0;
+    CHECK_NEAR(nextFrameTime(a + 5.01 * p, a, p), a + 6.0 * p, 1e-12);  // woke just after a refresh: the next one
+    CHECK_NEAR(nextFrameTime(a + 4.95 * p, a, p), a + 6.0 * p, 1e-12);  // a little early: the same answer
+    CHECK_NEAR(nextFrameTime(a + 5.5 * p, a, p), a + 6.0 * p, 1e-12);   // between refreshes (a command): the next one too
+    CHECK_NEAR(nextFrameTime(a + 5.95 * p, a, p), a + 7.0 * p, 1e-12);  // too close to it to make it
+    CHECK_NEAR(nextFrameTime(a - 0.99 * p, a, p), a, 1e-12);            // anchor one refresh ahead (DWM reports so at times)
+    for (double now = 9.9; now < 10.1; now += 0.00037) {
+        const double t = nextFrameTime(now, a, p);
+        CHECK(t > now + 0.1 * p - 1e-9 && t <= now + 1.1 * p + 1e-9);
+    }
+    CHECK(nextFrameTime(3.0, a, 0.0) == 3.0);  // no rate known: wall clock
+}
+
 // ---------- Layout ----------
 static void checkLayout(const Rect& area, const std::vector<Rect>& in, const LayoutParams& p) {
     auto out = layoutOverview(area, in, p);
