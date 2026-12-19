@@ -1222,7 +1222,10 @@ void ControlCenterWindow::rebuildScene() {
         } else if (fxSubTab_ == 4) {
             // Event themes: what turns on by itself, a live demo of one theme, every theme as a card, personal dates.
             const effects::SolarDate today = todayLocal();
-            const auto* manual = ec.manualThemeId.empty() ? nullptr : effects::themeById(ec.manualThemeId);
+            std::vector<const effects::ThemeDescriptor*> manual;  // themes on by hand, oldest first
+            for (const auto& id : ec.manualThemeIds)
+                if (const auto* t = effects::themeById(id)) manual.push_back(t);
+            const auto isManual = [&](const effects::ThemeDescriptor* t) { return std::find(manual.begin(), manual.end(), t) != manual.end(); };
             {
                 const double cardTop = y;
                 double cy = y + px(42.0);
@@ -1243,14 +1246,20 @@ void ControlCenterWindow::rebuildScene() {
                     {ID_FX_BEDTIME_BASE + 2, L"23:00", ec.bedtimeHour == 23},
                     {ID_FX_BEDTIME_BASE + 3, L"00:00", ec.bedtimeHour == 0},
                 }, 28.0);
-                if (manual) {
-                    const std::wstring lbl = T(L"Stop using ", L"Bỏ chủ đề ") + toWide(vi ? manual->nameVi : manual->nameEn);
+                if (!manual.empty()) {
+                    const std::wstring lbl = manual.size() == 1
+                        ? T(L"Stop using ", L"Bỏ chủ đề ") + toWide(vi ? manual[0]->nameVi : manual[0]->nameEn)
+                        : (vi ? L"Bỏ cả " + std::to_wstring(manual.size()) + L" chủ đề đang bật"
+                              : L"Stop all " + std::to_wstring(manual.size()) + L" themes");
                     addButton(ID_FX_THEME_CLEAR, {colX + pad, cy, std::min(colW - pad * 2, px(320.0)), px(30.0)}, lbl, false);
                     cy += px(38.0);
                 }
                 cards_.push_back({{colX, cardTop, colW, cy - cardTop}, T(L"Event Themes", L"Chủ đề sự kiện"),
-                                  manual ? T(L"Chosen by hand", L"Đang chọn tay") : (ec.automationEnabled ? T(L"Automatic", L"Tự động") : T(L"Off", L"Tắt")),
-                                  manual || ec.automationEnabled});
+                                  !manual.empty() ? (manual.size() == 1 ? T(L"Chosen by hand", L"Đang chọn tay")
+                                                                        : (vi ? std::to_wstring(manual.size()) + L" chủ đề cùng lúc"
+                                                                              : std::to_wstring(manual.size()) + L" themes at once"))
+                                                  : (ec.automationEnabled ? T(L"Automatic", L"Tự động") : T(L"Off", L"Tắt")),
+                                  !manual.empty() || ec.automationEnabled});
                 y = cy + gap;
             }
             const effects::ThemeDescriptor* sel = effects::themeById(fxThemeSel_);
@@ -1270,7 +1279,7 @@ void ControlCenterWindow::rebuildScene() {
                 b.layers = sel->layers;
                 b.key = sel->id;
                 b.bannerText = sel->greetingVi;
-                b.active = manual == sel;
+                b.active = isManual(sel);
                 b.title = toWide(sel->emoji) + L"  " + toWide(vi ? sel->nameVi : sel->nameEn);
                 std::wstring d = toWide(vi ? effects::themeGroupNameVi(sel->group) : effects::themeGroupNameEn(sel->group));
                 if (const auto next = effects::themeNextDate(*sel, today)) {
@@ -1280,7 +1289,8 @@ void ControlCenterWindow::rebuildScene() {
                 } else {
                     d += vi ? L"  •  Bật bằng tay" : L"  •  On by hand";
                 }
-                d += vi ? L"  •  Bấm một thẻ bên dưới để dùng hoặc bỏ" : L"  •  Click a card below to use it or stop";
+                d += vi ? L"  •  Bấm thẻ bên dưới để bật hoặc tắt; bật được tối đa 4 chủ đề cùng lúc"
+                        : L"  •  Click cards below to turn themes on or off; up to 4 at once";
                 b.desc = d;
                 banners_.push_back(std::move(b));
                 if (!sel->stickers.empty())
@@ -1322,7 +1332,7 @@ void ControlCenterWindow::rebuildScene() {
                     c.themeId = t.id;
                     c.title = toWide(vi ? t.nameVi : t.nameEn);
                     c.badgeText = toWide(t.emoji);
-                    c.checked = manual == &t;
+                    c.checked = isManual(&t);
                     c.selected = sel == &t;
                     if (!t.when.empty()) {
                         c.auxHitRect = {cx + cardW - px(10.0) - px(92.0), rtop + cardH - px(10.0) - px(22.0), px(92.0), px(22.0)};
@@ -1978,17 +1988,19 @@ void ControlCenterWindow::onClickControl(const Control& c, bool auxClicked) {
             });
         } else {
             editFx([&](effects::EffectsConfig& ec) {
-                if (ec.manualThemeId == c.themeId) {
-                    ec.manualThemeId.clear();
+                auto& on = ec.manualThemeIds;
+                if (const auto it = std::find(on.begin(), on.end(), c.themeId); it != on.end()) {
+                    on.erase(it);
                 } else {
-                    ec.manualThemeId = c.themeId;
+                    if (on.size() >= effects::kMaxManualThemes) on.erase(on.begin());  // the oldest pick makes room
+                    on.push_back(c.themeId);
                     ec.masterEnabled = true;
                 }
             });
         }
         break;
     case ID_FX_THEME_CLEAR:
-        editFx([](effects::EffectsConfig& ec) { ec.manualThemeId.clear(); });
+        editFx([](effects::EffectsConfig& ec) { ec.manualThemeIds.clear(); });
         break;
     case ID_FX_THEME_DECORATE:
         if (host_.openDecorate) host_.openDecorate(fxThemeSel_);

@@ -1509,7 +1509,7 @@ TEST(effects_config_and_preset_validation_security) {
     // Schema 2: event-theme fields round-trip; a version 1 file still loads and its birthday becomes a personal event.
     {
         EffectsConfig v2 = cfg;
-        v2.manualThemeId = "int-christmas";
+        v2.manualThemeIds = {"int-christmas", "vn-tet"};
         v2.themeAuto = {{"int-halloween", false}, {"vn-tet", true}};
         PersonalEvent ev;
         ev.id = "ev1";
@@ -1532,8 +1532,15 @@ TEST(effects_config_and_preset_validation_security) {
         CHECK(old.schemaVersion == kEffectsSchemaVersion && old.personalEvents.size() == 1);
         CHECK(old.personalEvents[0].kind == PersonalEventKind::Birthday && old.personalEvents[0].month == 5 && old.personalEvents[0].day == 20);
 
+        // A file from before themes could stack holds one id; it becomes a one-item list.
+        EffectsConfig legacy;
+        CHECK(parseEffectsConfigJson(R"({"schemaVersion":2,"manualThemeId":"sky-aurora"})", legacy).empty());
+        CHECK(legacy.manualThemeIds.size() == 1 && legacy.manualThemeIds[0] == "sky-aurora");
+
         EffectsConfig rej;
         CHECK(!parseEffectsConfigJson(R"({"schemaVersion":3})", rej).empty());
+        CHECK(!parseEffectsConfigJson(R"({"schemaVersion":2,"manualThemeIds":["a","b","c","d","e"]})", rej).empty());
+        CHECK(!parseEffectsConfigJson(R"({"schemaVersion":2,"manualThemeIds":["../x"]})", rej).empty());
         CHECK(!parseEffectsConfigJson(R"({"schemaVersion":2,"bedtimeHour":24})", rej).empty());
         CHECK(!parseEffectsConfigJson(R"({"schemaVersion":2,"personalEvents":[{"id":"a","month":2,"day":30}]})", rej).empty());
         CHECK(!parseEffectsConfigJson(R"({"schemaVersion":2,"personalEvents":[{"id":"../x","month":1,"day":1}]})", rej).empty());
@@ -2639,18 +2646,30 @@ TEST(effects_compose_theme_layers) {
     CHECK(out.size() == themeById("vn-tet")->layers.size());
     CHECK(out[0].effectId == EffectId::E02_GoldenMai);
     RuleEvaluation none;
-    cfg.manualThemeId = "sky-aurora";
+    cfg.manualThemeIds = {"sky-aurora"};
     out = composeEffectiveLayers(cfg, none);
     CHECK(out.size() == 2 && out[0].effectId == EffectId::E15_Aurora && out[1].effectId == EffectId::E14_Stardust);
-    cfg.manualThemeId.clear();
+    // Several themes stack: the calendar's first, then the picked ones; a repeated layer is drawn once.
+    cfg.manualThemeIds = {"sky-aurora", "vn-mid-autumn", "sky-aurora"};
+    out = composeEffectiveLayers(cfg, ev);
+    const std::size_t want = themeById("vn-tet")->layers.size() + 2 + themeById("vn-mid-autumn")->layers.size();
+    CHECK(out.size() == want);
+    CHECK(out[0].effectId == EffectId::E02_GoldenMai);
+    CHECK(activeThemes(cfg, ev).size() == 3);
+    cfg.manualThemeIds = {"vn-tet"};
+    CHECK(composeEffectiveLayers(cfg, ev).size() == themeById("vn-tet")->layers.size());
+    // Four big themes stay under the cap.
+    cfg.manualThemeIds = {"vn-tet", "vn-tet-eve", "vn-mid-autumn", "vn-doan-ngo"};
+    CHECK(composeEffectiveLayers(cfg, ev).size() <= kMaxEffectiveLayers);
+    cfg.manualThemeIds.clear();
     out = composeEffectiveLayers(cfg, none);
     CHECK(out.size() == 1 && out[0].effectId == EffectId::E01_WinterSnow);
-    // Cap: a full theme plus cursor layers stays at kMaxPresetLayers.
+    // Cap: the user's layers plus cursor layers stay within kMaxEffectiveLayers.
     cfg.cursorLayers = {{EffectId::E42_CursorTrail, true, descriptorOf(EffectId::E42_CursorTrail).defaults},
                         {EffectId::E43_ClickRipple, true, descriptorOf(EffectId::E43_ClickRipple).defaults}};
     cfg.layers.clear();
     for (int i = 0; i < 8; ++i) cfg.layers.push_back({EffectId::E01_WinterSnow, true, descriptorOf(EffectId::E01_WinterSnow).defaults});
-    CHECK(composeEffectiveLayers(cfg, none).size() == kMaxPresetLayers);
+    CHECK(composeEffectiveLayers(cfg, none).size() == kMaxPresetLayers + 2);
     // A rule's single effect still works when no theme matched.
     RuleEvaluation rule;
     rule.ruleMatched = true;

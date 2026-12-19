@@ -632,8 +632,13 @@ void App::openDecorate(const std::string& themeId) {
     host.setEditing = [this](bool on) { effects_.setDecorEditing(on); };
     host.useTheme = [this](const std::string& id) {
         auto ec = effects_.config();
-        if (ec.manualThemeId == id && ec.masterEnabled) return;
-        ec.manualThemeId = id;
+        auto& on = ec.manualThemeIds;
+        const bool has = std::find(on.begin(), on.end(), id) != on.end();
+        if (has && ec.masterEnabled) return;
+        if (!has) {
+            if (on.size() >= effects::kMaxManualThemes) on.erase(on.begin());  // the oldest pick makes room
+            on.push_back(id);
+        }
         ec.masterEnabled = true;
         effects_.applyConfig(ec, true);
         controlCenter_.refresh();

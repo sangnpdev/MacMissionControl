@@ -397,14 +397,28 @@ bool personalEventActive(const PersonalEvent& e, const LocalWallClock& w) {
     return d.month == w.month && d.day == w.day;
 }
 
+std::vector<const ThemeDescriptor*> activeThemes(const EffectsConfig& cfg, const RuleEvaluation& eval) {
+    std::vector<const ThemeDescriptor*> out;
+    auto add = [&](std::string_view id) {
+        const ThemeDescriptor* t = id.empty() ? nullptr : themeById(id);
+        if (t && std::find(out.begin(), out.end(), t) == out.end()) out.push_back(t);
+    };
+    add(eval.themeId);
+    for (const auto& id : cfg.manualThemeIds) add(id);
+    return out;
+}
+
 std::vector<EffectLayerConfig> composeEffectiveLayers(const EffectsConfig& cfg, const RuleEvaluation& eval) {
     std::vector<EffectLayerConfig> out;
-    const ThemeDescriptor* theme = nullptr;
-    if (!eval.themeId.empty()) theme = themeById(eval.themeId);
-    if (!theme && !(eval.ruleMatched && eval.automatedEffect) && !cfg.manualThemeId.empty()) theme = themeById(cfg.manualThemeId);
-    if (theme) {
-        for (const auto& l : theme->layers)
-            if (out.size() < kMaxPresetLayers) out.push_back(l);
+    const auto themes = activeThemes(cfg, eval);
+    if (!themes.empty()) {
+        for (const auto* theme : themes)
+            for (const auto& l : theme->layers) {
+                const bool dup = std::any_of(out.begin(), out.end(), [&](const EffectLayerConfig& o) {
+                    return o.effectId == l.effectId && o.params.style == l.params.style;
+                });
+                if (!dup && out.size() < kMaxEffectiveLayers) out.push_back(l);
+            }
     } else if (eval.ruleMatched && eval.automatedEffect) {
         EffectLayerConfig autoLayer;
         autoLayer.effectId = *eval.automatedEffect;
@@ -416,9 +430,9 @@ std::vector<EffectLayerConfig> composeEffectiveLayers(const EffectsConfig& cfg, 
             if (l.enabled && out.size() < kMaxPresetLayers) out.push_back(l);
     }
     for (const auto& l : cfg.motionLayers)
-        if (l.enabled && out.size() < kMaxPresetLayers) out.push_back(l);
+        if (l.enabled && out.size() < kMaxEffectiveLayers) out.push_back(l);
     for (const auto& l : cfg.cursorLayers)
-        if (l.enabled && out.size() < kMaxPresetLayers) out.push_back(l);
+        if (l.enabled && out.size() < kMaxEffectiveLayers) out.push_back(l);
     return out;
 }
 

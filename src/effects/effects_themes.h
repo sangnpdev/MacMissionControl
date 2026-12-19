@@ -49,8 +49,12 @@ const char* personalEventThemeId(const PersonalEvent& e);
 // The event is on at this moment. Countdown: from 24 h before its moment until 1 h after.
 bool personalEventActive(const PersonalEvent& e, const LocalWallClock& w);
 
-// Layers the overlay draws: the automatic theme or rule, else the hand-picked theme, else the user's layers; then the
-// motion and cursor layers. Never more than kMaxPresetLayers.
+// Themes on screen now: the calendar's theme first, then the hand-picked ones in the order they were picked. No repeats.
+std::vector<const ThemeDescriptor*> activeThemes(const EffectsConfig& cfg, const RuleEvaluation& eval);
+
+// Layers the overlay draws: the layers of every active theme (a layer with the same effect and style as an earlier one
+// is dropped), else the rule's effect, else the user's layers; then the motion and cursor layers. Never more than
+// kMaxEffectiveLayers.
 std::vector<EffectLayerConfig> composeEffectiveLayers(const EffectsConfig& cfg, const RuleEvaluation& eval);
 
 }  // namespace mc::effects

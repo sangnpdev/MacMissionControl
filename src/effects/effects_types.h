@@ -15,6 +15,9 @@ namespace mc::effects {
 inline constexpr std::size_t kMaxPresetJsonBytes = 256 * 1024;
 inline constexpr int kMaxPresetJsonDepth = 16;
 inline constexpr std::size_t kMaxPresetLayers = 8;
+// Themes on at once by hand, and the layers the overlay draws when several themes stack.
+inline constexpr std::size_t kMaxManualThemes = 4;
+inline constexpr std::size_t kMaxEffectiveLayers = 16;
 inline constexpr std::size_t kMaxStringLen = 256;
 inline constexpr std::size_t kMaxRules = 32;
 inline constexpr std::size_t kMaxUserPresets = 64;
@@ -332,8 +335,8 @@ struct EffectsConfig {
     std::vector<DynamicRule> rules;
     WeatherConfig weather;
 
-    // Event themes: a theme picked by hand (empty = none), per-theme calendar switch overrides, personal dates.
-    std::string manualThemeId;
+    // Event themes: themes picked by hand (oldest first, <= kMaxManualThemes), per-theme calendar switch overrides, personal dates.
+    std::vector<std::string> manualThemeIds;
     std::vector<ThemeAutoOverride> themeAuto;
     std::vector<PersonalEvent> personalEvents;
     std::string firstRunDate;       // "YYYY-MM-DD", written once on the first run with schema 2

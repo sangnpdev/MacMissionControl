@@ -45,7 +45,8 @@ There are 71 themes in 6 groups:
 `DynamicRuleEngine::evaluate` (pure) decides what shows.
 
 1. Turning effects off and suppression (Mission Control, fullscreen, battery saver, lock) always win.
-2. Calendar themes and personal dates are considered only when `automationEnabled` is on. A theme picked by hand (`manualThemeId`) works without it.
+2. Calendar themes and personal dates are considered only when `automationEnabled` is on. Themes picked by hand (`manualThemeIds`, up to 4) work without it.
+4. Themes stack. The calendar's winning theme comes first, then the hand-picked themes in the order they were picked. A layer with the same effect and style as an earlier one is drawn once, and at most 16 layers are drawn (`kMaxEffectiveLayers`). Picking a fifth theme drops the oldest pick. The stickers of every theme on screen are shown.
 3. The candidates are sorted by priority, highest first. On a tie, themes come before rules, then ids decide.
 
 | Candidate | Priority |
@@ -115,9 +116,10 @@ How they behave:
 - A countdown is active from 24 h before its moment until 1 h after, and shows the time left in the banner.
 - The dates are edited on the *Themes* tab of Control Center.
 
-`schemaVersion` 2 adds `manualThemeId`, `themeAuto`, `personalEvents`, `firstRunDate`, `bedtimeHour` and `morningGreeting`. Loading a version 1 file works like this:
+`schemaVersion` 2 adds `manualThemeIds`, `themeAuto`, `personalEvents`, `firstRunDate`, `bedtimeHour` and `morningGreeting`. Loading a version 1 file works like this:
 
 - The file is first copied once to `effects.v1.json.bak`.
+- A single `manualThemeId` string, written before themes could stack, is still read and becomes a one-item `manualThemeIds`.
 - An old `birthdayMonth`/`birthdayDay` becomes a personal birthday.
 
 ## Decorate mode

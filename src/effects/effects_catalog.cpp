@@ -685,7 +685,9 @@ std::vector<std::string> validateConfig(const EffectsConfig& cfg) {
     if (cfg.themeAuto.size() > kMaxThemeOverrides) errs.push_back("themeAuto exceeds cap");
     for (const auto& t : cfg.themeAuto)
         if (!isSafeManagedAssetId(t.themeId)) errs.push_back("themeAuto themeId invalid");
-    if (!cfg.manualThemeId.empty() && !isSafeManagedAssetId(cfg.manualThemeId)) errs.push_back("manualThemeId invalid");
+    if (cfg.manualThemeIds.size() > kMaxManualThemes) errs.push_back("manualThemeIds exceeds cap");
+    for (const auto& id : cfg.manualThemeIds)
+        if (!isSafeManagedAssetId(id)) errs.push_back("manualThemeIds entry invalid");
     if (cfg.bedtimeHour < -1 || cfg.bedtimeHour > 23) errs.push_back("bedtimeHour must be -1..23");
     if (!cfg.firstRunDate.empty() && !isIsoDate(cfg.firstRunDate)) errs.push_back("firstRunDate must be YYYY-MM-DD");
     if (cfg.weather.refreshMinutes < 15 || cfg.weather.refreshMinutes > 180)
@@ -731,7 +733,7 @@ std::vector<std::string> parseEffectsConfigJson(std::string_view jsonText, Effec
         "excludedApps", "pauseOnFullscreen", "pauseOnBatterySaver", "respectReduceMotion", "quietMode",
         "allowPocEffects", "windowLayering", "activePresetId", "layers", "motionLayers", "cursorLayers",
         "automationEnabled", "manualOverride", "birthdayMonth", "birthdayDay", "rules", "weather", "userPresets",
-        "manualThemeId", "themeAuto", "personalEvents", "firstRunDate", "bedtimeHour", "morningGreeting"
+        "manualThemeId", "manualThemeIds", "themeAuto", "personalEvents", "firstRunDate", "bedtimeHour", "morningGreeting"
     };
     for (const auto& [k, _] : root.object) {
         bool ok = false;
@@ -853,9 +855,20 @@ std::vector<std::string> parseEffectsConfigJson(std::string_view jsonText, Effec
     }
 
     readBool("morningGreeting", c.morningGreeting);
+    if (const auto* v = root.find("manualThemeIds")) {
+        if (v->type != json::Value::Type::Array) errs.push_back("manualThemeIds must be array");
+        else if (v->array.size() > kMaxManualThemes) errs.push_back("manualThemeIds exceeds cap");
+        else
+            for (const auto& e : v->array) {
+                if (e.type != json::Value::Type::String) { errs.push_back("manualThemeIds entry must be string"); break; }
+                if (std::find(c.manualThemeIds.begin(), c.manualThemeIds.end(), e.string) == c.manualThemeIds.end())
+                    c.manualThemeIds.push_back(e.string);
+            }
+    }
+    // Files written before several themes could stack hold one id.
     if (const auto* v = root.find("manualThemeId")) {
         if (v->type != json::Value::Type::String) errs.push_back("manualThemeId must be string");
-        else c.manualThemeId = v->string;
+        else if (!v->string.empty() && c.manualThemeIds.empty()) c.manualThemeIds.push_back(v->string);
     }
     if (const auto* v = root.find("firstRunDate")) {
         if (v->type != json::Value::Type::String) errs.push_back("firstRunDate must be string");
@@ -997,7 +1010,9 @@ std::string serializeEffectsConfigJson(const EffectsConfig& cfg) {
     auto up = jArr();
     for (const auto& pr : cfg.userPresets) up.array.push_back(presetToJsonValue(pr));
     put(o, "userPresets", std::move(up));
-    put(o, "manualThemeId", jStr(cfg.manualThemeId));
+    auto mt = jArr();
+    for (const auto& id : cfg.manualThemeIds) mt.array.push_back(jStr(id));
+    put(o, "manualThemeIds", std::move(mt));
     auto ta = jArr();
     for (const auto& t : cfg.themeAuto) {
         auto to = jObj();

@@ -489,11 +489,10 @@ void EffectsManager::workerLoop() {
     // E57: the default output's peak meter, opened only while E57 runs. A level, never the sound itself.
     Microsoft::WRL::ComPtr<IAudioMeterInformation> meter;
     double meterRetryAt = 0.0;
-    // Decorate-mode stickers of the theme on screen; they pop in one after another when the theme comes up.
+    // Decorate-mode stickers of the themes on screen; a theme's stickers pop in one after another when it comes up.
     DecorDocument decorLocal;
     std::uint64_t decorSeen = 0;
-    std::string stickerTheme;
-    std::vector<anim::AnimatedValue> stickerAppear;
+    std::vector<std::pair<std::string, std::vector<anim::AnimatedValue>>> stickerAppear;  // per theme on screen
 
     while (running_.load()) {
         // Pump messages for this thread's overlay HWNDs & RAWINPUT sink.
@@ -679,18 +678,23 @@ void EffectsManager::workerLoop() {
                 decorLocal = decor_;
                 decorSeen = rev;
             }
-            const std::string theme = !eval.themeId.empty() ? eval.themeId : cfg.manualThemeId;
-            const DecorScene* scene = theme.empty() ? nullptr : findDecorScene(decorLocal, theme);
-            const std::size_t n = scene ? scene->items.size() : 0;
-            if (theme != stickerTheme || stickerAppear.size() != n) {
-                const bool popIn = theme != stickerTheme && !reduceMotion;
-                stickerTheme = theme;
-                stickerAppear.assign(n, anim::AnimatedValue(popIn ? 0.0 : 1.0));
-                if (popIn)
-                    for (std::size_t i = 0; i < n; ++i)
-                        stickerAppear[i].springTo(1.0, now, {420.0, 0.62, 1.0, 0.0}, 0.002, 0.25 + anim::staggerDelay(i, n, 0.06, 0.6));
-            }
-            if (scene && !decorEditing_.load()) {
+            std::vector<std::pair<std::string, std::vector<anim::AnimatedValue>>> appearNow;
+            for (const ThemeDescriptor* t : activeThemes(cfg, eval)) {
+                const DecorScene* scene = findDecorScene(decorLocal, t->id);
+                const std::size_t n = scene ? scene->items.size() : 0;
+                auto prev = std::find_if(stickerAppear.begin(), stickerAppear.end(), [&](const auto& e) { return e.first == t->id; });
+                if (prev != stickerAppear.end() && prev->second.size() == n) {
+                    appearNow.push_back(std::move(*prev));
+                } else {
+                    const bool popIn = prev == stickerAppear.end() && !reduceMotion;
+                    std::vector<anim::AnimatedValue> a(n, anim::AnimatedValue(popIn ? 0.0 : 1.0));
+                    if (popIn)
+                        for (std::size_t i = 0; i < n; ++i)
+                            a[i].springTo(1.0, now, {420.0, 0.62, 1.0, 0.0}, 0.002, 0.25 + anim::staggerDelay(i, n, 0.06, 0.6));
+                    appearNow.emplace_back(t->id, std::move(a));
+                }
+                if (!scene || decorEditing_.load()) continue;
+                const auto& appear = appearNow.back().second;
                 for (std::size_t i = 0; i < n; ++i) {
                     const DecorItem& it = scene->items[i];
                     int mi = -1;
@@ -702,9 +706,10 @@ void EffectsManager::workerLoop() {
                     const auto& mon = snap.monitors[mi];
                     const PlacedDecor pd = placeDecorItem(it, mon.bounds, mon.dpiScale);
                     pkt.stickers.push_back({it.sprite, it.variant, it.customAsset, mi, pd.cx, pd.cy, pd.size,
-                                            it.angleDeg * 3.14159265358979323846 / 180.0, it.flipX, stickerAppear[i].value(now)});
+                                            it.angleDeg * 3.14159265358979323846 / 180.0, it.flipX, appear[i].value(now)});
                 }
             }
+            stickerAppear = std::move(appearNow);
         }
         const double tSim1 = nowMonotonicSec();
 
